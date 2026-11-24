@@ -346,7 +346,9 @@ object SdocxMapper {
             val s = span.start.coerceIn(0, n)
             val e = span.end.coerceIn(0, n)
             if (e <= s) continue
-            val p = LeReader(span.raw, 16)
+            // A record shorter than its payload would throw and fail the whole import: skip that one style.
+            if (span.raw.size - SPAN_PAYLOAD_AT < spanPayloadBytes(span.kind)) continue
+            val p = LeReader(span.raw, SPAN_PAYLOAD_AT)
             val transform: ((CharStyle) -> CharStyle)? = when (span.kind) {
                 1 -> run {
                     val value = p.i32().toLong() and 0xFFFFFFFFL
@@ -410,15 +412,35 @@ object SdocxMapper {
         return runs
     }
 
+    private const val SPAN_PAYLOAD_AT = 16
+    private const val PARAGRAPH_PAYLOAD_AT = 12
+
+    /** Bytes of payload each modelled span kind reads after the 16-byte header. */
+    private fun spanPayloadBytes(kind: Int): Int = when (kind) {
+        1, 17, 3 -> 4
+        5, 6, 7, 20 -> 1
+        else -> 0
+    }
+
+    /** Bytes of payload each modelled paragraph kind reads after the 12-byte header. */
+    private fun paragraphPayloadBytes(kind: Int): Int = when (kind) {
+        2, 3 -> 4
+        5 -> 8
+        else -> 0
+    }
+
     private fun mapParagraphs(tc: TextCommon, length: Int): List<ParagraphStyle> {
         val count = tc.text.count { it == '\n' } + 1
         val paras = MutableList(count) { ParagraphStyle() }
         for (record in tc.paragraphs) {
-            val p = LeReader(record.raw, 12)
+            if (record.raw.size - PARAGRAPH_PAYLOAD_AT < paragraphPayloadBytes(record.kind)) continue
+            val p = LeReader(record.raw, PARAGRAPH_PAYLOAD_AT)
             // Paragraph records address paragraphs by index, `[start, end)` (verified on a styled
-            // multi-paragraph file: the fourth paragraph's bullet record is [3, 4)).
-            val s = record.start
-            val e = maxOf(record.end, s + 1)
+            // multi-paragraph file: the fourth paragraph's bullet record is [3, 4)). The numbers come
+            // straight from the file, so the range is clamped to the paragraphs that exist before looping
+            // (a raw `Int.MIN_VALUE until Int.MAX_VALUE` is billions of iterations).
+            val s = record.start.toLong().coerceIn(0L, count.toLong()).toInt()
+            val e = maxOf(record.end.toLong(), record.start.toLong() + 1L).coerceIn(0L, count.toLong()).toInt()
             val transform: ((ParagraphStyle) -> ParagraphStyle)? = when (record.kind) {
                 2 -> run {
                     val level = p.i32().coerceIn(0, Limits.MAX_INDENT_LEVEL)
@@ -447,9 +469,7 @@ object SdocxMapper {
                 else -> null
             }
             if (transform != null) {
-                for (idx in s until e) {
-                    if (idx in 0 until count) paras[idx] = transform(paras[idx])
-                }
+                for (idx in s until e) paras[idx] = transform(paras[idx])
             }
         }
         return paras
