@@ -140,7 +140,8 @@ class NoteDocumentStore(
             if (!isSafeId(id)) return@forEach
             when {
                 dir.name.endsWith(".unpack") -> dir.deleteRecursively()
-                isLockedContainer(id) && !hasNewerWorkingCopy(id, dir) -> dir.deleteRecursively()
+                // Only a container known to be locked: an unreadable one may be damaged, and its working copy the good one.
+                lockState(id) == true && !hasNewerWorkingCopy(id, dir) -> dir.deleteRecursively()
             }
         }
     }
@@ -182,9 +183,23 @@ class NoteDocumentStore(
         }
     }
 
-    private fun isLockedContainer(noteId: String): Boolean = lockedCache.getOrPut(checkId(noteId)) {
+    /**
+     * Fails closed: a container whose manifest cannot be read right now counts as locked (and is not cached), so a
+     * transient read error can never make [pack] write a plain container over a locked one.
+     */
+    private fun isLockedContainer(noteId: String): Boolean = lockState(noteId) ?: true
+
+    /** The container's lock flag; false when there is none, null (not cached) when its manifest could not be read. */
+    private fun lockState(noteId: String): Boolean? {
+        lockedCache[checkId(noteId)]?.let { return it }
         val c = containerFile(noteId)
-        if (!c.exists()) false else runCatching { ZipFile(c).use { readManifestInfo(it).locked } }.getOrDefault(false)
+        val locked = if (!c.exists()) false else try {
+            ZipFile(c).use { readManifestInfo(it).locked }
+        } catch (e: Exception) {
+            log.log(Level.WARNING, "Could not read the manifest of note $noteId", e)
+            return null
+        }
+        return lockedCache.putIfAbsent(noteId, locked) ?: locked
     }
 
     /** Test seam: invoked after the page files are written and before `document.json` is replaced. */
