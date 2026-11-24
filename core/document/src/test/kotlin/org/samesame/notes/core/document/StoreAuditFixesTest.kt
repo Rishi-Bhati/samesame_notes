@@ -9,7 +9,10 @@ import org.junit.rules.TemporaryFolder
 import org.samesame.notes.core.model.PageMode
 import org.samesame.notes.core.security.LockCrypto
 import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 /** Regression tests for the rel041 audit findings in [NoteDocumentStore]. */
 class StoreAuditFixesTest {
@@ -54,5 +57,62 @@ class StoreAuditFixesTest {
         s.writeDocument(doc.copy(title = "Edited"))
         s.flush("n1", close = true)
         assertThat(manifest("n1")).contains("\"locked\":true")
+    }
+
+    /** Copies [src] to [dst] with [replace] applied to the named entries' bytes. */
+    private fun rezip(src: File, dst: File, replace: Map<String, (ByteArray) -> ByteArray>) {
+        ZipFile(src).use { zf ->
+            ZipOutputStream(FileOutputStream(dst)).use { zos ->
+                for (e in zf.entries()) {
+                    var bytes = zf.getInputStream(e).readBytes()
+                    replace[e.name]?.let { bytes = it(bytes) }
+                    zos.putNextEntry(ZipEntry(e.name))
+                    zos.write(bytes)
+                    zos.closeEntry()
+                }
+            }
+        }
+    }
+
+    // A2: a plain container whose manifest says "y" but whose document says "x" must not install as-is.
+    @Test fun backupContainerDocumentIdIsBoundToTheNoteId() = runBlocking<Unit> {
+        val s = NoteDocumentStore(notes, working)
+        note(s, "x", title = "Note X")
+        val hostile = tmp.newFile("hostile.ssnote")
+        rezip(container("x"), hostile, mapOf("manifest.json" to { b -> b.decodeToString().replace("\"noteId\":\"x\"", "\"noteId\":\"y\"").encodeToByteArray() }))
+        check(manifestOf(hostile).contains("\"noteId\":\"y\""))
+
+        val (_, doc) = s.installBackupContainer(hostile, "y", rewriteNoteId = false)
+        assertThat(doc!!.id).isEqualTo("y")
+        val read = s.readDocument("y")
+        assertThat(read.id).isEqualTo("y")
+        s.writeDocument(read.copy(title = "Renamed Y"))
+        s.flush("y", close = true)
+        assertThat(s.readDocument("x").title).isEqualTo("Note X")
+        assertThat(File(working, "x").exists() && File(File(working, "x"), "document.json").readText().contains("Renamed Y")).isFalse()
+        val stored = ZipFile(container("y")).use { it.getInputStream(it.getEntry("document.json")).readBytes().decodeToString() }
+        assertThat(stored).contains("\"id\":\"y\"")
+    }
+
+    private fun manifestOf(f: File): String =
+        ZipFile(f).use { it.getInputStream(it.getEntry("manifest.json")).readBytes().decodeToString() }
+
+    // A11: a failed install (here: the notes directory can't take the temp file) keeps the working copy's edits.
+    @Test fun failedBackupInstallKeepsTheWorkingCopy() = runBlocking<Unit> {
+        val s = NoteDocumentStore(notes, working)
+        note(s, "n1", title = "Packed")
+        val backup = tmp.newFile("backup.ssnote")
+        container("n1").copyTo(backup, overwrite = true)
+        val doc = s.readDocument("n1")
+        s.writeDocument(doc.copy(title = "Unflushed edit"))
+        check(notes.setWritable(false))
+        try {
+            runCatching { s.installBackupContainer(backup, "n1", rewriteNoteId = false) }
+            runCatching { s.installBackupContainer(backup, "n1", rewriteNoteId = true) }
+        } finally {
+            notes.setWritable(true)
+        }
+        assertThat(File(File(working, "n1"), "document.json").readText()).contains("Unflushed edit")
+        assertThat(s.readDocument("n1").title).isEqualTo("Unflushed edit")
     }
 }

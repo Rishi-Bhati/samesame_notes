@@ -268,12 +268,15 @@ class NoteDocumentStore(
         when {
             version > NOTE_DOCUMENT_FORMAT_VERSION ->
                 throw IOException("Note format version $version is newer than this app supports")
-            version == 1 -> NoteDocumentMigrations.migrateBundleV1(dir, NoteDocumentV1.fromJson(text), titleFromDb)
+            version == 1 -> NoteDocumentMigrations.migrateBundleV1(dir, NoteDocumentV1.fromJson(text), titleFromDb).boundTo(noteId)
                 .also { pack(noteId) } to null
-            else -> parseDocument(text, version) to
+            else -> parseDocument(text, version).boundTo(noteId) to
                 if (version < NOTE_DOCUMENT_FORMAT_VERSION) NoteDocumentMigrations.legacyViewState(text) else null
         }
     }
+
+    /** The document of note [noteId] always carries that id, whatever its JSON says (callers write it back by its id). */
+    private fun NoteDocument.boundTo(noteId: String): NoteDocument = if (id == noteId) this else copy(id = noteId)
 
     private fun documentVersion(text: String): Int =
         (Json.parseToJsonElement(text) as JsonObject)["formatVersion"]?.jsonPrimitive?.int ?: 1
@@ -406,7 +409,7 @@ class NoteDocumentStore(
                     }
                 })
             }
-            val doc = parseDocument(docText, version)
+            val doc = parseDocument(docText, version).boundTo(noteId)
             block(object : NoteReader {
                 override fun document() = doc
                 override fun page(pageId: String): PageContent {
@@ -923,22 +926,22 @@ class NoteDocumentStore(
     suspend fun installBackupContainer(file: File, noteId: String, rewriteNoteId: Boolean): Pair<Boolean, NoteDocument?> =
         withContext(Dispatchers.IO) {
             checkId(noteId)
+            var documentId: String? = null
             val info = ZipFile(file).use { zf ->
                 val info = readManifestInfo(zf)
                 checkEntrySizes(zf, file.length())
                 // Ensure document is readable and supported when we need to rewrite/unpack later.
                 if (!info.locked || rewriteNoteId) {
                     val text = readEntryLimited(zf, zf.getEntry(DOCUMENT_FILE) ?: throw IOException("No document.json")).decodeToString()
-                    parseDocument(text, documentVersion(text))
+                    documentId = parseDocument(text, documentVersion(text)).id
                 }
                 info
             }
             if (info.locked && rewriteNoteId) throw IOException("Locked notes can't be copied to a new id")
-            workingDir(noteId).deleteRecursively()
-            openKeys.remove(noteId)?.fill(0)
-            lockedCache.remove(noteId)
             val dest = containerFile(noteId)
-            if (!rewriteNoteId && info.noteId == noteId) {
+            // A locked payload is bound to its note id by the AEAD; a plain one is installed as-is only when its document
+            // agrees too (writeDocument keys its path on document.id, so a mismatch would later write into another note).
+            if (!rewriteNoteId && info.noteId == noteId && (info.locked || documentId == noteId)) {
                 notesRoot.mkdirs()
                 val tmp = File(notesRoot, "${dest.name}.${UUID.randomUUID()}$TMP_SUFFIX")
                 try {
@@ -949,13 +952,26 @@ class NoteDocumentStore(
                     tmp.delete()
                     throw e
                 }
+                dropWorkingState(noteId)
                 return@withContext if (info.locked) true to null else false to readDocument(noteId)
             }
             if (info.locked) throw IOException("Locked container id does not match")
             rewriteContainer(file, dest, noteId)
+            dropWorkingState(noteId)
             val doc = readDocument(noteId)
             info.locked to doc
         }
+
+    /**
+     * Forgets the working copy and cached state of a note whose container was just replaced. Runs only after the new
+     * container is in place: a failed install (storage full) keeps the working copy with its unflushed edits.
+     */
+    private fun dropWorkingState(noteId: String) {
+        workingDir(noteId).deleteRecursively()
+        openKeys.remove(noteId)?.fill(0)
+        lockedCache.remove(noteId)
+        unpacked -= noteId
+    }
 
     /**
      * Streams the packed container as a v3 container that also bundles [files] (`files/files.json` + `files/<sha256>`,
