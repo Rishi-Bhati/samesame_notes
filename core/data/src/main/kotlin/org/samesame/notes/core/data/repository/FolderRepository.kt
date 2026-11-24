@@ -69,6 +69,7 @@ internal class DefaultFolderRepository @Inject constructor(
         if (parentId != null) {
             val parentDepth = folderDao.depthOf(parentId.value)
             require(parentDepth >= 0) { "Unknown parent folder" }
+            require(folderDao.get(parentId.value)?.trashedAt == null) { "Parent folder is in the Recycle bin" }
             require(parentDepth + 1 < Limits.MAX_FOLDER_DEPTH) { "Folders can nest ${Limits.MAX_FOLDER_DEPTH} levels deep" }
         }
         val now = clock.now()
@@ -123,7 +124,11 @@ internal class DefaultFolderRepository @Inject constructor(
     private suspend fun deleteSubtrees(raw: List<String>, token: org.samesame.notes.core.security.LockToken?, purge: Boolean) {
         if (raw.isEmpty()) return
         val subtree = folderDao.subtreeIds(raw)
-        val noteIds = folderDao.noteIdsIn(subtree).map(::NoteId)
+        // Only notes that are themselves in the Trash are destroyed. A live note that ended up in a trashed folder
+        // (filed there by a race or an older version) goes to the top level instead of being lost.
+        val liveNotes = folderDao.liveNoteIdsIn(subtree)
+        if (liveNotes.isNotEmpty()) folderDao.moveNotesToRoot(liveNotes)
+        val noteIds = folderDao.trashedNoteIdsIn(subtree).map(::NoteId)
         // The notes go through the note permanent-delete path (rows, search entries, bundle files).
         val unguarded = notes as? DefaultNoteRepository
         if (purge && unguarded != null) unguarded.deleteForeverUnguarded(noteIds) else notes.deleteForever(noteIds, token)

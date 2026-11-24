@@ -189,6 +189,13 @@ internal class DefaultNoteRepository @Inject constructor(
         return searchDao.search(ftsQuery).map { it.map(NoteEntity::asExternalModel) }
     }
 
+    /**
+     * [folderId]'s value if that folder is live, else null (the top level): a note must never be filed into a folder in
+     * the Recycle bin (it would be destroyed when that folder is purged).
+     */
+    private suspend fun liveFolderId(folderId: FolderId?): String? =
+        folderId?.value?.takeIf { noteDao.isLiveFolder(it) }
+
     override suspend fun createNote(folderId: FolderId?, pageMode: PageMode?, kind: NoteKind): NoteId {
         val id = UUID.randomUUID().toString()
         val now = clock.now()
@@ -208,7 +215,7 @@ internal class DefaultNoteRepository @Inject constructor(
                 id = id,
                 title = "",
                 previewText = "",
-                folderId = folderId?.value,
+                folderId = liveFolderId(folderId),
                 isFavorite = false,
                 isLocked = false,
                 pageMode = mode,
@@ -430,7 +437,7 @@ internal class DefaultNoteRepository @Inject constructor(
                 previewText = plain.take(PREVIEW_LENGTH),
                 checklistDone = done,
                 checklistTotal = total,
-                folderId = folderId?.value,
+                folderId = liveFolderId(folderId),
                 isFavorite = false,
                 // The .sdocx lock flag is only a flag (spec: not encrypted); the imported note is stored unlocked, so the
                 // catalog must say so. The flag survives in the side-channel for lossless re-export.
@@ -492,7 +499,7 @@ internal class DefaultNoteRepository @Inject constructor(
             val now = clock.now()
             noteDao.upsert(
                 NoteEntity(
-                    id = id, title = title, previewText = "", folderId = folderId?.value, isFavorite = false, isLocked = false,
+                    id = id, title = title, previewText = "", folderId = liveFolderId(folderId), isFavorite = false, isLocked = false,
                     pageMode = document.layout.mode, backgroundColor = style.backgroundColor ?: 0,
                     createdAt = now, modifiedAt = now, lastOpenedAt = now, trashedAt = null, isDirty = true,
                 ),
@@ -529,7 +536,7 @@ internal class DefaultNoteRepository @Inject constructor(
             documents.flush(id)
             noteDao.upsert(
                 NoteEntity(
-                    id = id, title = title, previewText = "", folderId = folderId?.value, isFavorite = false, isLocked = false,
+                    id = id, title = title, previewText = "", folderId = liveFolderId(folderId), isFavorite = false, isLocked = false,
                     pageMode = base.layout.mode, backgroundColor = style.backgroundColor ?: 0,
                     createdAt = now, modifiedAt = now, lastOpenedAt = now, trashedAt = null, isDirty = true,
                 ),
@@ -561,7 +568,7 @@ internal class DefaultNoteRepository @Inject constructor(
             val now = clock.now()
             noteDao.upsert(
                 NoteEntity(
-                    id = id, title = title, previewText = markdown.take(PREVIEW_LENGTH), folderId = folderId?.value,
+                    id = id, title = title, previewText = markdown.take(PREVIEW_LENGTH), folderId = liveFolderId(folderId),
                     isFavorite = false, isLocked = false, pageMode = base.layout.mode, backgroundColor = style.backgroundColor ?: 0,
                     createdAt = now, modifiedAt = now, lastOpenedAt = now, trashedAt = null, isDirty = true,
                     kind = NoteKind.Markdown,
@@ -593,7 +600,7 @@ internal class DefaultNoteRepository @Inject constructor(
             val (done, total) = checklistCounts(document.body)
             noteDao.upsert(
                 NoteEntity(
-                    id = id, title = title, previewText = document.body.plainText().take(PREVIEW_LENGTH), folderId = folderId?.value,
+                    id = id, title = title, previewText = document.body.plainText().take(PREVIEW_LENGTH), folderId = liveFolderId(folderId),
                     checklistDone = done, checklistTotal = total,
                     isFavorite = false, isLocked = false, pageMode = document.layout.mode, backgroundColor = style.backgroundColor ?: 0,
                     createdAt = now, modifiedAt = now, lastOpenedAt = now, trashedAt = null, isDirty = true,
@@ -669,7 +676,7 @@ internal class DefaultNoteRepository @Inject constructor(
         val now = clock.now()
         noteDao.upsert(
             NoteEntity(
-                id = id, title = document.title, previewText = "", folderId = folderId?.value, isFavorite = false, isLocked = false,
+                id = id, title = document.title, previewText = "", folderId = liveFolderId(folderId), isFavorite = false, isLocked = false,
                 pageMode = document.layout.mode, backgroundColor = 0, createdAt = now, modifiedAt = now, lastOpenedAt = now,
                 trashedAt = null, isDirty = true,
             ),
@@ -716,7 +723,7 @@ internal class DefaultNoteRepository @Inject constructor(
                 previewText = plain.take(PREVIEW_LENGTH),
                 checklistDone = done,
                 checklistTotal = total,
-                folderId = folderId?.value,
+                folderId = liveFolderId(folderId),
                 isFavorite = false,
                 isLocked = false,
                 pageMode = doc.layout.mode,
@@ -884,7 +891,7 @@ internal class DefaultNoteRepository @Inject constructor(
         noteDao.setFavorite(ids.map(NoteId::value), favorite)
 
     override suspend fun moveToFolder(ids: List<NoteId>, folderId: FolderId?) =
-        noteDao.moveToFolder(ids.map(NoteId::value), folderId?.value)
+        noteDao.moveToFolder(ids.map(NoteId::value), liveFolderId(folderId))
 
     override suspend fun moveToTrash(ids: List<NoteId>, token: org.samesame.notes.core.security.LockToken?) {
         requireLockVerified(ids, token)

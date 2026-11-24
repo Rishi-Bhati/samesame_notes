@@ -109,6 +109,10 @@ interface NoteDao {
     @Query("UPDATE notes SET is_favorite = :favorite, is_dirty = 1 WHERE id IN (:ids)")
     suspend fun setFavorite(ids: List<String>, favorite: Boolean)
 
+    /** True if [folderId] exists and is not in the Trash. */
+    @Query("SELECT EXISTS(SELECT 1 FROM folders WHERE id = :folderId AND trashed_at IS NULL)")
+    suspend fun isLiveFolder(folderId: String): Boolean
+
     @Query("UPDATE notes SET folder_id = :folderId, is_dirty = 1 WHERE id IN (:ids)")
     suspend fun moveToFolder(ids: List<String>, folderId: String?)
 
