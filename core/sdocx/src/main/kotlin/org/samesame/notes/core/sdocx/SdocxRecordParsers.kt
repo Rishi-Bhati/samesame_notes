@@ -263,8 +263,14 @@ private fun parsePenInfo(r: LeReader, newLayout: Boolean, blockLen: Int?): PenIn
     return PenInfo(penName, size, color, curvable, advanced, eraser, sizeLevel, particleDensity, particleSize, fixedWidth, hsv, colorUiInfo)
 }
 
+/** fileId, two empty str16, createdTime, an event count of 0. */
+private const val VOICE_RECORD_MIN_BYTES = 4 + 2 + 2 + 8 + 4
+
 private fun parseVoiceData(r: LeReader): VoiceDataRecord {
     val recLen = r.i32()
+    // The record must end after its fixed fields and inside the block; a negative or short length would make
+    // the seek below move backwards, so the caller's loop would parse the same bytes again for every record.
+    require(recLen >= VOICE_RECORD_MIN_BYTES && recLen <= r.remaining) { "bad voice record length $recLen" }
     val end = r.pos + recLen
     val fileId = r.i32()
     val name = r.str16() ?: ""
@@ -274,8 +280,8 @@ private fun parseVoiceData(r: LeReader): VoiceDataRecord {
     val events = ArrayList<VoiceDataRecord.Event>(nEvents)
     repeat(nEvents) { events += VoiceDataRecord.Event(r.i32(), r.i64()) }
     val recordingTime = if (r.pos + 8 <= end) r.i64() else null
+    require(r.pos <= end) { "voice record overruns its length $recLen" }
     val extra = if (r.pos < end) r.bytes(end - r.pos) else ByteArray(0)
-    r.seek(end)
     return VoiceDataRecord(fileId, name, playTime, createdTime, events, recordingTime, extra)
 }
 
