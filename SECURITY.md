@@ -34,16 +34,38 @@ maintain fixes for older releases.
 - Files received from other apps are copied into app storage; sharing and export go through a
   content provider limited to the app's own cache and share directories.
 - Release builds are minified and not debuggable. The exported components are the main activity, the share target,
-  the text editor (`TextDocActivity`), the widget configuration activities and the widget receivers. The text editor
+  the text editor (`TextDocActivity`) and the widget configuration activities. The main activity only opens the app:
+  files and text sent to it go to the "Save to SameSame" sheet, which shows what arrived and asks before saving. The
+  widget receivers are not exported; the configuration activities only accept widgets of this app. The text editor
   accepts only `content://` URIs from other apps, with `text/*`, `application/json`, `application/xml`,
   `application/javascript`, `application/x-sh`, `application/yaml` or `application/toml` types. It writes back only
-  when the sender granted write access. Notes and library files open in `NoteTextDocActivity`, which is not exported.
-  All other components are not exported.
+  when the sender granted write access. A file inside the backup folder is opened only when the sending app granted
+  access to it. Notes and library files open in `NoteTextDocActivity`, which is not exported. All other components
+  are not exported.
 - Text, Markdown and HTML files from other apps are untrusted: HTML is previewed without JavaScript, network, file
-  access or navigation; a link in Markdown opens only http, https or mailto targets, and a web link in a note opens
-  only in apps that accept browser links. Exports (HTML, Word, PowerPoint) drop script and file links.
+  access or navigation; a link in Markdown or in a note opens only http, https or mailto targets, and only in apps
+  that accept browser links. Exports (HTML, Word, PowerPoint) drop script and file links.
 - Dependency versions and checksums are pinned; the Gradle wrapper and the dependency
   verification metadata are committed and validated in continuous integration.
+
+## Security and bug audit after 0.4.0-alpha
+
+After 0.4.0-alpha the whole app was audited again, block by block, for security issues and bugs. No critical or high
+issues were found. Two medium issues were fixed: a read error could make the app save a locked note without its
+encryption, and a planted folder backup could overwrite a different note when restored. Low issues fixed include:
+
+- Files and text sent straight to the main activity were saved without asking; they now go to the "Save to SameSame"
+  sheet.
+- Moving the device clock forward ended the wrong-password wait.
+- Opening a locked Markdown note left a decrypted copy on the device, and objects copied from a locked note stayed on
+  the in-app clipboard after it locked again.
+- Links in notes could open any app's links; they now open only web and e-mail links.
+- Hostile note, `.sdocx` and backup files could use too much memory, storage or time, or build folders deeper than
+  allowed. Their sizes, counts and depths are now checked.
+- Another app could make SameSame read a file in the backup folder through the app's own access to that folder.
+
+Many data-safety bugs were fixed at the same time, among them lost edits after a clock change, restored notes put
+into folders in the Recycle bin, and live notes deleted with a trashed folder.
 
 ## Security review of 0.4.0-alpha
 
@@ -60,6 +82,6 @@ reviewed. The review found no critical or high issues. Two medium and five low i
 - A flag from another app cannot make a file editable. Only a write grant on the file does.
 - Restoring a folder backup uses random temporary names and sanitised file names.
 
-Two low-impact recommendations are left for a later release: importing a note file that another app sends directly
-does not ask first, and changing the backup folder keeps access to the old folder.
+Two low-impact recommendations were left for a later release: importing a note file that another app sends directly
+did not ask first, and changing the backup folder kept access to the old folder. Both are fixed after 0.4.0-alpha.
 
