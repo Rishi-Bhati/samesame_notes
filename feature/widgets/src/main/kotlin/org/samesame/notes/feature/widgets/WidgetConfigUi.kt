@@ -48,6 +48,20 @@ import dev.oneuiproject.oneui.R as Oui
 internal fun ComponentActivity.requestedWidgetId(): Int =
     intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
 
+/**
+ * Whether [widgetId] really belongs to one of [receivers] of this app. The configure activities are exported (the launcher
+ * starts them), so any app can start one with an arbitrary widget id and change the configuration of another widget.
+ */
+internal fun ComponentActivity.ownsWidget(widgetId: Int, vararg receivers: Class<*>): Boolean {
+    if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return false
+    val provider = runCatching { AppWidgetManager.getInstance(this).getAppWidgetInfo(widgetId)?.provider }.getOrNull()
+    return isOwnProvider(provider?.packageName, provider?.className, packageName, receivers.map { it.name }.toSet())
+}
+
+/** Pure part of [ownsWidget]: the widget's provider must be one of this app's [allowed] receiver classes. */
+internal fun isOwnProvider(providerPackage: String?, providerClass: String?, ownPackage: String, allowed: Set<String>): Boolean =
+    providerPackage == ownPackage && providerClass != null && providerClass in allowed
+
 internal fun configureIntent(context: android.content.Context, cls: Class<*>, widgetId: Int): Intent =
     Intent(context, cls).setAction(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
 

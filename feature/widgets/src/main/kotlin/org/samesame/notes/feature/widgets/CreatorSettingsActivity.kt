@@ -29,7 +29,8 @@ class CreatorSettingsActivity : ComponentActivity() {
         val widgetId = requestedWidgetId()
         setConfigureResult(widgetId, ok = false)
         WidgetLog.i("creator configure #$widgetId opened")
-        if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) { finish(); return }
+        // Only the launcher-started configure of one of this activity's own widgets; a forged id from another app is cancelled.
+        if (!ownsWidget(widgetId, NoteCreatorWidgetReceiver::class.java, QuickCaptureWidgetReceiver::class.java)) { finish(); return }
         val styles = WidgetStyleStore(this)
         val buttonStore = CaptureButtonStore(this)
         val size = widgetSize(widgetId, DpSize(320.dp, 72.dp))
