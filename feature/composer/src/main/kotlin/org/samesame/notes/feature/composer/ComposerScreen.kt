@@ -372,6 +372,12 @@ fun ComposerRoute(
 private const val READY_FAILSAFE_MS = 300L
 
 /**
+ * Decoded pictures kept by the editor (least recently drawn dropped first). Generous enough that one screen of a
+ * picture-heavy page never evicts what it is drawing (that would decode in a loop), small enough to bound memory.
+ */
+private const val OBJECT_IMAGE_CACHE_ENTRIES = 64
+
+/**
  * The top bar and the note metadata it shows, one composable lower than the editor: the metadata changes with every save
  * (`modifiedAt`), and reading it here keeps those emissions from recomposing the whole editor screen.
  */
@@ -1331,7 +1337,7 @@ internal fun ComposerEditor(
     var pageFileAction by remember { mutableStateOf<Pair<PageFileAction, Set<String>>?>(null) }
     val context = LocalContext.current
     val images = remember(session) {
-        ObjectImageCache(scope, session::loadMediaBytes) { bytes ->
+        ObjectImageCache(scope, session::loadMediaBytes, maxEntries = OBJECT_IMAGE_CACHE_ENTRIES) { bytes ->
             withContext(Dispatchers.IO) { org.samesame.notes.core.ink.media.BoundedBitmaps.decode(bytes)?.asImageBitmap() }
         }
     }
