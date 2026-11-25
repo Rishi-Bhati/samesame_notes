@@ -1426,15 +1426,26 @@ internal fun ComposerEditor(
         val center = viewport.visibleDoc.center - latestLayout.pageOrigin(pageIndex) + Offset(nth * 48f, nth * 48f)
         return session.insertImage(pageId, bytes, ext, widthPu, widthPu / aspect, center, libraryFileId)
     }
+    val imageInsertFailed = stringResource(R.string.feature_composer_image_insert_failed)
     fun insertImageFrom(uri: Uri, afterInsert: () -> Unit = {}) {
         scope.launch {
             try {
-                val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
-                if (bytes != null) {
-                    val ext = context.contentResolver.getType(uri)?.substringAfterLast('/')
-                        ?.let { if (it == "jpeg") "jpg" else it } ?: "png"
-                    insertImageBytes(bytes, ext)
+                // Another app's picture: it may be gone, unreadable or huge (capped like Files' "Show in note").
+                val picked = try {
+                    withContext(Dispatchers.IO) {
+                        val bytes = readPicture(Limits.MAX_SHOW_IN_NOTE_BYTES) { context.contentResolver.openInputStream(uri) }
+                        bytes?.let {
+                            it to (context.contentResolver.getType(uri)?.substringAfterLast('/')
+                                ?.let { t -> if (t == "jpeg") "jpg" else t } ?: "png")
+                        }
+                    }
+                } catch (_: IOException) {
+                    null
+                } catch (_: SecurityException) {
+                    null
                 }
+                if (picked != null) insertImageBytes(picked.first, picked.second)
+                else snackbar.showSnackbar(imageInsertFailed)
             } finally {
                 afterInsert()
             }
@@ -1506,11 +1517,10 @@ internal fun ComposerEditor(
         val afterPageId = doc.pages.getOrNull(currentPage)?.id ?: return
         scope.launch {
             try {
+                // Capped like a PDF import (the PDF itself is kept in the note's bundle, one entry).
                 val file = withContext(Dispatchers.IO) {
-                    val dir = File(context.cacheDir, "pdf-insert").apply { deleteRecursively(); mkdirs() }
-                    File(dir, "insert.pdf").also { target ->
-                        val input = context.contentResolver.openInputStream(uri) ?: throw IOException("no stream")
-                        input.use { source -> target.outputStream().use { source.copyTo(it) } }
+                    copyPdfForInsert(File(context.cacheDir, "pdf-insert"), Limits.MAX_ARCHIVE_ENTRY_BYTES) {
+                        context.contentResolver.openInputStream(uri)
                     }
                 }
                 try {
@@ -1521,6 +1531,8 @@ internal fun ComposerEditor(
             } catch (e: PdfImportException) {
                 snackbar.showSnackbar(pdfFailed)
             } catch (e: IOException) {
+                snackbar.showSnackbar(pdfFailed)
+            } catch (e: SecurityException) {
                 snackbar.showSnackbar(pdfFailed)
             }
         }
@@ -2006,7 +2018,7 @@ internal fun ComposerEditor(
                             stream.readBytesLimited(Limits.MAX_SHOW_IN_NOTE_BYTES, "Edited image")
                         }
                     }.getOrNull()
-                } ?: p.file.takeIf { it.length() > 0 }?.readBytes()
+                } ?: runCatching { readPictureFile(p.file, Limits.MAX_SHOW_IN_NOTE_BYTES) }.getOrNull()
                 p.file.delete()
                 bytes?.takeIf { !it.contentEquals(p.original) }?.let { b ->
                     val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -2029,7 +2041,7 @@ internal fun ComposerEditor(
             val ext = img.media.substringAfterLast('.', "png")
             val file = withContext(Dispatchers.IO) {
                 val dir = File(context.cacheDir, "share/edit").apply { deleteRecursively(); mkdirs() }
-                File(dir, "Image.$ext").also { it.writeBytes(bytes) }
+                File(dir, imageEditCopyName(ext)).also { it.writeBytes(bytes) }
             }
             val uri = ShareFiles.uriFor(context, file)
             val flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
