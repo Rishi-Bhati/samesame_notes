@@ -154,6 +154,10 @@ class ViewStatePersistenceTest {
             """{"formatVersion":6,"id":"${id.value}","title":"Plan","pages":[{"id":"$pageId"}],""" +
                 """"viewState":{"pageIndex":0,"offsetInPage":88.0,"zoom":1.25}}""",
         )
+        // Written behind the store's back, like a copy left by a killed process: make sure it reads as newer than the
+        // container even when both land in the same millisecond.
+        val container = File(tmp.root, "notes/${id.value}.ssnote")
+        if (container.exists()) document.setLastModified(container.lastModified() + 1_000)
         documents.flush(id.value, close = true) // pack the v6 document into the container
         assertThat(notes.loadViewState(id)).isNull()
 
