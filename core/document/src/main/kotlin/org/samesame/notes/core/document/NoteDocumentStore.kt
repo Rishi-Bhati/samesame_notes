@@ -63,6 +63,7 @@ const val EXTRAS_DIR = "sdocx"
 const val NOTE_CONTAINER_EXTENSION = "ssnote"
 private const val FORMAT_NAME = "samesame-note"
 private const val TMP_SUFFIX = ".tmp"
+private const val UNPACK_SUFFIX = ".unpack"
 
 /**
  * Container version (manifest `containerVersion`; absent = 1). v1: plain ZIP. v2: adds the optional
@@ -122,12 +123,14 @@ class NoteDocumentStore(
     /** Data keys of locked notes that are currently open (decrypted working copy exists). Memory only. */
     private val openKeys = ConcurrentHashMap<String, ByteArray>()
 
+    /** Temp containers being written right now: [cleanTempContainers] must not delete them under a running pack. */
+    private val activeTemps = ConcurrentHashMap.newKeySet<String>()
+
+    /** One monitor per note: serialises [ensureWorking] / [unpack] so concurrent first opens can't undo each other. */
+    private val workingLocks = ConcurrentHashMap<String, Any>()
+
     /** Cached "is this container locked" per note id; absent = unknown. */
     private val lockedCache = ConcurrentHashMap<String, Boolean>()
-
-    init {
-        wipeStaleLockedWorkingCopies()
-    }
 
     /**
      * A working copy left by a previous process is deleted only when it cannot hold newer edits. For a locked note that
@@ -136,21 +139,29 @@ class NoteDocumentStore(
      */
     private fun wipeStaleLockedWorkingCopies() {
         workingRoot.listFiles()?.forEach { dir ->
-            val id = dir.name.removeSuffix(".unpack")
+            if (dir.name.endsWith(UNPACK_SUFFIX)) {
+                if (isSafeId(dir.name.substringBefore('.'))) dir.deleteRecursively()
+                return@forEach
+            }
+            val id = dir.name
             if (!isSafeId(id)) return@forEach
             when {
-                dir.name.endsWith(".unpack") -> dir.deleteRecursively()
                 // Only a container known to be locked: an unreadable one may be damaged, and its working copy the good one.
                 lockState(id) == true && !hasNewerWorkingCopy(id, dir) -> dir.deleteRecursively()
             }
         }
     }
 
-    /** The working copy holds edits the container does not: its document is newer than the container. */
+    /**
+     * The working copy may hold edits the container does not. [pack] and [unpack] give `document.json` the container's
+     * exact timestamp, so any other timestamp means a write since then. Older counts too: the wall clock can move back
+     * (a write then gets an earlier time than the container), and every other path that replaces a container drops the
+     * working copy first, so an older working copy is never a stale one.
+     */
     private fun hasNewerWorkingCopy(noteId: String, dir: File = workingDir(noteId)): Boolean {
         val doc = File(dir, DOCUMENT_FILE)
         val container = containerFile(noteId)
-        return doc.exists() && (!container.exists() || doc.lastModified() > container.lastModified())
+        return doc.exists() && (noteId in unpacked || !container.exists() || doc.lastModified() != container.lastModified())
     }
 
     /** Whether the note's container is locked (reads the plaintext manifest; false when there is none). */
@@ -215,6 +226,10 @@ class NoteDocumentStore(
      * rewrites and fsyncs the whole container, and a locked one is not re-encrypted).
      */
     private val unpacked = ConcurrentHashMap.newKeySet<String>()
+
+    init {
+        wipeStaleLockedWorkingCopies() // after every property it reads (unpacked) is initialised
+    }
 
 
     suspend fun create(
@@ -387,7 +402,8 @@ class NoteDocumentStore(
         if (isLockedContainer(noteId)) throw NoteLockedException(noteId)
         val container = containerFile(noteId)
         val workingDoc = File(workingDir(noteId), DOCUMENT_FILE)
-        val useWorking = workingDoc.exists() && (!container.exists() || workingDoc.lastModified() >= container.lastModified())
+        // A working copy is either in sync with the container or holds newer edits (see hasNewerWorkingCopy).
+        val useWorking = workingDoc.exists()
         val zip = if (useWorking || !container.exists()) null else ZipFile(container)
         try {
             val docText = zip?.let { zf ->
@@ -662,7 +678,7 @@ class NoteDocumentStore(
         val container = containerFile(noteId)
         if (!container.exists()) return false
         val workingDoc = File(workingDir(noteId), DOCUMENT_FILE)
-        if (workingDoc.exists() && (noteId in unpacked || workingDoc.lastModified() > container.lastModified())) return false
+        if (hasNewerWorkingCopy(noteId)) return false
         val sealed = ZipFile(container).use { zf ->
             if (readManifestInfo(zf).locked) return false
             val docEntry = zf.getEntry(DOCUMENT_FILE) ?: return false
@@ -702,7 +718,7 @@ class NoteDocumentStore(
     /** Writes [container] through a temp file + fsync + atomic rename. */
     private inline fun writeContainer(container: File, write: (ZipOutputStream) -> Unit) {
         notesRoot.mkdirs()
-        val tmp = File(notesRoot, "${container.name}.${UUID.randomUUID()}$TMP_SUFFIX")
+        val tmp = newTempContainer(notesRoot, container)
         try {
             FileOutputStream(tmp).use { fos ->
                 val bos = BufferedOutputStream(fos)
@@ -717,6 +733,8 @@ class NoteDocumentStore(
         } catch (e: Throwable) {
             tmp.delete()
             throw e
+        } finally {
+            activeTemps -= tmp.name
         }
     }
 
@@ -943,7 +961,7 @@ class NoteDocumentStore(
             // agrees too (writeDocument keys its path on document.id, so a mismatch would later write into another note).
             if (!rewriteNoteId && info.noteId == noteId && (info.locked || documentId == noteId)) {
                 notesRoot.mkdirs()
-                val tmp = File(notesRoot, "${dest.name}.${UUID.randomUUID()}$TMP_SUFFIX")
+                val tmp = newTempContainer(notesRoot, dest)
                 try {
                     file.copyTo(tmp, overwrite = true)
                     Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
@@ -951,6 +969,8 @@ class NoteDocumentStore(
                 } catch (e: Throwable) {
                     tmp.delete()
                     throw e
+                } finally {
+                    activeTemps -= tmp.name
                 }
                 dropWorkingState(noteId)
                 return@withContext if (info.locked) true to null else false to readDocument(noteId)
@@ -1127,9 +1147,13 @@ class NoteDocumentStore(
     private fun cleanTempContainers(noteId: String) {
         val prefix = "$noteId.$NOTE_CONTAINER_EXTENSION"
         notesRoot.listFiles { file ->
-            file.name.startsWith(prefix) && file.name.endsWith(TMP_SUFFIX)
+            file.name.startsWith(prefix) && file.name.endsWith(TMP_SUFFIX) && file.name !in activeTemps
         }?.forEach { it.delete() }
     }
+
+    /** A fresh temp file next to [target], registered as in use until its writer removes it from [activeTemps]. */
+    private fun newTempContainer(dir: File, target: File): File =
+        File(dir, "${target.name}.${UUID.randomUUID()}$TMP_SUFFIX").also { activeTemps += it.name }
 
     // ---- version history -------------------------------------------------------------------
 
@@ -1268,7 +1292,7 @@ class NoteDocumentStore(
             },
             force = true,
         )
-        val tmp = File(notesRoot, "${container.name}.${UUID.randomUUID()}$TMP_SUFFIX")
+        val tmp = newTempContainer(notesRoot, container)
         try {
             Files.copy(source.toPath(), tmp.toPath(), StandardCopyOption.REPLACE_EXISTING)
             FileOutputStream(tmp, true).use { it.fd.sync() }
@@ -1277,6 +1301,8 @@ class NoteDocumentStore(
         } catch (e: Throwable) {
             tmp.delete()
             throw e
+        } finally {
+            activeTemps -= tmp.name
         }
         versionDirty -= noteId
         workingDir(noteId).deleteRecursively()
@@ -1286,7 +1312,7 @@ class NoteDocumentStore(
 
     // ---- working copy lifecycle ------------------------------------------------------------
 
-    private fun ensureWorking(noteId: String): File {
+    private fun ensureWorking(noteId: String): File = synchronized(workingLock(noteId)) {
         val working = workingDir(noteId)
         val workingDoc = File(working, DOCUMENT_FILE)
         val container = containerFile(noteId)
@@ -1296,9 +1322,9 @@ class NoteDocumentStore(
             if (!openKeys.containsKey(noteId) || !workingDoc.exists()) throw NoteLockedException(noteId)
             return working
         }
-        if (workingDoc.exists() && (!container.exists() || workingDoc.lastModified() >= container.lastModified())) {
-            return working
-        }
+        // Never unpacked over: a working copy is in sync or holds newer edits, whatever the wall clock says (see
+        // hasNewerWorkingCopy; comparing timestamps lost edits after the clock moved back).
+        if (workingDoc.exists()) return working
         if (container.exists()) {
             unpack(container, noteId)
             return working
@@ -1313,9 +1339,11 @@ class NoteDocumentStore(
         throw FileNotFoundException("Note $noteId not found")
     }
 
-    private fun unpack(container: File, noteId: String) {
-        val tmpDir = File(workingRoot, "${checkId(noteId)}.unpack")
-        tmpDir.deleteRecursively()
+    private fun workingLock(noteId: String): Any = workingLocks.computeIfAbsent(noteId) { Any() }
+
+    private fun unpack(container: File, noteId: String): Unit = synchronized(workingLock(checkId(noteId))) {
+        // Own staging per call (swept at startup when a kill leaves one behind).
+        val tmpDir = File(workingRoot, "$noteId.${UUID.randomUUID()}$UNPACK_SUFFIX")
         tmpDir.mkdirs()
         var upgrade = false
         try {
@@ -1421,7 +1449,7 @@ class NoteDocumentStore(
         if (!docFile.exists()) throw FileNotFoundException("No working copy for $noteId")
         notesRoot.mkdirs()
         val container = containerFile(noteId)
-        val tmp = File(notesRoot, "${container.name}.${UUID.randomUUID()}$TMP_SUFFIX")
+        val tmp = newTempContainer(notesRoot, container)
 
         var lockKey: ByteArray? = null
         var wrappedKey: ByteArray? = null
@@ -1457,6 +1485,8 @@ class NoteDocumentStore(
             unpacked += noteId
             tmp.delete()
             throw e
+        } finally {
+            activeTemps -= tmp.name
         }
         // Equal timestamps mean "in sync": a later autosave makes the working copy strictly newer.
         docFile.setLastModified(container.lastModified())
@@ -1492,7 +1522,7 @@ class NoteDocumentStore(
         transform: (NoteDocument) -> NoteDocument = { it },
     ) {
         dst.parentFile?.mkdirs()
-        val tmp = File(dst.parentFile, "${dst.name}.${UUID.randomUUID()}$TMP_SUFFIX")
+        val tmp = newTempContainer(dst.parentFile, dst)
         try {
             ZipFile(src).use { zf ->
                 FileOutputStream(tmp).use { fos ->
@@ -1525,6 +1555,8 @@ class NoteDocumentStore(
         } catch (e: Throwable) {
             tmp.delete()
             throw e
+        } finally {
+            activeTemps -= tmp.name
         }
     }
 

@@ -172,4 +172,54 @@ class StoreAuditFixesTest {
             container("n2").delete()
         }
     }
+
+    // A7: a working copy with unflushed edits is never unpacked over because the clock moved back.
+    @Test fun workingCopyOlderThanTheContainerAfterAClockRollbackKeepsItsEdits() = runBlocking<Unit> {
+        val s0 = NoteDocumentStore(notes, working)
+        note(s0, "n1", "Packed")
+        s0.writeDocument(s0.readDocument("n1").copy(title = "Edited after the clock moved back"))
+        val doc = File(File(working, "n1"), "document.json")
+        doc.setLastModified(container("n1").lastModified() - 3_600_000)
+        // A new process: the edit was never flushed.
+        val s = NoteDocumentStore(notes, working)
+        assertThat(s.readDocument("n1").title).isEqualTo("Edited after the clock moved back")
+        s.flush("n1", close = true)
+        assertThat(NoteDocumentStore(notes, working).readDocument("n1").title).isEqualTo("Edited after the clock moved back")
+    }
+
+    // A8: opening a note while it is being packed must not delete the pack's temp file.
+    @Test fun openingDuringAPackKeepsThePacksTempFile() = runBlocking<Unit> {
+        val s = NoteDocumentStore(notes, working)
+        note(s, "n1", "Before")
+        s.writeDocument(s.readDocument("n1").copy(title = "After"))
+        s.beforePackRename = { runBlocking { s.mediaFile("n1", "media/none.png") } }
+        s.flush("n1")
+        s.beforePackRename = null
+        assertThat(NoteDocumentStore(notes, tmp.newFolder("w2")).readDocument("n1").title).isEqualTo("After")
+    }
+
+    // A9: concurrent first opens of a packed note don't delete each other's extraction.
+    @Test fun concurrentFirstOpensAllSeeTheNote() {
+        val s0 = NoteDocumentStore(notes, working)
+        note(s0, "n1", "Shared")
+        repeat(30) {
+            File(working, "n1").deleteRecursively()
+            val s = NoteDocumentStore(notes, working)
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+            try {
+                val results = (0 until 8).map { pool.submit<String> { runBlocking { s.readDocument("n1").title } } }
+                for (r in results) assertThat(r.get()).isEqualTo("Shared")
+            } finally {
+                pool.shutdown()
+            }
+        }
+        assertThat(working.list()!!.filter { it.endsWith(".unpack") }).isEmpty()
+    }
+
+    @Test fun staleUnpackStagingIsSweptAtStartup() {
+        File(working, "n1.0f0e.unpack").mkdirs()
+        File(working, "n1.unpack").mkdirs()
+        NoteDocumentStore(notes, working)
+        assertThat(working.list()!!.toList()).isEmpty()
+    }
 }
