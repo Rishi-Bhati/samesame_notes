@@ -1100,6 +1100,9 @@ internal class DefaultNoteRepository @Inject constructor(
 
     override suspend fun openLockedNote(id: NoteId, token: org.samesame.notes.core.security.LockToken) =
         lockFor(id.value).withLock {
+            // A locked Markdown note is not opened by any screen that can read it (the text-document screen never
+            // flushes or closes the note), so decrypting it here would only leave the plaintext copy and key behind.
+            if (noteDao.get(id.value)?.let { it.isLocked && it.kind == NoteKind.Markdown } == true) return@withLock
             val master = token.masterKey()
             try {
                 org.samesame.notes.core.data.traced("lock:openLocked") { documents.openLocked(id.value, master) }
