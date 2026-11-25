@@ -66,4 +66,49 @@ data class CaptureDraft(
 
     /** The note's title: the typed one (single line), else empty (the app then names it like any untitled note). */
     fun noteTitle(): String = title.replace('\n', ' ').trim()
+
+    /** Characters the draft holds: what the saved-state Bundle would have to carry. */
+    val size: Int get() = title.length + body.length + items.sumOf { it.length }
+
+    /**
+     * The draft as one string ([decode] reverses it) for a drafts file, used when it is too big for the saved-state Bundle.
+     * Each text is length-prefixed, so any character (new lines too) round-trips.
+     */
+    fun encode(): String = buildString {
+        append(if (checklist) '1' else '0')
+        fun text(t: String) { append(t.length).append(':').append(t) }
+        text(title)
+        text(body)
+        append(items.size).append(';')
+        items.forEach(::text)
+    }
+
+    companion object {
+        /** Above this many characters the draft goes to a file instead of the saved-state Bundle (which is limited to about 1 MB for the whole app). */
+        const val BUNDLE_MAX_CHARS = 40_000
+
+        /** A draft from [encode]'s output, each text cut to [maxChars]; null when [encoded] is not a draft. */
+        fun decode(encoded: String, maxChars: Int = Int.MAX_VALUE): CaptureDraft? = runCatching {
+            var pos = 0
+            val checklist = when (encoded[pos++]) { '1' -> true; '0' -> false; else -> return null }
+            fun number(end: Char): Int {
+                val stop = encoded.indexOf(end, pos)
+                require(stop > pos)
+                return encoded.substring(pos, stop).toInt().also { pos = stop + 1 }
+            }
+            fun text(): String {
+                val length = number(':')
+                require(length >= 0 && pos + length <= encoded.length)
+                return encoded.substring(pos, pos + length).take(maxChars).also { pos += length }
+            }
+            val title = text()
+            val body = text()
+            val count = number(';')
+            require(count in 0..MAX_ITEMS)
+            val items = List(count) { text() }
+            CaptureDraft(title = title, body = body, checklist = checklist, items = items.ifEmpty { listOf("") })
+        }.getOrNull()
+
+        private const val MAX_ITEMS = 10_000
+    }
 }

@@ -75,6 +75,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import org.samesame.notes.core.designsystem.theme.SameSameTheme
 import org.samesame.notes.core.model.AppSettings
+import org.samesame.notes.core.model.Limits
 import org.samesame.notes.core.model.NoteId
 import dev.oneuiproject.oneui.R as Oui
 
@@ -97,6 +98,8 @@ class CaptureActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val mode = CaptureMode.fromKey(intent.getStringExtra(EXTRA_MODE))
+        // A leftover drafts file of an earlier sheet is only wanted by the saved state that points at it.
+        if (savedInstanceState == null) draftFile().delete()
         draft = savedInstanceState?.let(::readDraft) ?: CaptureDraft(checklist = mode == CaptureMode.Checklist)
         saved = savedInstanceState?.getBoolean(STATE_SAVED) ?: false
         WidgetLog.i("capture opened mode=${mode.key}")
@@ -123,6 +126,24 @@ class CaptureActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         writeDraft(outState, draft)
         outState.putBoolean(STATE_SAVED, saved)
+    }
+
+    /** The sheet is going away for good (swiped out of Recents, finished by the system) without having saved, e.g. while the speech dialog covered it. */
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing && !isChangingConfigurations && !saved && !draft.isEmpty) {
+            WidgetLog.i("capture destroyed with text: saving")
+            saved = true
+            val current = draft
+            val ep = WidgetEntryPoint.get(this)
+            val app = applicationContext
+            ep.appScope().launch {
+                val id = runCatching { ep.notes().importRichText(current.richText(), current.noteTitle()) }
+                    .onFailure { WidgetLog.w("capture save failed", it) }
+                    .getOrNull()
+                if (id != null) java.io.File(app.noBackupFilesDir, DRAFT_FILE).delete()
+            }
+        }
     }
 
     /** Leaving the sheet any other way (home, recents, another app on top) keeps what was typed. */
@@ -161,6 +182,7 @@ class CaptureActivity : ComponentActivity() {
                 return@launch
             }
             WidgetLog.i("capture saved")
+            runCatching { draftFile().delete() }
             if (openInApp) startActivity(WidgetIntents.openNote(this@CaptureActivity, id.value).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             else Toast.makeText(app, R.string.widget_capture_saved, Toast.LENGTH_SHORT).show()
             finish()
@@ -186,14 +208,43 @@ class CaptureActivity : ComponentActivity() {
             Intent(context, CaptureActivity::class.java).putExtra(EXTRA_MODE, mode.key)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
 
-        private fun writeDraft(out: Bundle, d: CaptureDraft) {
-            out.putString(STATE_TITLE, d.title)
-            out.putString(STATE_BODY, d.body)
-            out.putBoolean(STATE_CHECKLIST, d.checklist)
-            out.putStringArrayList(STATE_ITEMS, ArrayList(d.items))
-        }
+        private const val STATE_IN_FILE = "capture_in_file"
+        private const val DRAFT_FILE = "capture-draft.txt"
+        private const val BUNDLE_FALLBACK_CHARS = 100_000
+    }
 
-        private fun readDraft(b: Bundle): CaptureDraft = CaptureDraft(
+    private fun draftFile() = java.io.File(noBackupFilesDir, DRAFT_FILE)
+
+    /**
+     * A small draft goes into the saved-state Bundle; a big one (a long dictation or a pasted page) would overflow the
+     * Bundle's transaction limit and crash the app on the way to the background, so it goes to a file and the Bundle only
+     * says so.
+     */
+    private fun writeDraft(out: Bundle, d: CaptureDraft) {
+        if (d.size > CaptureDraft.BUNDLE_MAX_CHARS) {
+            val written = runCatching { draftFile().writeText(d.encode()) }.isSuccess
+            if (written) { out.putBoolean(STATE_IN_FILE, true); return }
+            // No room for the file: keep as much as the Bundle can take rather than crash.
+            writeDraftToBundle(out, d.copy(title = d.title.take(1_000), body = d.body.take(BUNDLE_FALLBACK_CHARS), items = d.items.take(200).map { it.take(500) }))
+            return
+        }
+        draftFile().delete()
+        writeDraftToBundle(out, d)
+    }
+
+    private fun writeDraftToBundle(out: Bundle, d: CaptureDraft) {
+        out.putString(STATE_TITLE, d.title)
+        out.putString(STATE_BODY, d.body)
+        out.putBoolean(STATE_CHECKLIST, d.checklist)
+        out.putStringArrayList(STATE_ITEMS, ArrayList(d.items))
+    }
+
+    private fun readDraft(b: Bundle): CaptureDraft {
+        if (b.getBoolean(STATE_IN_FILE)) {
+            val fromFile = runCatching { CaptureDraft.decode(draftFile().readText(), Limits.MAX_TEXT_IMPORT_BYTES.toInt()) }.getOrNull()
+            if (fromFile != null) return fromFile
+        }
+        return CaptureDraft(
             title = b.getString(STATE_TITLE).orEmpty(),
             body = b.getString(STATE_BODY).orEmpty(),
             checklist = b.getBoolean(STATE_CHECKLIST),
@@ -229,7 +280,7 @@ private fun CaptureSheet(
     var focusItem by remember { mutableStateOf(-1) }
     val dictation = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         onDictating(false)
-        val text = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        val text = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.filterIsInstance<String>()?.firstOrNull()
         if (!text.isNullOrBlank()) onDraft(draft.append(text))
     }
     val dictate: () -> Unit = {
