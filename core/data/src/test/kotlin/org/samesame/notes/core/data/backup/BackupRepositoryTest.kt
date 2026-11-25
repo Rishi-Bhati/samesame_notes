@@ -230,6 +230,54 @@ class BackupRepositoryTest {
     }
 
     @Test
+    fun `restore clamps folder depth and sanitises names from a hostile backup`() = runBlocking<Unit> {
+        val deep = (1..80).map { "level$it" }
+        val dir = File(backupRoot, "SameSame backup 2026-02-01 0100")
+        File(dir, BACKUP_MANIFEST_FILE).also { it.parentFile!!.mkdirs() }
+            .writeText(BackupManifest(appVersion = "1", createdTime = 1, notes = emptyList(), libraryFiles = emptyList()).toJson())
+        fun nf(path: List<String>) = BackupNoteFolderEntry("x", path, null, 0, 1, 1, null)
+        fun lf(path: List<String>) = BackupLibraryFolderEntry("x", path, null, 0, 1, 1, null)
+        File(dir, BACKUP_FOLDERS_FILE).writeText(
+            foldersToJson(
+                listOf(nf(deep), nf(listOf("   ")), nf(listOf("n".repeat(500)))),
+                listOf(lf(deep), lf(listOf("...")), lf(listOf("a/b\u0000c"))),
+            ),
+        )
+
+        repo.restoreFromFolder(folder, dir.name)
+
+        val noteFolders = db.folderDao().allFolders()
+        val byId = noteFolders.associateBy { it.id }
+        fun depth(f: FolderEntity): Int { var d = 0; var c = f; while (c.parentId != null) { c = byId.getValue(c.parentId!!); d++ }; return d }
+        assertThat(noteFolders.maxOf { depth(it) }).isAtMost(org.samesame.notes.core.model.Limits.MAX_FOLDER_DEPTH - 1)
+        assertThat(noteFolders.all { it.name.isNotBlank() && it.name.length <= org.samesame.notes.core.model.Limits.MAX_FOLDER_NAME_LENGTH }).isTrue()
+        val libFolders = db.libraryDao().allFolders()
+        val libById = libFolders.associateBy { it.id }
+        fun ldepth(f: FileFolderEntity): Int { var d = 0; var c = f; while (c.parentId != null) { c = libById.getValue(c.parentId!!); d++ }; return d }
+        assertThat(libFolders.maxOf { ldepth(it) }).isAtMost(org.samesame.notes.core.model.Limits.MAX_FOLDER_DEPTH - 1)
+        assertThat(libFolders.none { it.name.isBlank() || it.name.all { c -> c == '.' } || it.name.any { c -> c == '/' || c == '\\' || c.isISOControl() } }).isTrue()
+    }
+
+    @Test
+    fun `restore never puts a live note into a trashed folder`() = runBlocking<Unit> {
+        val folderId = insertFolder(null, "Work", 1)
+        val noteId = createNote("In work", "body", folderId = folderId, modified = 1000L)
+        val backup = (repo.runBackup(folder) as BackupRunResult.Success).folderName
+        db.noteDao().delete(listOf(noteId))
+        db.searchDao().deleteForNote(noteId)
+        documents.delete(noteId)
+        db.openHelper.writableDatabase.execSQL("UPDATE folders SET trashed_at = 5 WHERE id = ?", arrayOf(folderId))
+
+        repo.restoreFromFolder(folder, backup)
+
+        val row = db.noteDao().get(noteId)!!
+        val target = db.folderDao().get(row.folderId!!)!!
+        assertThat(target.trashedAt).isNull()
+        assertThat(target.id).isNotEqualTo(folderId)
+        assertThat(target.name).isEqualTo("Work")
+    }
+
+    @Test
     fun `backup and restore creates notes when absent`() = runBlocking<Unit> {
         val rootId = insertFolder(null, "Root", 1)
         val childId = insertFolder(rootId, "Child", 2)

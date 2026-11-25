@@ -23,6 +23,7 @@ import org.samesame.notes.core.database.entity.NoteSearchEntity
 import org.samesame.notes.core.document.NoteDocumentStore
 import org.samesame.notes.core.files.BlobStore
 import org.samesame.notes.core.model.BackupSchedule
+import org.samesame.notes.core.model.Limits
 import org.samesame.notes.core.model.files.FileNames
 import java.io.File
 import java.io.IOException
@@ -55,6 +56,7 @@ data class RestoreProgress(val done: Int, val total: Int, val name: String)
 
 data class BackupInfo(val folderName: String, val createdTime: Long, val noteCount: Int)
 
+private const val RESTORED_FOLDER_FALLBACK_NAME = "Folder"
 private const val FOLDER_UNAVAILABLE = "FOLDER_UNAVAILABLE"
 private const val MAX_BACKUP_CLOCK_SKEW_MS = 24L * 60 * 60 * 1000
 private const val MAX_BACKUP_JSON_BYTES = 32L * 1024 * 1024
@@ -416,7 +418,7 @@ class BackupRepository @Inject constructor(
 
     private enum class RestoreNoteAction { InstallSame, CopyAsNewer, Skip }
 
-    private suspend fun installNote(folder: BackupFolder, notePath: String, entry: BackupNoteEntry, folderPathIds: Map<List<String>, String>): Boolean {
+    private suspend fun installNote(folder: BackupFolder, notePath: String, entry: BackupNoteEntry, folderPathIds: RestoredFolders): Boolean {
         return try {
             // entry.id comes from the backup's manifest: never part of a path before the store has checked it.
             val tmp = File(context.cacheDir, "restore-${UUID.randomUUID()}.ssnote")
@@ -459,7 +461,7 @@ class BackupRepository @Inject constructor(
         }
     }
 
-    private suspend fun installUnlockedNoteCopy(folder: BackupFolder, notePath: String, entry: BackupNoteEntry, folderPathIds: Map<List<String>, String>): Boolean {
+    private suspend fun installUnlockedNoteCopy(folder: BackupFolder, notePath: String, entry: BackupNoteEntry, folderPathIds: RestoredFolders): Boolean {
         return try {
             val newId = java.util.UUID.randomUUID().toString()
             val tmp = File(context.cacheDir, "restore-$newId.ssnote")
@@ -500,83 +502,116 @@ class BackupRepository @Inject constructor(
         }
     }
 
-    private suspend fun restoreNoteFolderTree(folders: List<BackupNoteFolderEntry>): Map<List<String>, String> {
+    /**
+     * Maps folder paths of the backup to folder ids. Lookups clean the path the same way the tree was built (depth
+     * clamped to [Limits.MAX_FOLDER_DEPTH], names sanitised), so a note whose path was collapsed still finds its folder.
+     */
+    private class RestoredFolders(
+        private val byPath: Map<List<String>, String>,
+        private val clean: (List<String>) -> List<String>,
+    ) {
+        operator fun get(path: List<String>): String? = byPath[clean(path)]
+    }
+
+    private fun cleanNoteFolderPath(path: List<String>): List<String> {
+        val out = ArrayList<String>(minOf(path.size, Limits.MAX_FOLDER_DEPTH))
+        for (raw in path) {
+            if (out.size >= Limits.MAX_FOLDER_DEPTH) break
+            val name = raw.trim().take(Limits.MAX_FOLDER_NAME_LENGTH).trim()
+            out += name.ifEmpty { RESTORED_FOLDER_FALLBACK_NAME }
+        }
+        return out
+    }
+
+    private fun cleanLibraryFolderPath(path: List<String>): List<String> {
+        val out = ArrayList<String>(minOf(path.size, Limits.MAX_FOLDER_DEPTH))
+        for (raw in path) {
+            if (out.size >= Limits.MAX_FOLDER_DEPTH) break
+            out += runCatching { FileNames.sanitizeFolderName(raw) }.getOrDefault(RESTORED_FOLDER_FALLBACK_NAME)
+        }
+        return out
+    }
+
+    /**
+     * Creates, iteratively, every missing folder on the cleaned paths of [wanted] (shallowest first, so a parent exists
+     * before its child). [byPath] starts with the live local folders; a trashed folder never serves as a match.
+     */
+    private suspend fun buildFolderTree(
+        wanted: List<Pair<List<String>, Any>>,
+        byPath: MutableMap<List<String>, String>,
+        create: suspend (parentId: String?, name: String, source: Any?) -> String?,
+    ) {
+        outer@ for ((path, source) in wanted.sortedBy { it.first.size }) {
+            if (path.isEmpty() || byPath.containsKey(path)) continue
+            var parentId: String? = null
+            for (depth in 1 until path.size) {
+                val prefix = path.subList(0, depth)
+                val known = byPath[prefix]
+                if (known != null) { parentId = known; continue }
+                val created = create(parentId, prefix.last(), null) ?: continue@outer
+                byPath[prefix.toList()] = created
+                parentId = created
+            }
+            val id = create(parentId, path.last(), source) ?: continue
+            byPath[path] = id
+        }
+    }
+
+    private suspend fun restoreNoteFolderTree(folders: List<BackupNoteFolderEntry>): RestoredFolders {
         val existing = folderDao.allFolders()
         val byPath = HashMap<List<String>, String>()
-        // Index existing by path.
         val existingPaths = buildNoteFolderPaths(existing)
-        existing.forEach { byPath[existingPaths[it.id].orEmpty()] = it.id }
-        val sorted = folders.sortedBy { it.path.size }
-        for (f in sorted) {
-            if (f.path.isEmpty()) continue
-            if (byPath.containsKey(f.path)) continue
-            val parentPath = f.path.dropLast(1)
-            val parentId = if (parentPath.isEmpty()) null else byPath[parentPath] ?: createNoteFoldersForPath(parentPath, byPath)
-            val name = f.path.last()
+        // Only live folders: restored live notes must not land in a Recycle-bin folder that is purged later.
+        existing.filter { it.trashedAt == null && !isUnderTrashed(it, existing) }.forEach { byPath[existingPaths[it.id].orEmpty()] = it.id }
+        val wanted = folders.map { cleanNoteFolderPath(it.path) to (it as Any) }
+        buildFolderTree(wanted, byPath) { parentId, name, source ->
+            val f = source as BackupNoteFolderEntry?
+            val now = clock.now()
             val id = java.util.UUID.randomUUID().toString()
-            val entity = FolderEntity(id, parentId, name, f.color, f.sortOrder, f.createdAt, f.modifiedAt, f.trashedAt)
-            runCatching { folderDao.insert(entity) }.onFailure {
-                // fallback: try to find by name under parent
-            }
-            val found = folderDao.allFolders().firstOrNull { it.name == name && it.parentId == parentId }
-            byPath[f.path] = found?.id ?: id
+            val entity = FolderEntity(id, parentId, name, f?.color, f?.sortOrder ?: 0, f?.createdAt?.takeIf { it > 0 } ?: now, f?.modifiedAt?.takeIf { it > 0 } ?: now, f?.trashedAt)
+            if (runCatching { folderDao.insert(entity) }.isSuccess) id else null
         }
-        return byPath
+        return RestoredFolders(byPath, ::cleanNoteFolderPath)
     }
 
-    private suspend fun createNoteFoldersForPath(path: List<String>, byPath: MutableMap<List<String>, String>): String? {
-        if (path.isEmpty()) return null
-        byPath[path]?.let { return it }
-        val parent = createNoteFoldersForPath(path.dropLast(1), byPath)
-        val name = path.last()
-        val existing = folderDao.allFolders().firstOrNull { it.name == name && it.parentId == parent }
-        if (existing != null) { byPath[path] = existing.id; return existing.id }
-        val id = java.util.UUID.randomUUID().toString()
-        val now = clock.now()
-        runCatching { folderDao.insert(FolderEntity(id, parent, name, null, 0, now, now, null)) }
-        val created = folderDao.allFolders().firstOrNull { it.name == name && it.parentId == parent }?.id ?: id
-        byPath[path] = created
-        return created
+    private fun isUnderTrashed(folder: FolderEntity, all: List<FolderEntity>): Boolean {
+        val byId = all.associateBy { it.id }
+        var cur: FolderEntity? = folder
+        var guard = 0
+        while (cur != null && guard++ <= all.size) {
+            if (cur.trashedAt != null) return true
+            cur = cur.parentId?.let { byId[it] }
+        }
+        return false
     }
 
-    private suspend fun restoreLibraryFolderTree(folders: List<BackupLibraryFolderEntry>): Map<List<String>, String> {
+    private suspend fun restoreLibraryFolderTree(folders: List<BackupLibraryFolderEntry>): RestoredFolders {
         val existing = libraryDao.allFolders()
         val byPath = HashMap<List<String>, String>()
         val existingPaths = buildLibraryFolderPaths(existing)
-        existing.forEach { byPath[existingPaths[it.id].orEmpty()] = it.id }
-        val sorted = folders.sortedBy { it.path.size }
-        for (f in sorted) {
-            if (f.path.isEmpty() || byPath.containsKey(f.path)) continue
-            val parentPath = f.path.dropLast(1)
-            val parentId = if (parentPath.isEmpty()) null else byPath[parentPath] ?: createLibraryFoldersForPath(parentPath, byPath)
-            val name = f.path.last()
+        val byId = existing.associateBy { it.id }
+        fun underTrashed(f: FileFolderEntity): Boolean {
+            var cur: FileFolderEntity? = f
+            var guard = 0
+            while (cur != null && guard++ <= existing.size) {
+                if (cur.trashedAt != null) return true
+                cur = cur.parentId?.let { byId[it] }
+            }
+            return false
+        }
+        existing.filter { !underTrashed(it) }.forEach { byPath[existingPaths[it.id].orEmpty()] = it.id }
+        val wanted = folders.map { cleanLibraryFolderPath(it.path) to (it as Any) }
+        buildFolderTree(wanted, byPath) { parentId, name, source ->
+            val f = source as BackupLibraryFolderEntry?
             val now = clock.now()
             val id = java.util.UUID.randomUUID().toString()
-            runCatching {
-                libraryDao.insertFolder(FileFolderEntity(id, name, parentId, f.color, f.sortIndex, f.createdAt.takeIf { it > 0 } ?: now, f.modifiedAt.takeIf { it > 0 } ?: now, f.trashedAt))
-            }
-            val found = libraryDao.allFolders().firstOrNull { it.name == name && it.parentId == parentId }
-            byPath[f.path] = found?.id ?: id
+            val entity = FileFolderEntity(id, name, parentId, f?.color, f?.sortIndex ?: 0L, f?.createdAt?.takeIf { it > 0 } ?: now, f?.modifiedAt?.takeIf { it > 0 } ?: now, f?.trashedAt)
+            if (runCatching { libraryDao.insertFolder(entity) }.isSuccess) id else null
         }
-        return byPath
+        return RestoredFolders(byPath, ::cleanLibraryFolderPath)
     }
 
-    private suspend fun createLibraryFoldersForPath(path: List<String>, byPath: MutableMap<List<String>, String>): String? {
-        if (path.isEmpty()) return null
-        byPath[path]?.let { return it }
-        val parent = createLibraryFoldersForPath(path.dropLast(1), byPath)
-        val name = path.last()
-        val existing = libraryDao.allFolders().firstOrNull { it.name == name && it.parentId == parent }
-        if (existing != null) { byPath[path] = existing.id; return existing.id }
-        val now = clock.now()
-        val id = java.util.UUID.randomUUID().toString()
-        runCatching { libraryDao.insertFolder(FileFolderEntity(id, name, parent, null, 0L, now, now, null)) }
-        val created = libraryDao.allFolders().firstOrNull { it.name == name && it.parentId == parent }?.id ?: id
-        byPath[path] = created
-        return created
-    }
-
-    private suspend fun restoreLibraryFile(folder: BackupFolder, blobPath: String, entry: BackupLibraryFileEntry, folderPathIds: Map<List<String>, String>): Pair<Boolean, String?> {
+    private suspend fun restoreLibraryFile(folder: BackupFolder, blobPath: String, entry: BackupLibraryFileEntry, folderPathIds: RestoredFolders): Pair<Boolean, String?> {
         try {
             val existingSame = libraryDao.allFiles().firstOrNull { it.sha256.equals(entry.sha256, ignoreCase = true) }
             if (existingSame != null && libraryDao.file(existingSame.id) != null) {

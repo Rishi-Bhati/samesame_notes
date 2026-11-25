@@ -155,4 +155,8 @@ object Limits {
     // Save options for files opened with the app (0.4.0)
     /** Pixels one picture keeps when pictures are saved as a PDF (an A4 page at 300 dpi); larger ones are downsampled. */
     const val MAX_IMAGE_TO_PDF_PIXELS = 2480 * 3508
+
+    // Backup restore (0.4.1)
+    /** Characters a note folder name keeps when a backup is restored (the folder dialog has no limit of its own). */
+    const val MAX_FOLDER_NAME_LENGTH = 200
 }
