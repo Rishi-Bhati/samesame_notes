@@ -1,5 +1,6 @@
 package org.samesame.notes.feature.composer.files
 
+import org.samesame.notes.feature.composer.text.canOpenLink
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -296,7 +297,8 @@ internal class FileLinkController(
         val target = FileLinks.parse(link.target)
         val label = body.slice(link.start, link.end).plainText()
         val rows = ArrayList<ExtendedTextToolbar.Extra>()
-        rows += ExtendedTextToolbar.Extra(strings.open) {
+        // No Open for a stored link whose scheme we don't hand to other apps (see canOpenLink).
+        if (target != null || canOpenLink(link)) rows += ExtendedTextToolbar.Extra(strings.open) {
             if (target != null) open(link) else textState.onLinkClick?.invoke(link, textState.selectionRectInView().center)
         }
         rows += ExtendedTextToolbar.Extra(strings.copyLink) { copyText(link.target) }

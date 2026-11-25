@@ -858,7 +858,9 @@ internal fun ComposerEditor(
         }
     }
     SideEffect {
-        textState.onLinkClick = { link, tap ->
+        textState.onLinkClick = click@{ link, tap ->
+            // An imported link with a scheme we don't open (intent:, file:, an app's own scheme...) does nothing.
+            if (!org.samesame.notes.feature.composer.text.canOpenLink(link)) return@click
             val s = link.start.coerceIn(0, body.editable.length)
             val e = link.end.coerceIn(s, body.editable.length)
             val linkText = if (e > s) body.editable.subSequence(s, e).toString() else ""
