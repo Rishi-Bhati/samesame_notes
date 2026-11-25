@@ -1,5 +1,7 @@
 package org.samesame.notes.core.richtext.markdown
 
+import org.samesame.notes.core.model.Limits
+
 /**
  * Token types of the live Markdown editor. A token is a range of one source line plus one of these types; the editor
  * turns them into text styles and drawn decorations. The source text itself is never changed.
@@ -309,6 +311,9 @@ internal object LiveMarkdownAnalyzer {
 
     /** Inline syntax of `text[from, to)`; offsets in [out] are relative to [lineStart]. */
     fun scanInline(text: String, lineStart: Int, from: Int, to: Int, out: TokenList) {
+        // A line longer than the editor lays out at once stays plain: links, code spans and emphasis rescan the rest of
+        // the line per opener, which is quadratic for a line full of `[` or backticks.
+        if (to - from > Limits.MAX_TEXTDOC_LINE_CHARS) return
         var delims: ArrayList<Delim>? = null
         var i = from
         var group = 0
@@ -450,7 +455,9 @@ internal object LiveMarkdownAnalyzer {
     }
 
     /** `[text](dest "title")` starting at the `[` at [open]: the `]` and `)` offsets, or null. */
-    private fun parseInlineLink(text: String, open: Int, to: Int): Pair<Int, Int>? {
+    private fun parseInlineLink(text: String, open: Int, lineTo: Int): Pair<Int, Int>? {
+        // Bounded: each `[` looks at most this far ahead for its `](dest "title")`.
+        val to = minOf(lineTo, open + Limits.MAX_INLINE_LINK_CHARS)
         var depth = 0
         var i = open + 1
         var close = -1

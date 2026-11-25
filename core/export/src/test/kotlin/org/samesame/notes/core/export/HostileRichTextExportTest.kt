@@ -40,4 +40,16 @@ class HostileRichTextExportTest {
             assertThat(xml).doesNotContain("w:left=\"-")
         }
     }
+
+    @Test fun runningOutOfMemoryIsReportedAsAFailedExport() {
+        val source = object : ExportSource {
+            override suspend fun document(): org.samesame.notes.core.model.document.NoteDocument = throw OutOfMemoryError("test")
+            override suspend fun page(pageId: String) = org.samesame.notes.core.ink.page.PageContent(pageId, emptyList(), 0)
+            override suspend fun media(path: String): ByteArray? = null
+        }
+        val e = org.junit.Assert.assertThrows(java.io.IOException::class.java) {
+            kotlinx.coroutines.runBlocking { NoteExporter().export(source, ExportFormat.TXT, ExportOptions(), ByteArrayOutputStream()) }
+        }
+        assertThat(e).isInstanceOf(ExportTooLargeException::class.java)
+    }
 }

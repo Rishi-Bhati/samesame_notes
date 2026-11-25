@@ -159,4 +159,8 @@ object Limits {
     // Audit fixes (0.4.1)
     /** Library files one imported note container may bundle (`files/files.json`); the rest are not restored. */
     const val MAX_BUNDLED_FILES = 2_000
+    /** Lines longer than this are not searched for street addresses (link detection runs on the main thread). */
+    const val MAX_ADDRESS_DETECT_LINE_CHARS = 4_000
+    /** Characters one live-Markdown inline link (`[text](dest "title")`) may span; longer ones stay plain. */
+    const val MAX_INLINE_LINK_CHARS = 2_048
 }
