@@ -1196,6 +1196,19 @@ class NoteDocumentStore(
         }
     }
 
+    /**
+     * Finishes version purges that failed earlier (a note locked or deleted while its versions could not all be removed):
+     * plain copies of a locked note must not stay on disk. Called once at startup.
+     */
+    fun retryPendingVersionPurges() {
+        try {
+            val left = versions?.retryPendingPurges() ?: 0
+            if (left > 0) log.warning("Versions of $left notes could not be purged yet")
+        } catch (e: Exception) {
+            log.log(Level.WARNING, "Could not retry the pending version purges", e)
+        }
+    }
+
     /** The saved versions of a note, newest first. Empty when the history is off or unreadable. */
     suspend fun listVersions(noteId: String): List<NoteVersion> = withContext(Dispatchers.IO) {
         try {
@@ -1275,6 +1288,21 @@ class NoteDocumentStore(
                 if (current == null || !current.contentEquals(vi.wrappedKey)) throw IOException("Version was sealed with another key")
             }
         }
+        // Copied aside first: the pack and the undo snapshot below prune old versions, and that may be this one.
+        val tmp = newTempContainer(notesRoot, container)
+        try {
+            Files.copy(source.toPath(), tmp.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            FileOutputStream(tmp, true).use { it.fd.sync() }
+            restoreFromCopy(noteId, tmp, container, locked, store)
+        } catch (e: Throwable) {
+            tmp.delete()
+            throw e
+        } finally {
+            activeTemps -= tmp.name
+        }
+    }
+
+    private fun restoreFromCopy(noteId: String, tmp: File, container: File, locked: Boolean, store: NoteVersionStore) {
         if (File(workingDir(noteId), DOCUMENT_FILE).exists() && !isInSync(noteId)) pack(noteId)
         // Undo point: a failure here aborts the restore (unlike the quiet snapshots).
         store.snapshot(
@@ -1292,18 +1320,8 @@ class NoteDocumentStore(
             },
             force = true,
         )
-        val tmp = newTempContainer(notesRoot, container)
-        try {
-            Files.copy(source.toPath(), tmp.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            FileOutputStream(tmp, true).use { it.fd.sync() }
-            Files.move(tmp.toPath(), container.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            syncDirectory(notesRoot)
-        } catch (e: Throwable) {
-            tmp.delete()
-            throw e
-        } finally {
-            activeTemps -= tmp.name
-        }
+        Files.move(tmp.toPath(), container.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        syncDirectory(notesRoot)
         versionDirty -= noteId
         workingDir(noteId).deleteRecursively()
         unpacked -= noteId
