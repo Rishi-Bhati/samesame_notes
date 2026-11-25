@@ -165,4 +165,7 @@ object Limits {
     const val MAX_INLINE_LINK_CHARS = 2_048
     /** Link marks and list marks of an imported `.sdocx` side-channel entry that are looked at; the rest are ignored. */
     const val MAX_SDOCX_CHANNEL_MARKS = 10_000
+    // Backup restore (0.4.1)
+    /** Characters a note folder name keeps when a backup is restored (the folder dialog has no limit of its own). */
+    const val MAX_FOLDER_NAME_LENGTH = 200
 }

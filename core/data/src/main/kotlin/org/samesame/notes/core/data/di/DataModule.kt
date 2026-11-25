@@ -78,6 +78,12 @@ internal abstract class DataModule {
                 deviceSealer = org.samesame.notes.core.data.lock.AndroidDeviceKeySealer(),
                 attempts = org.samesame.notes.core.security.AttemptLimiter(
                     FileLockConfigStorage(java.io.File(java.io.File(context.noBackupFilesDir, "lock"), "attempts.bin")),
+                    elapsed = android.os.SystemClock::elapsedRealtime,
+                    bootId = {
+                        runCatching {
+                            android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT).toLong()
+                        }.getOrDefault(-1L)
+                    },
                 ),
             )
 

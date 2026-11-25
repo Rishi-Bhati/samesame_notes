@@ -83,16 +83,37 @@ interface FolderDao {
     @Query("SELECT DISTINCT descendant FROM folder_closure WHERE ancestor IN (:ids)")
     suspend fun subtreeIds(ids: List<String>): List<String>
 
-    /** Pass a timestamp to move to Trash, or null to restore. */
-    @Query("UPDATE folders SET trashed_at = :trashedAt, is_dirty = 1 WHERE id IN (:ids)")
-    suspend fun setTrashed(ids: List<String>, trashedAt: Long?)
+    /** Moves the live folders among [ids] to the Trash. Folders already in the Trash keep their own timestamp. */
+    @Query("UPDATE folders SET trashed_at = :trashedAt, is_dirty = 1 WHERE id IN (:ids) AND trashed_at IS NULL")
+    suspend fun setLiveFoldersTrashed(ids: List<String>, trashedAt: Long)
+
+    /** Restores the folders among [ids] that were trashed with [stamp]. */
+    @Query("UPDATE folders SET trashed_at = NULL, is_dirty = 1 WHERE id IN (:ids) AND trashed_at = :stamp")
+    suspend fun restoreFoldersStamped(ids: List<String>, stamp: Long)
 
     /** The notes inside the given folders (any trash state). */
     @Query("SELECT id FROM notes WHERE folder_id IN (:folderIds)")
     suspend fun noteIdsIn(folderIds: List<String>): List<String>
 
-    @Query("UPDATE notes SET trashed_at = :trashedAt, is_dirty = 1 WHERE folder_id IN (:folderIds)")
-    suspend fun setTrashedNotesIn(folderIds: List<String>, trashedAt: Long?)
+    /** The notes inside the given folders that are in the Trash. */
+    @Query("SELECT id FROM notes WHERE folder_id IN (:folderIds) AND trashed_at IS NOT NULL")
+    suspend fun trashedNoteIdsIn(folderIds: List<String>): List<String>
+
+    /** The notes inside the given folders that are not in the Trash. */
+    @Query("SELECT id FROM notes WHERE folder_id IN (:folderIds) AND trashed_at IS NULL")
+    suspend fun liveNoteIdsIn(folderIds: List<String>): List<String>
+
+    /** Moves the live notes in [folderIds] to the Trash; notes trashed earlier keep their own timestamp. */
+    @Query("UPDATE notes SET trashed_at = :trashedAt, is_dirty = 1 WHERE folder_id IN (:folderIds) AND trashed_at IS NULL")
+    suspend fun setLiveNotesInTrashed(folderIds: List<String>, trashedAt: Long)
+
+    /** Restores the notes in [folderIds] that were trashed with [stamp]. */
+    @Query("UPDATE notes SET trashed_at = NULL, is_dirty = 1 WHERE folder_id IN (:folderIds) AND trashed_at = :stamp")
+    suspend fun restoreNotesInStamped(folderIds: List<String>, stamp: Long)
+
+    /** Takes the notes out of any folder (to the top level). */
+    @Query("UPDATE notes SET folder_id = NULL, is_dirty = 1 WHERE id IN (:ids)")
+    suspend fun moveNotesToRoot(ids: List<String>)
 
     @Query("UPDATE folders SET parent_id = NULL, is_dirty = 1 WHERE id IN (:ids)")
     suspend fun moveToRoot(ids: List<String>)
@@ -119,26 +140,37 @@ interface FolderDao {
     )
     suspend fun orphanedFromLiveParents(subtree: List<String>): List<String>
 
-    /** Moves the folder subtrees to the Trash, their notes included, all stamped [trashedAt]. */
+    /**
+     * Moves the folder subtrees to the Trash, their notes included, all stamped [trashedAt]. Only live items are
+     * stamped: ones trashed separately earlier keep their own timestamp, so restoring this folder later does not
+     * bring them back.
+     */
     @Transaction
     suspend fun trashSubtree(rootIds: List<String>, trashedAt: Long) {
         if (rootIds.isEmpty()) return
         val subtree = subtreeIds(rootIds)
-        setTrashed(subtree, trashedAt)
-        setTrashedNotesIn(subtree, trashedAt)
+        setLiveFoldersTrashed(subtree, trashedAt)
+        setLiveNotesInTrashed(subtree, trashedAt)
     }
 
     /**
-     * Brings the folder subtrees back from the Trash. Folders whose original parent is trashed or
-     * gone are restored to the top level; the rest keep their place in the tree.
+     * Brings the folder subtrees back from the Trash: the folders and notes that went with each root (same timestamp).
+     * Items trashed separately before stay in the Trash. Roots whose original parent is trashed or gone are restored to
+     * the top level; the rest keep their place in the tree.
      */
     @Transaction
     suspend fun restoreSubtree(rootIds: List<String>) {
         if (rootIds.isEmpty()) return
-        val subtree = subtreeIds(rootIds)
-        setTrashed(subtree, null)
-        setTrashedNotesIn(subtree, null)
-        val orphaned = orphanedFromLiveParents(subtree)
+        val restoredRoots = mutableListOf<String>()
+        for (root in rootIds.distinct()) {
+            val stamp = get(root)?.trashedAt ?: continue
+            val subtree = subtreeIds(listOf(root))
+            restoreFoldersStamped(subtree, stamp)
+            restoreNotesInStamped(subtree, stamp)
+            restoredRoots += root
+        }
+        // After every root is back, so a child selected together with its parent stays under it.
+        val orphaned = orphanedFromLiveParents(restoredRoots)
         if (orphaned.isNotEmpty()) {
             val trees = subtreeIds(orphaned)
             moveToRoot(orphaned)

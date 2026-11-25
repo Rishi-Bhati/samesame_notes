@@ -85,6 +85,30 @@ class NoteVersionsRepositoryTest {
         assertThat(notes.observeNote(id).first()!!.title).isEqualTo("New title")
     }
 
+    @Test fun `restoring a Markdown version fills the preview and the checklist counts`() = runBlocking<Unit> {
+        val id = notes.createMarkdownNote(null)
+        notes.writeMarkdown(id, "# Old\n\nold markdown text")
+        notes.flushToContainer(id, close = false)
+        now += 10 * 60_000L
+        notes.writeMarkdown(id, "# New\n\nnew markdown text")
+        notes.flushToContainer(id, close = false)
+        val versions = notes.listVersions(id)
+        assertThat(versions.size).isAtLeast(2)
+
+        notes.restoreVersion(id, versions.last().id)
+
+        assertThat(notes.observeNote(id).first()!!.previewText).contains("old markdown text")
+    }
+
+    @Test fun `a duplicate is searchable by text beyond the preview`() = runBlocking<Unit> {
+        val id = notes.createNote(null)
+        save(id, "Long one", "start " + "filler ".repeat(120) + "zebratail")
+
+        val copy = notes.duplicateNote(id)!!
+
+        assertThat(notes.search("zebratail").first().map { it.id }).contains(copy)
+    }
+
     @Test fun `the trash keeps versions and deleting forever removes them`() = runBlocking<Unit> {
         val id = notes.createNote(null)
         save(id, "T", "body")

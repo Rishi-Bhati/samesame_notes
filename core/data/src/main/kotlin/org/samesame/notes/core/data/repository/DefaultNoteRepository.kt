@@ -189,6 +189,13 @@ internal class DefaultNoteRepository @Inject constructor(
         return searchDao.search(ftsQuery).map { it.map(NoteEntity::asExternalModel) }
     }
 
+    /**
+     * [folderId]'s value if that folder is live, else null (the top level): a note must never be filed into a folder in
+     * the Recycle bin (it would be destroyed when that folder is purged).
+     */
+    private suspend fun liveFolderId(folderId: FolderId?): String? =
+        folderId?.value?.takeIf { noteDao.isLiveFolder(it) }
+
     override suspend fun createNote(folderId: FolderId?, pageMode: PageMode?, kind: NoteKind): NoteId {
         val id = UUID.randomUUID().toString()
         val now = clock.now()
@@ -208,7 +215,7 @@ internal class DefaultNoteRepository @Inject constructor(
                 id = id,
                 title = "",
                 previewText = "",
-                folderId = folderId?.value,
+                folderId = liveFolderId(folderId),
                 isFavorite = false,
                 isLocked = false,
                 pageMode = mode,
@@ -242,12 +249,19 @@ internal class DefaultNoteRepository @Inject constructor(
                 isDirty = true,
             ),
         )
-        reindex(newId)
+        // Index the whole text, not the 300-character preview the copied row carries.
+        val full = runCatching { documents.readDocument(newId) }.getOrNull()
+        if (full != null) {
+            val plain = full.markdown?.content ?: full.body.plainText()
+            searchDao.replace(NoteSearchEntity(noteId = newId, title = source.title, body = plain, inkText = ""))
+        } else {
+            reindex(newId)
+        }
         return NoteId(newId)
     }
 
     private val locks = ConcurrentHashMap<String, Mutex>()
-    private fun lockFor(id: String) = locks.getOrPut(id) { Mutex() }
+    internal fun lockFor(id: String) = locks.getOrPut(id) { Mutex() }
 
     override suspend fun openContent(id: NoteId): NoteDocument = lockFor(id.value).withLock {
         val row = noteDao.get(id.value)
@@ -430,7 +444,7 @@ internal class DefaultNoteRepository @Inject constructor(
                 previewText = plain.take(PREVIEW_LENGTH),
                 checklistDone = done,
                 checklistTotal = total,
-                folderId = folderId?.value,
+                folderId = liveFolderId(folderId),
                 isFavorite = false,
                 // The .sdocx lock flag is only a flag (spec: not encrypted); the imported note is stored unlocked, so the
                 // catalog must say so. The flag survives in the side-channel for lossless re-export.
@@ -492,7 +506,7 @@ internal class DefaultNoteRepository @Inject constructor(
             val now = clock.now()
             noteDao.upsert(
                 NoteEntity(
-                    id = id, title = title, previewText = "", folderId = folderId?.value, isFavorite = false, isLocked = false,
+                    id = id, title = title, previewText = "", folderId = liveFolderId(folderId), isFavorite = false, isLocked = false,
                     pageMode = document.layout.mode, backgroundColor = style.backgroundColor ?: 0,
                     createdAt = now, modifiedAt = now, lastOpenedAt = now, trashedAt = null, isDirty = true,
                 ),
@@ -529,7 +543,7 @@ internal class DefaultNoteRepository @Inject constructor(
             documents.flush(id)
             noteDao.upsert(
                 NoteEntity(
-                    id = id, title = title, previewText = "", folderId = folderId?.value, isFavorite = false, isLocked = false,
+                    id = id, title = title, previewText = "", folderId = liveFolderId(folderId), isFavorite = false, isLocked = false,
                     pageMode = base.layout.mode, backgroundColor = style.backgroundColor ?: 0,
                     createdAt = now, modifiedAt = now, lastOpenedAt = now, trashedAt = null, isDirty = true,
                 ),
@@ -561,7 +575,7 @@ internal class DefaultNoteRepository @Inject constructor(
             val now = clock.now()
             noteDao.upsert(
                 NoteEntity(
-                    id = id, title = title, previewText = markdown.take(PREVIEW_LENGTH), folderId = folderId?.value,
+                    id = id, title = title, previewText = markdown.take(PREVIEW_LENGTH), folderId = liveFolderId(folderId),
                     isFavorite = false, isLocked = false, pageMode = base.layout.mode, backgroundColor = style.backgroundColor ?: 0,
                     createdAt = now, modifiedAt = now, lastOpenedAt = now, trashedAt = null, isDirty = true,
                     kind = NoteKind.Markdown,
@@ -593,7 +607,7 @@ internal class DefaultNoteRepository @Inject constructor(
             val (done, total) = checklistCounts(document.body)
             noteDao.upsert(
                 NoteEntity(
-                    id = id, title = title, previewText = document.body.plainText().take(PREVIEW_LENGTH), folderId = folderId?.value,
+                    id = id, title = title, previewText = document.body.plainText().take(PREVIEW_LENGTH), folderId = liveFolderId(folderId),
                     checklistDone = done, checklistTotal = total,
                     isFavorite = false, isLocked = false, pageMode = document.layout.mode, backgroundColor = style.backgroundColor ?: 0,
                     createdAt = now, modifiedAt = now, lastOpenedAt = now, trashedAt = null, isDirty = true,
@@ -608,6 +622,10 @@ internal class DefaultNoteRepository @Inject constructor(
     }
 
     override suspend fun importPdf(pdfFiles: List<java.io.File>, title: String, folderId: FolderId?): NoteId {
+        // The original PDF is stored as one media entry, which the container reads back only up to this size.
+        pdfFiles.firstOrNull { it.length() > Limits.MAX_ARCHIVE_ENTRY_BYTES }?.let {
+            throw org.samesame.notes.core.model.io.InputTooLargeException("PDF is larger than ${Limits.MAX_ARCHIVE_ENTRY_BYTES} bytes")
+        }
         val id = UUID.randomUUID().toString()
         val sources = ArrayList<org.samesame.notes.core.data.pdf.PdfPageSource>()
         var created = false
@@ -669,7 +687,7 @@ internal class DefaultNoteRepository @Inject constructor(
         val now = clock.now()
         noteDao.upsert(
             NoteEntity(
-                id = id, title = document.title, previewText = "", folderId = folderId?.value, isFavorite = false, isLocked = false,
+                id = id, title = document.title, previewText = "", folderId = liveFolderId(folderId), isFavorite = false, isLocked = false,
                 pageMode = document.layout.mode, backgroundColor = 0, createdAt = now, modifiedAt = now, lastOpenedAt = now,
                 trashedAt = null, isDirty = true,
             ),
@@ -716,7 +734,7 @@ internal class DefaultNoteRepository @Inject constructor(
                 previewText = plain.take(PREVIEW_LENGTH),
                 checklistDone = done,
                 checklistTotal = total,
-                folderId = folderId?.value,
+                folderId = liveFolderId(folderId),
                 isFavorite = false,
                 isLocked = false,
                 pageMode = doc.layout.mode,
@@ -884,7 +902,7 @@ internal class DefaultNoteRepository @Inject constructor(
         noteDao.setFavorite(ids.map(NoteId::value), favorite)
 
     override suspend fun moveToFolder(ids: List<NoteId>, folderId: FolderId?) =
-        noteDao.moveToFolder(ids.map(NoteId::value), folderId?.value)
+        noteDao.moveToFolder(ids.map(NoteId::value), liveFolderId(folderId))
 
     override suspend fun moveToTrash(ids: List<NoteId>, token: org.samesame.notes.core.security.LockToken?) {
         requireLockVerified(ids, token)
@@ -929,14 +947,17 @@ internal class DefaultNoteRepository @Inject constructor(
      * 2026-11-08) and for callers that already ran [requireLockVerified].
      */
     internal suspend fun deleteForeverUnguarded(ids: List<NoteId>) {
-        val raw = ids.map(NoteId::value)
-        noteDao.delete(raw)
-        raw.forEach { id ->
-            searchDao.deleteForNote(id)
-            viewStateDao.delete(id)
-            documents.delete(id)
-            previewFailures.forget(id)
-            previewCache?.forget(id)
+        // One note at a time under its own lock, so a save or flush running for the note cannot interleave with (and
+        // resurrect files after) the delete.
+        ids.map(NoteId::value).distinct().forEach { id ->
+            lockFor(id).withLock {
+                noteDao.delete(listOf(id))
+                searchDao.deleteForNote(id)
+                viewStateDao.delete(id)
+                documents.delete(id)
+                previewFailures.forget(id)
+                previewCache?.forget(id)
+            }
         }
     }
 
@@ -1011,11 +1032,14 @@ internal class DefaultNoteRepository @Inject constructor(
         // Re-index the catalog from the restored content, the way a save does. The note is already restored on disk:
         // a failure past this point only leaves the list's title and preview stale until the next save.
         val doc = documents.readDocument(id.value)
-        val plain = doc.body.plainText()
+        val plain = doc.markdown?.content ?: doc.body.plainText()
+        val (done, total) = if (locked) 0 to 0 else checklistCounts(doc.body)
         noteDao.upsert(
             row.copy(
                 title = doc.title,
                 previewText = if (locked) "" else plain.take(PREVIEW_LENGTH),
+                checklistDone = done,
+                checklistTotal = total,
                 pageMode = doc.layout.mode,
                 modifiedAt = clock.now(),
                 isDirty = true,
@@ -1064,7 +1088,7 @@ internal class DefaultNoteRepository @Inject constructor(
                 val row = noteDao.get(id.value) ?: return@withLock
                 if (!row.isLocked) return@withLock
                 val doc = org.samesame.notes.core.data.traced("lock:unlockNote") { documents.unlockNote(id.value, master) }
-                val plain = doc.body.plainText()
+                val plain = doc.markdown?.content ?: doc.body.plainText()
                 val (done, total) = checklistCounts(doc.body)
                 noteDao.setLocked(id.value, false, title = doc.title, preview = plain.take(PREVIEW_LENGTH), done = done, total = total)
                 // A marker left by a render that died while the note was unlocked must not block the fresh preview.
@@ -1093,6 +1117,9 @@ internal class DefaultNoteRepository @Inject constructor(
 
     override suspend fun openLockedNote(id: NoteId, token: org.samesame.notes.core.security.LockToken) =
         lockFor(id.value).withLock {
+            // A locked Markdown note is not opened by any screen that can read it (the text-document screen never
+            // flushes or closes the note), so decrypting it here would only leave the plaintext copy and key behind.
+            if (noteDao.get(id.value)?.let { it.isLocked && it.kind == NoteKind.Markdown } == true) return@withLock
             val master = token.masterKey()
             try {
                 org.samesame.notes.core.data.traced("lock:openLocked") { documents.openLocked(id.value, master) }

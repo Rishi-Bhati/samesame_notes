@@ -81,6 +81,14 @@ class BundledFilesTest {
         assertThat(path).containsExactly("Imported", "Trip").inOrder()
     }
 
+    @Test fun `a note titled with only dots still gets its bundled files`() = runBlocking<Unit> {
+        val f = fileOnA(pdf, "plan.pdf")
+        val remap = restore(a.linkedFileSources(listOf(f.id)), title = "...")
+        assertThat(remap).isEmpty()
+        val restored = b.getFile(f.id)!!
+        assertThat(b.folderPath(restored.folderId!!).map { it.name }).containsExactly("Imported", "Note").inOrder()
+    }
+
     @Test fun `same id and same content changes nothing, a lost blob is stored again`() = runBlocking<Unit> {
         val f = fileOnA(pdf, "plan.pdf")
         val sources = a.linkedFileSources(listOf(f.id))

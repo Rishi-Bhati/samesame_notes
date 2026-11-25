@@ -36,11 +36,13 @@ class MarkdownNoteRepositoryTest {
     private lateinit var documents: NoteDocumentStore
     private lateinit var notes: NoteRepository
     private lateinit var token: LockToken
+    private lateinit var workingRoot: java.io.File
 
     @Before
     fun setUp() {
         db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), SameSameDatabase::class.java).build()
-        documents = NoteDocumentStore(tmp.newFolder("notes"), tmp.newFolder("working"))
+        workingRoot = tmp.newFolder("working")
+        documents = NoteDocumentStore(tmp.newFolder("notes"), workingRoot)
         val settings = object : AppSettingsRepository {
             override val settings: Flow<AppSettings> = flowOf(AppSettings())
             override suspend fun update(transform: (AppSettings) -> AppSettings) = Unit
@@ -114,5 +116,18 @@ class MarkdownNoteRepositoryTest {
 
         // Read markdown on locked note returns null
         assertThat(notes.readMarkdown(id)).isNull()
+    }
+
+    @Test
+    fun openingALockedMarkdownNoteLeavesNoPlaintextCopyOrKey() = runBlocking {
+        val id = notes.createMarkdownNote(null)
+        notes.writeMarkdown(id, "# Secret")
+        notes.lockNotes(listOf(id), token)
+        assertThat(workingRoot.resolve(id.value).exists()).isFalse()
+
+        notes.openLockedNote(id, token)
+
+        assertThat(documents.isOpenUnlocked(id.value)).isFalse()
+        assertThat(workingRoot.resolve(id.value).exists()).isFalse()
     }
 }

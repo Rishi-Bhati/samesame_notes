@@ -115,6 +115,8 @@ data class ImportSummary(val imported: List<NoteId>, val failures: Map<ImportFai
 class NoteImportService internal constructor(
     private val notes: NoteRepository,
     private val scratch: File,
+    /** What one PDF may weigh: the container's per-entry limit, since the original is stored as one media entry. */
+    private val maxPdfBytes: Long = Limits.MAX_ARCHIVE_ENTRY_BYTES,
 ) {
     @Inject constructor(notes: NoteRepository, @ApplicationContext context: Context) :
         this(notes, File(context.cacheDir, "import"))
@@ -184,7 +186,7 @@ class NoteImportService internal constructor(
         scratch.mkdirs()
         val temp = File.createTempFile("import", ".pdf", scratch)
         try {
-            temp.outputStream().use { input.copyTo(it) }
+            temp.outputStream().use { LimitedInputStream(input, maxPdfBytes, "PDF", closeInput = false).copyTo(it) }
             return notes.importPdf(listOf(temp), title, folderId)
         } finally {
             temp.delete()
@@ -202,7 +204,7 @@ class NoteImportService internal constructor(
                 SdocxImportError.INVALID -> ImportFailure.INVALID
                 SdocxImportError.IO -> ImportFailure.IO
             }
-            e is InputTooLargeException -> if (kind == ImportKind.TEXT) ImportFailure.TOO_LARGE else ImportFailure.INVALID
+            e is InputTooLargeException -> if (kind == ImportKind.TEXT || kind == ImportKind.PDF) ImportFailure.TOO_LARGE else ImportFailure.INVALID
             e is PdfImportException -> if (e.reason == PdfImportError.PasswordProtected) ImportFailure.PROTECTED else ImportFailure.INVALID
             // `importNote` reports an unreadable container as an IOException; the stream itself was already open.
             kind == ImportKind.SSNOTE && e is java.io.IOException -> ImportFailure.INVALID

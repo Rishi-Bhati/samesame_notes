@@ -2,6 +2,8 @@ package org.samesame.notes.core.data.backup
 
 import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -193,6 +195,177 @@ class BackupRepositoryTest {
         assertThat(folder.exists("SameSame backup 2026-01-05 0100.partial")).isFalse()
         assertThat(File(backupRoot, "Other backup 2026-01-06 0100").exists()).isTrue()
         assertThat(File(backupRoot, "SameSame backup 2026-01-07 0100").exists()).isTrue()
+    }
+
+    @Test
+    fun `prune ranks by folder name not by manifest time and never deletes the protected backup`() = runBlocking<Unit> {
+        fun mk(name: String, created: Long) {
+            val dir = File(backupRoot, name)
+            dir.mkdirs()
+            val m = BackupManifest(appVersion = "1", createdTime = created, notes = emptyList(), libraryFiles = emptyList())
+            File(dir, BACKUP_MANIFEST_FILE).writeText(m.toJson())
+        }
+        // A planted older-looking folder claims a huge manifest time; it must not outrank real backups.
+        mk("SameSame backup 2026-01-01 0100", now + 400L * 24 * 60 * 60 * 1000)
+        mk("SameSame backup 2026-01-02 0100", 200)
+        mk("SameSame backup 2026-01-03 0100", 300)
+        mk("SameSame backup 2026-01-04 0100", 100) // the one just written, with an old-looking manifest
+        mk("SameSame backup 2026-01-04 0100 (1)", 100)
+
+        repo.pruneBackups(folder, keep = 1, protect = "SameSame backup 2026-01-04 0100")
+
+        assertThat(folder.exists("SameSame backup 2026-01-04 0100")).isTrue()
+        assertThat(folder.exists("SameSame backup 2026-01-04 0100 (1)")).isTrue()
+        assertThat(folder.exists("SameSame backup 2026-01-03 0100")).isFalse()
+        assertThat(folder.exists("SameSame backup 2026-01-02 0100")).isFalse()
+        // future manifest time is not a valid backup: left alone, never counted
+        assertThat(folder.exists("SameSame backup 2026-01-01 0100")).isTrue()
+    }
+
+    @Test
+    fun `backup folder name parses strictly`() {
+        assertThat(parseCompleteBackupFolderName("SameSame backup 2026-01-04 0100")).isNotNull()
+        assertThat(parseCompleteBackupFolderName("SameSame backup 2026-01-04 0100 (2)")!!.second).isEqualTo(2)
+        assertThat(parseCompleteBackupFolderName("SameSame backup 2026-01-04 0100 evil")).isNull()
+        assertThat(parseCompleteBackupFolderName("SameSame backup 2026-13-04 0100")).isNull()
+        assertThat(parseCompleteBackupFolderName("SameSame backup 2026-01-04 0100.partial")).isNull()
+    }
+
+    @Test
+    fun `restore clamps folder depth and sanitises names from a hostile backup`() = runBlocking<Unit> {
+        val deep = (1..80).map { "level$it" }
+        val dir = File(backupRoot, "SameSame backup 2026-02-01 0100")
+        File(dir, BACKUP_MANIFEST_FILE).also { it.parentFile!!.mkdirs() }
+            .writeText(BackupManifest(appVersion = "1", createdTime = 1, notes = emptyList(), libraryFiles = emptyList()).toJson())
+        fun nf(path: List<String>) = BackupNoteFolderEntry("x", path, null, 0, 1, 1, null)
+        fun lf(path: List<String>) = BackupLibraryFolderEntry("x", path, null, 0, 1, 1, null)
+        File(dir, BACKUP_FOLDERS_FILE).writeText(
+            foldersToJson(
+                listOf(nf(deep), nf(listOf("   ")), nf(listOf("n".repeat(500)))),
+                listOf(lf(deep), lf(listOf("...")), lf(listOf("a/b\u0000c"))),
+            ),
+        )
+
+        repo.restoreFromFolder(folder, dir.name)
+
+        val noteFolders = db.folderDao().allFolders()
+        val byId = noteFolders.associateBy { it.id }
+        fun depth(f: FolderEntity): Int { var d = 0; var c = f; while (c.parentId != null) { c = byId.getValue(c.parentId!!); d++ }; return d }
+        assertThat(noteFolders.maxOf { depth(it) }).isAtMost(org.samesame.notes.core.model.Limits.MAX_FOLDER_DEPTH - 1)
+        assertThat(noteFolders.all { it.name.isNotBlank() && it.name.length <= org.samesame.notes.core.model.Limits.MAX_FOLDER_NAME_LENGTH }).isTrue()
+        val libFolders = db.libraryDao().allFolders()
+        val libById = libFolders.associateBy { it.id }
+        fun ldepth(f: FileFolderEntity): Int { var d = 0; var c = f; while (c.parentId != null) { c = libById.getValue(c.parentId!!); d++ }; return d }
+        assertThat(libFolders.maxOf { ldepth(it) }).isAtMost(org.samesame.notes.core.model.Limits.MAX_FOLDER_DEPTH - 1)
+        assertThat(libFolders.none { it.name.isBlank() || it.name.all { c -> c == '.' } || it.name.any { c -> c == '/' || c == '\\' || c.isISOControl() } }).isTrue()
+    }
+
+    @Test
+    fun `restore never puts a live note into a trashed folder`() = runBlocking<Unit> {
+        val folderId = insertFolder(null, "Work", 1)
+        val noteId = createNote("In work", "body", folderId = folderId, modified = 1000L)
+        val backup = (repo.runBackup(folder) as BackupRunResult.Success).folderName
+        db.noteDao().delete(listOf(noteId))
+        db.searchDao().deleteForNote(noteId)
+        documents.delete(noteId)
+        db.openHelper.writableDatabase.execSQL("UPDATE folders SET trashed_at = 5 WHERE id = ?", arrayOf(folderId))
+
+        repo.restoreFromFolder(folder, backup)
+
+        val row = db.noteDao().get(noteId)!!
+        val target = db.folderDao().get(row.folderId!!)!!
+        assertThat(target.trashedAt).isNull()
+        assertThat(target.id).isNotEqualTo(folderId)
+        assertThat(target.name).isEqualTo("Work")
+    }
+
+    @Test
+    fun `restore keeps a trashed note in the trash and old manifests still parse`() = runBlocking<Unit> {
+        val id = createNote("Gone", "body", modified = 1000L)
+        db.openHelper.writableDatabase.execSQL("UPDATE notes SET trashed_at = 777 WHERE id = ?", arrayOf(id))
+        val backup = (repo.runBackup(folder) as BackupRunResult.Success).folderName
+        db.noteDao().delete(listOf(id))
+        db.searchDao().deleteForNote(id)
+        documents.delete(id)
+
+        repo.restoreFromFolder(folder, backup)
+
+        assertThat(db.noteDao().get(id)!!.trashedAt).isEqualTo(777L)
+        val old = """{"formatVersion":1,"notes":[{"id":"a","fileName":"a.ssnote"}],"libraryFiles":[]}"""
+        assertThat(BackupManifest.fromJson(old).notes.single().trashedAt).isNull()
+    }
+
+    @Test
+    fun `a library file whose blob is missing is left out of the manifest and counted`() = runBlocking<Unit> {
+        val t = clock.now()
+        val sha = "ab".repeat(32)
+        db.libraryDao().insertFile(
+            LibraryFileEntity(
+                id = UUID.randomUUID().toString(), folderId = null, displayName = "ghost", ext = "txt", mimeType = "text/plain",
+                category = FileCategory.Document, sizeBytes = 3L, sha256 = sha, width = null, height = null, durationMs = null,
+                pageCount = null, sourceApp = null, createdAt = t, modifiedAt = t, sortIndex = 1L, isFavorite = false,
+                trashedAt = null, description = "",
+            ),
+        )
+
+        val result = repo.runBackup(folder) as BackupRunResult.Success
+
+        assertThat(result.libraryFileCount).isEqualTo(0)
+        assertThat(result.skippedLibraryFiles).isEqualTo(1)
+    }
+
+    @Test
+    fun `concurrent backups both succeed and a recent partial folder is left alone`() = runBlocking<Unit> {
+        createNote("A", "body", modified = 1000L)
+        val recentPartial = File(backupRoot, backupFolderName(now) + " (9)" + BACKUP_PARTIAL_SUFFIX).also { it.mkdirs() }
+        val stale = File(backupRoot, "SameSame backup 2001-01-01 0100.partial").also { it.mkdirs() }
+
+        val results = listOf(
+            async(Dispatchers.Default) { repo.runBackup(folder) },
+            async(Dispatchers.Default) { repo.runBackup(folder) },
+        ).map { it.await() }
+
+        assertThat(results.map { it::class }).containsExactly(BackupRunResult.Success::class, BackupRunResult.Success::class)
+        assertThat(stale.exists()).isFalse()
+        assertThat(recentPartial.exists()).isTrue()
+    }
+
+    @Test
+    fun `restore brings back a library file whose only local copy is in the recycle bin`() = runBlocking<Unit> {
+        val t = clock.now()
+        val sha = writeBlob("bin-lib")
+        val fileId = UUID.randomUUID().toString()
+        db.libraryDao().insertFile(
+            LibraryFileEntity(
+                id = fileId, folderId = null, displayName = "bin", ext = "txt", mimeType = "text/plain",
+                category = FileCategory.Document, sizeBytes = 7L, sha256 = sha, width = null, height = null, durationMs = null,
+                pageCount = null, sourceApp = null, createdAt = t, modifiedAt = t, sortIndex = 1L, isFavorite = false,
+                trashedAt = null, description = "",
+            ),
+        )
+        val backup = (repo.runBackup(folder) as BackupRunResult.Success).folderName
+        db.openHelper.writableDatabase.execSQL("UPDATE library_files SET trashed_at = 5 WHERE id = ?", arrayOf(fileId))
+
+        val result = repo.restoreFromFolder(folder, backup)
+
+        assertThat(result.restoredLibraryFiles).isEqualTo(1)
+        assertThat(db.libraryDao().allFiles().count { it.sha256 == sha && it.trashedAt == null }).isEqualTo(1)
+    }
+
+    @Test
+    fun `restore refuses a note file larger than the read limit`() = runBlocking<Unit> {
+        val id = createNote("Big", "body", modified = 1000L)
+        val backup = (repo.runBackup(folder) as BackupRunResult.Success).folderName
+        db.noteDao().delete(listOf(id))
+        db.searchDao().deleteForNote(id)
+        documents.delete(id)
+        repo.restoreEntryLimit = 16
+
+        val result = repo.restoreFromFolder(folder, backup)
+
+        assertThat(result.restoredNotes).isEqualTo(0)
+        assertThat(result.skippedNotes).isEqualTo(1)
+        assertThat(db.noteDao().get(id)).isNull()
     }
 
     @Test

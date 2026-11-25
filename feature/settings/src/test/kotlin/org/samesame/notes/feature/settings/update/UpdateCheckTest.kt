@@ -42,4 +42,38 @@ class UpdateCheckTest {
         val r = parseLatestRelease("""{"tag_name":"v1.0.0","html_url":"https://evil.example/x"}""")!!
         assertThat(r.url).isEqualTo(RELEASES_PAGE)
     }
+
+    @Test fun dottedAndDashedPreReleaseNumbers() {
+        assertThat(v("0.5.0-beta.1")).isEqualTo(v("0.5.0-beta1"))
+        assertThat(v("0.5.0-rc.2")).isGreaterThan(v("0.5.0-rc.1"))
+        assertThat(v("0.5.0-alpha-2")).isEqualTo(v("0.5.0-alpha2"))
+        assertThat(v("0.5.0")).isGreaterThan(v("0.5.0-rc.2"))
+        assertThat(ReleaseVersion.parse("0.5.0-beta.")).isNotNull()
+        assertThat(ReleaseVersion.parse("0.5.0-beta.x")).isNull()
+    }
+
+    private fun urlFor(html: String) =
+        parseLatestRelease("""{"tag_name":"v1.0.0","html_url":"$html"}""")!!.url
+
+    @Test fun onlyRepositoryReleaseLinksAreKept() {
+        val ok = "https://github.com/Rishi-Bhati/samesame_notes/releases/tag/v1.0.0"
+        assertThat(urlFor(ok)).isEqualTo(ok)
+        listOf(
+            "http://github.com/Rishi-Bhati/samesame_notes/releases",
+            "https://github.com.evil.example/Rishi-Bhati/samesame_notes/releases",
+            "https://github.com@evil.example/Rishi-Bhati/samesame_notes/releases",
+            "https://user:pw@github.com/Rishi-Bhati/samesame_notes/releases",
+            "https://github.com:444/Rishi-Bhati/samesame_notes/releases",
+            "https://github.com/Rishi-Bhati/samesame_notes/../../evil/x",
+            "https://github.com/Rishi-Bhati/samesame_notes/%2e%2e/evil",
+            "https://github.com/Rishi-Bhati/samesame_notes_evil/releases",
+            "https://github.com/Rishi-Bhati/other/releases",
+            "https://github.com/Rishi-Bhati/samesame_notes/rel eases",
+        ).forEach { assertThat(urlFor(it)).isEqualTo(RELEASES_PAGE) }
+    }
+
+    @Test fun displayVersionIsCapped() {
+        val r = parseLatestRelease("""{"tag_name":"v1.0.0+${"x".repeat(500)}","html_url":"https://github.com/Rishi-Bhati/samesame_notes/x"}""")!!
+        assertThat(r.displayVersion.length).isAtMost(40)
+    }
 }

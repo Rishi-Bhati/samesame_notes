@@ -46,6 +46,18 @@ fun parseBackupFolderTime(name: String): Long? {
     }.getOrNull()
 }
 
+private val completeNamePattern = Regex("^" + Regex.escape(BACKUP_FOLDER_PREFIX) + "(\\d{4}-\\d{2}-\\d{2} \\d{4})(?: \\((\\d{1,4})\\))?$")
+
+/**
+ * Strictly parses a complete backup folder name the app generates (`SameSame backup yyyy-MM-dd HHmm`, optionally
+ * followed by ` (n)` when the name was taken). Returns the encoded time and the duplicate counter, or null.
+ */
+fun parseCompleteBackupFolderName(name: String): Pair<Long, Int>? {
+    val m = completeNamePattern.matchEntire(name) ?: return null
+    val time = parseBackupFolderTime(BACKUP_FOLDER_PREFIX + m.groupValues[1]) ?: return null
+    return time to (m.groupValues[2].toIntOrNull() ?: 0)
+}
+
 fun ByteArray.sha256Hex(): String = MessageDigest.getInstance("SHA-256").digest(this).joinToString("") { "%02x".format(it) }
 
 data class BackupNoteEntry(
@@ -58,6 +70,8 @@ data class BackupNoteEntry(
     val fileName: String,
     val size: Long,
     val sha256: String,
+    /** When the note was moved to the Recycle bin, or null for a live note (absent in manifests older than 0.4.1). */
+    val trashedAt: Long? = null,
 )
 
 data class BackupLibraryFileEntry(
@@ -128,6 +142,7 @@ data class BackupManifest(
             o.put("fileName", n.fileName)
             o.put("size", n.size)
             o.put("sha256", n.sha256)
+            o.putOpt("trashedAt", n.trashedAt)
             notesArr.put(o)
         }
         root.put("notes", notesArr)
@@ -178,6 +193,7 @@ data class BackupManifest(
                     fileName = o.getString("fileName"),
                     size = o.optLong("size", 0L),
                     sha256 = o.optString("sha256", ""),
+                    trashedAt = if (o.has("trashedAt") && !o.isNull("trashedAt")) o.optLong("trashedAt") else null,
                 )
             }
             val libs = mutableListOf<BackupLibraryFileEntry>()

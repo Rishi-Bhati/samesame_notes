@@ -158,6 +158,9 @@
     <string name="feature_notes_search_clear_history">Clear search history</string>
     <string name="feature_notes_search_delete_recent">Clear</string>
     <string name="feature_notes_files">Files</string>
+    <string name="feature_notes_lock_failed">Couldn\'t lock the notes. Try again.</string>
+    <string name="feature_notes_unlock_failed">Couldn\'t unlock the notes. Try again.</string>
+    <string name="feature_notes_open_locked_failed">Couldn\'t open the locked note. Try again.</string>
     <string name="feature_notes_widget_cant_lock">A note shown on a widget can\'t be locked.</string>
     <string name="feature_notes_filter_markdown">Markdown</string>
     <string name="feature_notes_drawer_markdown">Markdown notes</string>

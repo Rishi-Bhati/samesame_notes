@@ -9,9 +9,10 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 
 const val RELEASES_PAGE = "https://github.com/Rishi-Bhati/samesame_notes/releases/latest"
-private const val REPO_PREFIX = "https://github.com/Rishi-Bhati/samesame_notes/"
 private const val API_URL = "https://api.github.com/repos/Rishi-Bhati/samesame_notes/releases/latest"
 private const val MAX_BODY = 1 shl 20
+private const val MAX_DISPLAY_VERSION = 40
+private const val REPO_PATH = "/Rishi-Bhati/samesame_notes/"
 
 /** A version such as `0.3.0-alpha`; compares by core, then pre-release label (alpha < beta < rc < stable), then its number. */
 class ReleaseVersion private constructor(
@@ -26,7 +27,7 @@ class ReleaseVersion private constructor(
     override fun hashCode() = listOf(major, minor, patch, rank, number).hashCode()
 
     companion object {
-        private val pattern = Regex("""^(\d+)\.(\d+)\.(\d+)(?:-([A-Za-z]+)(\d*))?$""")
+        private val pattern = Regex("""^(\d+)\.(\d+)\.(\d+)(?:-([A-Za-z]+)[.-]?(\d*))?$""")
 
         fun parse(raw: String): ReleaseVersion? {
             var s = raw.trim()
@@ -50,7 +51,7 @@ class ReleaseVersion private constructor(
 
 data class LatestRelease(val tag: String, val version: ReleaseVersion, val url: String) {
     /** The tag without a leading v, for display. */
-    val displayVersion: String get() = tag.trim().removePrefix("v").removePrefix("V")
+    val displayVersion: String get() = tag.trim().removePrefix("v").removePrefix("V").take(MAX_DISPLAY_VERSION)
 }
 
 /** Reads the fields of GitHub's "latest release" payload. Null when it is unusable. */
@@ -61,8 +62,19 @@ fun parseLatestRelease(json: String): LatestRelease? {
     if (flag("draft") == true) return null
     val tag = str("tag_name") ?: return null
     val version = ReleaseVersion.parse(tag) ?: return null
-    val url = str("html_url")?.takeIf { it.startsWith(REPO_PREFIX) } ?: RELEASES_PAGE
+    val url = str("html_url")?.takeIf(::isRepoReleaseUrl) ?: RELEASES_PAGE
     return LatestRelease(tag, version, url)
+}
+
+/** An https link to a page of this repository on github.com: no userinfo, no port, no dot segments, nothing after the path but query. */
+internal fun isRepoReleaseUrl(raw: String): Boolean {
+    val uri = runCatching { java.net.URI(raw) }.getOrNull() ?: return false
+    if (uri.scheme != "https" || uri.host != "github.com") return false
+    if (uri.rawUserInfo != null || uri.port != -1) return false
+    val path = uri.rawPath ?: return false
+    if (!path.startsWith(REPO_PATH) || path.contains('\\')) return false
+    if (path.split('/').any { it == "." || it == ".." || it.equals("%2e", true) || it.equals("%2e%2e", true) }) return false
+    return true
 }
 
 sealed interface UpdateResult {
@@ -82,6 +94,8 @@ class UpdateChecker(private val installedVersionName: String) {
                 requestMethod = "GET"
                 connectTimeout = 10_000
                 readTimeout = 10_000
+                // A redirect would leave the pinned host; GitHub's API answers 200 for this endpoint.
+                instanceFollowRedirects = false
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
                 setRequestProperty("User-Agent", "SameSame-notes/$installedVersionName")
