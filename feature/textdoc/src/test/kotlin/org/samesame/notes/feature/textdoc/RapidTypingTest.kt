@@ -154,6 +154,20 @@ class RapidTypingTest {
 
     @Test fun `a lagging screen state never overwrites newer input in Source mode`() = laggingParent(live = false)
 
+    @Test fun `a locked note shows why it is empty instead of an editor`() {
+        val vm = TextDocViewModel(NoFiles, NoUris, OneNote(start, locked = true), DefaultMode(MarkdownEditMode.Live))
+            .apply { ioDispatcher = Dispatchers.Main }
+        rule.setContent {
+            SameSameTheme(darkTheme = true) { TextDocRoute(noteId = "n1", viewModel = vm) }
+        }
+        rule.waitUntil(5_000) { !vm.uiState.value.isLoading }
+        rule.waitForIdle()
+        val placeholder = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+            .getString(R.string.feature_textdoc_locked_placeholder)
+        rule.onNode(androidx.compose.ui.test.hasText(placeholder)).assertExists()
+        rule.onNode(hasSetTextAction()).assertDoesNotExist()
+    }
+
     private object NoFiles : TextDocFileStore {
         override suspend fun get(fileId: FileId): LibraryFile? = null
         override fun contentUri(file: LibraryFile): Uri = Uri.EMPTY
@@ -165,7 +179,7 @@ class RapidTypingTest {
         override suspend fun write(uri: Uri, bytes: ByteArray) = Unit
     }
 
-    private class OneNote(var text: String) : TextDocNoteStore {
+    private class OneNote(var text: String, val locked: Boolean = false) : TextDocNoteStore {
         override suspend fun readMarkdown(noteId: String): String = text
         override suspend fun writeMarkdown(noteId: String, text: String) {
             this.text = text
@@ -176,7 +190,7 @@ class RapidTypingTest {
             previewText = "",
             folderId = null,
             isFavorite = false,
-            isLocked = false,
+            isLocked = locked,
             pageMode = PageMode.Infinite,
             backgroundColor = 0,
             createdAt = 0,

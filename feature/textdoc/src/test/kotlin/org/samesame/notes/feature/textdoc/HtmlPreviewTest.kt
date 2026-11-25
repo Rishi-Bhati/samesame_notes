@@ -35,7 +35,7 @@ class HtmlPreviewTest {
         configureSandboxedWebView(webView)
 
         val client = shadowOf(webView).webViewClient
-        assertThat(client).isSameInstanceAs(NoNavigationClient)
+        assertThat(client).isInstanceOf(NoNavigationClient::class.java)
         for (url in listOf("https://example.com", "intent://x#Intent;scheme=market;end", "file:///sdcard/a", "content://x/y")) {
             val request = object : WebResourceRequest {
                 override fun getUrl(): Uri = Uri.parse(url)
@@ -47,5 +47,20 @@ class HtmlPreviewTest {
             }
             assertThat(client.shouldOverrideUrlLoading(webView, request)).isTrue()
         }
+    }
+
+    @Test
+    fun aDeadRendererIsHandledNotFatal() {
+        val webView = WebView(RuntimeEnvironment.getApplication())
+        var gone = false
+        configureSandboxedWebView(webView) { gone = true }
+
+        val client = shadowOf(webView).webViewClient
+        val detail = object : android.webkit.RenderProcessGoneDetail() {
+            override fun didCrash() = true
+            override fun rendererPriorityAtExit() = 0
+        }
+        assertThat(client.onRenderProcessGone(webView, detail)).isTrue()
+        assertThat(gone).isTrue()
     }
 }

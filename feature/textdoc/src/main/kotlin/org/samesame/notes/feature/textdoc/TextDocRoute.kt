@@ -234,6 +234,10 @@ fun TextDocRoute(
                 state.loadFailed -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(stringResource(R.string.feature_textdoc_open_failed), color = SameSameTheme.colors.textSecondary)
                 }
+                // Its content is never read here (it stays encrypted): say why the page is empty instead of an editor.
+                state.isLockedNote -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Text(stringResource(R.string.feature_textdoc_locked_placeholder), color = SameSameTheme.colors.textSecondary)
+                }
                 state.isHtmlPreview && state.canShowRendered -> HtmlPreview(state.text, Modifier.fillMaxSize())
                 state.isMarkdownPreview && !isWideLandscape -> {
                     Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 10.dp)) {
