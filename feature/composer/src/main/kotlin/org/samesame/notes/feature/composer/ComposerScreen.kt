@@ -307,6 +307,18 @@ fun ComposerRoute(
         derivedStateOf { session == null || (!ready && !forceReady) }
     }
     androidx.compose.runtime.LaunchedEffect(lockedOut) { if (lockedOut) onBack() }
+    val routeContext = LocalContext.current
+    val openFailed by viewModel.openFailed.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(openFailed) {
+        if (!openFailed) return@LaunchedEffect
+        android.widget.Toast.makeText(routeContext, R.string.feature_composer_open_failed, android.widget.Toast.LENGTH_LONG).show()
+        onBack()
+    }
+    androidx.compose.runtime.LaunchedEffect(viewModel) {
+        viewModel.lockFailed.collect {
+            android.widget.Toast.makeText(routeContext, R.string.feature_composer_lock_failed, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
     LockedNoteWindowGuard(locked)
     LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.onStart() }
     if (relocked) {

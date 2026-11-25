@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.samesame.notes.core.data.di.ApplicationScope
@@ -48,6 +49,7 @@ import org.samesame.notes.feature.composer.perf.EditorTrace
 import org.samesame.notes.feature.composer.session.CloseGate
 import org.samesame.notes.feature.composer.session.EditorClipboard
 import org.samesame.notes.feature.composer.session.EditorSession
+import org.samesame.notes.feature.composer.session.orNullOnFailure
 import org.samesame.notes.feature.composer.text.BodyTextBinding
 import org.samesame.notes.core.richtext.spans.TextRenderEnv
 import org.samesame.notes.feature.composer.text.prepareEditorText
@@ -210,16 +212,39 @@ class ComposerViewModel @AssistedInject constructor(
         // the close animation); it is retired instead: ON_STOP, re-lock and onCleared leave it to this job.
         retired = closing
         clipboard.clearFrom(id.value)
-        appScope.launch(Dispatchers.Main.immediate) {
+        // App scope: the save and the encryption must finish even if the editor goes away meanwhile.
+        val locking = appScope.async(Dispatchers.Main.immediate) {
             try {
-                closing?.finish()
-                runCatching { notes.lockNotes(listOf(id), token) }
+                orNullOnFailure({ log.log(Level.WARNING, "Could not lock note ${id.value}", it) }) {
+                    closing?.finish()
+                    notes.lockNotes(listOf(id), token)
+                } != null
             } finally {
                 token.close()
             }
         }
-        onDone()
+        // The editor is left only once the note is locked; a failure says so and opens the note again (the session was
+        // finished, so it is reloaded from what was just saved).
+        viewModelScope.launch {
+            if (locking.await()) {
+                onDone()
+            } else {
+                retired = null
+                _lockFailed.tryEmit(Unit)
+                if (_session.value === closing) openSession(settings.value.autoSaveNotes)
+            }
+        }
     }
+
+    private val _lockFailed = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    /** One event per Lock that failed: the editor stays open and tells the user. */
+    val lockFailed: SharedFlow<Unit> = _lockFailed.asSharedFlow()
+
+    private val _openFailed = MutableStateFlow(false)
+
+    /** The note could not be opened (a damaged or unreadable container): the editor says so and goes back. */
+    val openFailed: StateFlow<Boolean> = _openFailed.asStateFlow()
 
     /** A session [lockNote] is finishing: still shown until the editor is gone, but no longer saved by anyone else. */
     private var retired: EditorSession? = null
@@ -355,8 +380,17 @@ class ComposerViewModel @AssistedInject constructor(
         }
     }
 
-    /** Opens the editing session; false (and [lockedOut]) when the note is locked and not open in this process. */
-    private suspend fun openSession(autoSave: Boolean): Boolean {
+    /**
+     * Opens the editing session; false (and [lockedOut]) when the note is locked and not open in this process, false
+     * (and [openFailed]) when it cannot be read.
+     */
+    private suspend fun openSession(autoSave: Boolean): Boolean =
+        orNullOnFailure({ e ->
+            log.log(Level.WARNING, "Could not open note ${id.value}", e)
+            _openFailed.value = true
+        }) { openSessionOrThrow(autoSave) } ?: false
+
+    private suspend fun openSessionOrThrow(autoSave: Boolean): Boolean {
         closeGate.awaitClosed(id.value) // a previous session of this note is still saving: wait for its final pack
         val doc = try {
             EditorTrace.section("open:content") { notes.openContent(id) }
