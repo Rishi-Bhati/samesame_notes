@@ -209,6 +209,7 @@ class ComposerViewModel @AssistedInject constructor(
         // The session stays on screen while the editor closes (dropping it first flashed the empty loading page through
         // the close animation); it is retired instead: ON_STOP, re-lock and onCleared leave it to this job.
         retired = closing
+        clipboard.clearFrom(id.value)
         appScope.launch(Dispatchers.Main.immediate) {
             try {
                 closing?.finish()
@@ -540,6 +541,8 @@ class ComposerViewModel @AssistedInject constructor(
      * packed and its working copy dropped.
      */
     private fun closeSession(s: EditorSession, endRecording: Boolean) {
+        // A locked note's copied ink / pages must not outlive the session (relock, leaving the editor).
+        if (isLocked.value) clipboard.clearFrom(id.value)
         VoicePlaybackHub.peek()?.close()
         val recorder = VoiceRecordingHub.peek()
         // Leaving the editor ends this note's recording: it is saved into the note before the final save.

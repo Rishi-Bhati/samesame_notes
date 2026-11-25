@@ -343,4 +343,5 @@
     <string name="feature_composer_convert_to_richtext_warning">Tables, code blocks, and advanced markdown formatting cannot be represented in a rich text note and will be converted to plain text.</string>
     <string name="feature_composer_convert_to_md_warning">Handwriting, background colors, and page layouts will be removed or converted to static images.</string>
     <string name="feature_composer_convert_confirm">Convert</string>
+    <string name="feature_composer_copy_pages_too_large">These pages are too large to copy. Select fewer pages.</string>
 </resources>

@@ -14,6 +14,8 @@ class ClipboardContent(
     val origin: Offset,
     val width: Float,
     val height: Float,
+    /** The note it was copied from, so the clip can be dropped when that note locks or closes while locked. */
+    val sourceNoteId: String? = null,
 )
 
 /** One page on the page clipboard: its spec (bookmark and template kept; the id is new on paste) and its layer. */
@@ -23,7 +25,10 @@ class PageClipEntry(val spec: PageSpec, val elements: List<PageElement>)
  * Pages copied from the page sorter, in note order. [media] holds the bytes of every `media/…` file the pages use
  * (pictures, voice notes, templates, PDF backgrounds), keyed by path, so the pages paste into any note.
  */
-class PageClip(val pages: List<PageClipEntry>, val media: Map<String, ByteArray>)
+class PageClip(val pages: List<PageClipEntry>, val media: Map<String, ByteArray>, val sourceNoteId: String? = null)
+
+/** A page Copy whose media is more than [limit] bytes; nothing was put on the clipboard. */
+class PageClipTooLargeException(val limit: Long) : Exception("Copied pages hold more than $limit bytes of media")
 
 /**
  * App-scoped clipboard (doc 4.3): object ink and copied pages. Like the system clipboard it holds one thing: copying
@@ -59,6 +64,14 @@ class EditorClipboard @Inject constructor() {
         content = null
         pages = null
         pasteCount = 0
+    }
+
+    /**
+     * Drops whatever was copied from note [noteId]. Called when a locked note relocks, closes or is locked, so its
+     * decrypted ink, objects and media don't outlive the unlock (or get pasted into an unlocked note).
+     */
+    fun clearFrom(noteId: String) {
+        if (content?.sourceNoteId == noteId || pages?.sourceNoteId == noteId) clear()
     }
 
     /**

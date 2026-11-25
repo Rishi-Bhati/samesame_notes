@@ -1118,6 +1118,7 @@ internal fun ComposerEditor(
     val lockedSaveFailed = stringResource(R.string.feature_composer_locked_save_failed)
     val pdfFailed = stringResource(R.string.feature_composer_pdf_failed)
     val cameraFailed = stringResource(R.string.feature_composer_camera_failed)
+    val copyPagesTooLarge = stringResource(R.string.feature_composer_copy_pages_too_large)
     LaunchedEffect(session) {
         session.saveErrors.collect { e ->
             // A locked note that could not be sealed keeps its plaintext working copy; retrying silently is not enough.
@@ -2806,7 +2807,13 @@ internal fun ComposerEditor(
                 onPaste = { afterIndex -> session.clipboard.pages?.let { clip -> scope.launch { session.pastePages(afterIndex, clip) } } },
                 onCopySelected = { ids ->
                     if (locked) lockedSaveNotice = true
-                    else scope.launch { session.copyPages(ids)?.let { session.clipboard.setPages(it) } }
+                    else scope.launch {
+                        try {
+                            session.copyPages(ids)?.let { session.clipboard.setPages(it) }
+                        } catch (_: org.samesame.notes.feature.composer.session.PageClipTooLargeException) {
+                            android.widget.Toast.makeText(appContext, copyPagesTooLarge, android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 },
                 onShareSelected = { ids -> if (locked) lockedSaveNotice = true else pageFileAction = PageFileAction.Share to ids },
                 onSaveSelected = { ids -> if (locked) lockedSaveNotice = true else pageFileAction = PageFileAction.Save to ids },

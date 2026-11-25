@@ -712,7 +712,7 @@ class EditorSession(
     fun copySelection() {
         val (page, sel) = selectedElements() ?: return
         val b = selection.current.bounds ?: return
-        if (sel.isNotEmpty()) clipboard.set(ClipboardContent(sel, page, Offset(b.left, b.top), b.width, b.height))
+        if (sel.isNotEmpty()) clipboard.set(ClipboardContent(sel, page, Offset(b.left, b.top), b.width, b.height, sourceNoteId = noteId))
     }
 
     fun cutSelection() {
@@ -904,8 +904,9 @@ class EditorSession(
     /**
      * Copies the pages [ids] (in note order) with their layers and the media they use (page sorter Copy). Null when
      * none of them is a page of this note or a layer cannot be loaded. Body text is not copied: it flows across pages.
+     * Throws [PageClipTooLargeException] when the media of the pages is more than [maxMediaBytes].
      */
-    suspend fun copyPages(ids: Set<String>): PageClip? {
+    suspend fun copyPages(ids: Set<String>, maxMediaBytes: Long = Limits.MAX_PAGE_CLIP_BYTES): PageClip? {
         val specs = holder.current.pages.filter { it.id in ids }
         if (specs.isEmpty()) return null
         val entries = ArrayList<PageClipEntry>(specs.size)
@@ -922,8 +923,14 @@ class EditorSession(
             (el as? ObjectElement)?.floating()?.obj?.mediaPaths()?.let { paths += it }
         }
         val media = HashMap<String, ByteArray>()
-        for (p in paths) mediaLoader(p)?.let { media[p] = it }
-        return PageClip(entries, media)
+        var total = 0L
+        for (p in paths) mediaLoader(p)?.let {
+            total += it.size
+            // The clip lives on the app-wide clipboard until replaced: refuse a selection with too much media.
+            if (total > maxMediaBytes) throw PageClipTooLargeException(maxMediaBytes)
+            media[p] = it
+        }
+        return PageClip(entries, media, sourceNoteId = noteId)
     }
 
     /**
