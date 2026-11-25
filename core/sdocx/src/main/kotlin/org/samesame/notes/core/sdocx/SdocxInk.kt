@@ -1,5 +1,6 @@
 package org.samesame.notes.core.sdocx
 
+import org.samesame.notes.core.model.Limits
 import org.samesame.notes.core.sdocx.map.SdocxMapper
 import org.samesame.notes.core.sdocx.record.ObjectEntry
 import org.samesame.notes.core.sdocx.record.PageRecord
@@ -52,11 +53,13 @@ object SdocxInk {
      * container before its children). Strokes that do not decode are not listed; their records
      * stay in the archive untouched.
      */
-    fun sources(page: PageRecord): List<Source> {
+    fun sources(page: PageRecord, maxElements: Int = Limits.MAX_PAGE_ELEMENTS): List<Source> {
         val out = ArrayList<Source>()
         val seen = HashSet<Long>()
         var index = 0
         fun visit(entry: ObjectEntry) {
+            // The editor's page codec holds at most this many elements; strokes beyond it stay raw records.
+            if (out.size >= maxElements) return
             val stroke = SdocxStrokeCodec.decode(entry)?.takeIf(::showable)
             if (stroke != null) {
                 val id = elementId(page.pageId, entry.uuid, index++)

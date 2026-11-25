@@ -73,6 +73,13 @@ internal class LeReader(private val data: ByteArray, var pos: Int = 0) {
 
     fun f64(): Double = Double.fromBits(i64())
 
+    /** [count] items of [each] bytes; the product is formed in a Long so a hostile count cannot wrap into a small length. */
+    fun bytes(count: Int, each: Int): ByteArray {
+        val total = count.toLong() * each
+        require(total in 0..remaining.toLong()) { "truncated: need $count x $each at $pos of ${data.size}" }
+        return bytes(total.toInt())
+    }
+
     fun bytes(n: Int): ByteArray {
         need(n)
         val out = data.copyOfRange(pos, pos + n)

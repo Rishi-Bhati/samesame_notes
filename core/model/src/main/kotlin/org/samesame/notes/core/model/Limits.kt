@@ -163,4 +163,6 @@ object Limits {
     const val MAX_ADDRESS_DETECT_LINE_CHARS = 4_000
     /** Characters one live-Markdown inline link (`[text](dest "title")`) may span; longer ones stay plain. */
     const val MAX_INLINE_LINK_CHARS = 2_048
+    /** Link marks and list marks of an imported `.sdocx` side-channel entry that are looked at; the rest are ignored. */
+    const val MAX_SDOCX_CHANNEL_MARKS = 10_000
 }

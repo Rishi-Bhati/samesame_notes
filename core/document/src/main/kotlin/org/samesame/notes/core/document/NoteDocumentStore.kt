@@ -50,6 +50,7 @@ import org.samesame.notes.core.model.Limits
 import org.samesame.notes.core.model.io.InputTooLargeException
 import org.samesame.notes.core.model.io.LimitedInputStream
 import org.samesame.notes.core.model.io.readBytesLimited
+import org.samesame.notes.core.sdocx.SdocxArchive
 import org.samesame.notes.core.sdocx.SdocxReader
 import org.samesame.notes.core.sdocx.SdocxSideChannel
 import javax.inject.Inject
@@ -379,9 +380,24 @@ class NoteDocumentStore(
     private fun sdocxPageElements(dir: File, pageId: String): List<PageElement> {
         val origin = File(dir, SdocxSideChannel.RAW_ARCHIVE_PATH)
         if (!origin.isFile) return emptyList()
-        val archive = runCatching { SdocxReader().read(origin) }.getOrNull() ?: return emptyList()
+        val archive = originArchive(origin) ?: return emptyList()
         val page = archive.pages.firstOrNull { it.pageId == pageId } ?: return emptyList()
         return runCatching { SdocxInkBridge.pageElements(archive, page) }.getOrDefault(emptyList())
+    }
+
+    /** The newest parsed `origin.sdocx`, keyed by file and its size and time, so a note's pages do not each parse the whole file again. */
+    private class ParsedOrigin(val path: String, val length: Long, val modified: Long, val archive: java.lang.ref.SoftReference<SdocxArchive>)
+
+    @Volatile private var parsedOrigin: ParsedOrigin? = null
+
+    private fun originArchive(origin: File): SdocxArchive? {
+        val path = origin.absolutePath
+        val length = origin.length()
+        val modified = origin.lastModified()
+        parsedOrigin?.takeIf { it.path == path && it.length == length && it.modified == modified }?.archive?.get()?.let { return it }
+        val archive = runCatching { SdocxReader().read(origin) }.getOrNull() ?: return null
+        parsedOrigin = ParsedOrigin(path, length, modified, java.lang.ref.SoftReference(archive))
+        return archive
     }
 
     /** Read-only view of one note for [read]. */
