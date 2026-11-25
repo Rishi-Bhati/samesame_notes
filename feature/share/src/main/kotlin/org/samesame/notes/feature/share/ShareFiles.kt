@@ -54,4 +54,21 @@ object ShareFiles {
         val own = ownPackage.lowercase()
         return normalizedAuth.isNotEmpty() && normalizedAuth != own && !normalizedAuth.startsWith("$own.")
     }
+
+    /**
+     * A URI the app could read only through one of its OWN persisted grants (the backup folder, an export folder), not
+     * because the sender handed it over. Another app can name such a URI in an intent (a `tree/<T>/document/<D>` under the
+     * backup folder, say) and the app would read it with its own grant: a confused deputy. A real hand-over carries
+     * `FLAG_GRANT_READ_URI_PERMISSION` ([hasReadGrant]), and the system only lets a sender set that for a URI it can read
+     * itself. Without the flag, a URI on an authority the app holds a persisted grant for is refused. [persisted] are the
+     * URIs of `ContentResolver.getPersistedUriPermissions()`.
+     */
+    fun readableOnlyThroughOwnGrant(uri: Uri, hasReadGrant: Boolean, persisted: List<Uri>): Boolean {
+        if (hasReadGrant) return false
+        val authority = authorityOf(uri) ?: return false
+        return persisted.any { authorityOf(it) == authority }
+    }
+
+    private fun authorityOf(uri: Uri): String? =
+        uri.authority?.substringAfterLast('@')?.substringBefore(':')?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
 }
