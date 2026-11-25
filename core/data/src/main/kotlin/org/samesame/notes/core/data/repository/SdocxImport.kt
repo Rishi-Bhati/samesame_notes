@@ -1,5 +1,7 @@
 package org.samesame.notes.core.data.repository
 
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import org.samesame.notes.core.sdocx.SdocxFormatException
 import org.samesame.notes.core.sdocx.SdocxLegacyFormatException
 import org.samesame.notes.core.document.NoteDocumentStore
@@ -14,12 +16,31 @@ internal suspend fun NoteDocumentStore.writeSdocxImport(
     originalBytes: ByteArray,
 ) {
     val id = bundle.document.id
-    createFromDocument(bundle.document)
-    val stored = LinkedHashMap<String, String>()
-    for ((name, bytes) in bundle.media) stored[name] = writeMedia(id, bytes, extensionOf(name))
-    writeDocument(SdocxMapper.withMediaPaths(bundle.document, stored))
-    writeExtras(id, SdocxSideChannel.encode(archive, originalBytes))
-    flush(id)
+    removeIfFails(id) {
+        createFromDocument(bundle.document)
+        val stored = LinkedHashMap<String, String>()
+        for ((name, bytes) in bundle.media) stored[name] = writeMedia(id, bytes, extensionOf(name))
+        writeDocument(SdocxMapper.withMediaPaths(bundle.document, stored))
+        writeExtras(id, SdocxSideChannel.encode(archive, originalBytes))
+        flush(id)
+    }
+}
+
+/**
+ * Runs [block], which builds the new note [id] piece by piece; when it fails (or is cancelled) the container and working
+ * copy written so far are removed, so no `notes/<id>.ssnote` is left without a catalog row. [id] is always a fresh id here.
+ */
+internal suspend fun NoteDocumentStore.removeIfFails(id: String, block: suspend () -> Unit) {
+    try {
+        block()
+    } catch (e: Throwable) {
+        try {
+            withContext(NonCancellable) { delete(id) }
+        } catch (cleanup: Exception) {
+            e.addSuppressed(cleanup)
+        }
+        throw e
+    }
 }
 
 /** Why a `.sdocx` import could not be completed. The UI maps each to a user-visible message. */
