@@ -15,27 +15,45 @@ class SpatialIndex(elements: Iterable<PageElement> = emptyList()) {
     private val cellsOf = HashMap<ElementId, LongArray>()
     private val seen = HashSet<ElementId>()
 
+    /**
+     * Elements whose bounds span more than [MAX_CELLS_PER_ELEMENT] cells, or are not finite (a hostile or damaged page
+     * file): kept out of the grid and returned by every query, so a huge stroke can't allocate or loop over billions of
+     * cells when the eraser starts.
+     */
+    private val oversize = LinkedHashSet<ElementId>()
+
     init {
         elements.forEach(::insert)
     }
 
-    val size: Int get() = cellsOf.size
+    val size: Int get() = cellsOf.size + oversize.size
 
     fun insert(element: PageElement) {
-        remove(element.id)
         val b = element.bounds
-        val x0 = cell(b.xMin); val x1 = cell(b.xMax); val y0 = cell(b.yMin); val y1 = cell(b.yMax)
-        val keys = LongArray((x1 - x0 + 1) * (y1 - y0 + 1))
+        insert(element.id, b.xMin, b.yMin, b.xMax, b.yMax)
+    }
+
+    /** [insert] by bounds (pure Kotlin, for tests). */
+    internal fun insert(id: ElementId, xMin: Float, yMin: Float, xMax: Float, yMax: Float) {
+        remove(id)
+        if (!xMin.isFinite() || !yMin.isFinite() || !xMax.isFinite() || !yMax.isFinite()) { oversize += id; return }
+        val x0 = cell(minOf(xMin, xMax)); val x1 = cell(maxOf(xMin, xMax))
+        val y0 = cell(minOf(yMin, yMax)); val y1 = cell(maxOf(yMin, yMax))
+        val count = cellCount(x0, y0, x1, y1)
+        if (count > MAX_CELLS_PER_ELEMENT) { oversize += id; return }
+        val element = id
+        val keys = LongArray(count.toInt())
         var n = 0
         for (cy in y0..y1) for (cx in x0..x1) {
             val key = key(cx, cy)
             keys[n++] = key
-            cells.getOrPut(key) { ArrayList(4) }.add(element.id)
+            cells.getOrPut(key) { ArrayList(4) }.add(element)
         }
-        cellsOf[element.id] = keys
+        cellsOf[element] = keys
     }
 
     fun remove(id: ElementId) {
+        if (oversize.remove(id)) return
         val keys = cellsOf.remove(id) ?: return
         for (k in keys) cells[k]?.let { list -> list.remove(id); if (list.isEmpty()) cells.remove(k) }
     }
@@ -44,7 +62,21 @@ class SpatialIndex(elements: Iterable<PageElement> = emptyList()) {
     fun query(xMin: Float, yMin: Float, xMax: Float, yMax: Float): List<ElementId> {
         val out = ArrayList<ElementId>()
         seen.clear()
-        for (cy in cell(yMin)..cell(yMax)) for (cx in cell(xMin)..cell(xMax)) {
+        for (id in oversize) if (seen.add(id)) out += id
+        if (!xMin.isFinite() || !yMin.isFinite() || !xMax.isFinite() || !yMax.isFinite()) {
+            for (id in cellsOf.keys) if (seen.add(id)) out += id
+            return out
+        }
+        val x0 = cell(xMin); val x1 = cell(xMax); val y0 = cell(yMin); val y1 = cell(yMax)
+        if (cellCount(x0, y0, x1, y1) > cells.size.toLong().coerceAtLeast(MAX_CELLS_PER_ELEMENT)) {
+            // A query wider than the grid itself: walking the occupied cells is cheaper than the empty ones.
+            for ((k, list) in cells) {
+                val cx = (k shr 32).toInt(); val cy = k.toInt()
+                if (cx in x0..x1 && cy in y0..y1) for (id in list) if (seen.add(id)) out += id
+            }
+            return out
+        }
+        for (cy in y0..y1) for (cx in x0..x1) {
             val list = cells[key(cx, cy)] ?: continue
             for (id in list) if (seen.add(id)) out += id
         }
@@ -55,6 +87,15 @@ class SpatialIndex(elements: Iterable<PageElement> = emptyList()) {
 
     companion object {
         const val CELL = 128f
+        /** Grid cells one element may occupy (a 64x64-cell area, 8192 pu square); larger ones go to the oversize list. */
+        const val MAX_CELLS_PER_ELEMENT = 4096L
+        /** Cells in the rectangle, saturating at [Long.MAX_VALUE] (each side can be 2^32 cells, so even Long can wrap). */
+        private fun cellCount(x0: Int, y0: Int, x1: Int, y1: Int): Long {
+            val w = x1.toLong() - x0 + 1
+            val h = y1.toLong() - y0 + 1
+            return if (w > Int.MAX_VALUE || h > Int.MAX_VALUE) Long.MAX_VALUE else w * h
+        }
+
         private fun cell(v: Float): Int = floor(v / CELL).toInt()
         private fun key(cx: Int, cy: Int): Long = (cx.toLong() shl 32) xor (cy.toLong() and 0xFFFFFFFFL)
     }
