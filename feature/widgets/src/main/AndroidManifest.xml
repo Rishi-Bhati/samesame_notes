@@ -8,9 +8,11 @@
     </queries>
 
     <application>
+        <!-- Widget receivers are not exported: the system (AppWidgetService) still delivers APPWIDGET_* broadcasts to them, and
+             no other app can send a forged APPWIDGET_DELETED that would wipe a widget's saved configuration. -->
         <receiver
             android:name=".NoteCreatorWidgetReceiver"
-            android:exported="true"
+            android:exported="false"
             android:label="@string/widget_creator_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -20,7 +22,7 @@
 
         <receiver
             android:name=".SingleNoteWidgetReceiver"
-            android:exported="true"
+            android:exported="false"
             android:label="@string/widget_single_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -30,7 +32,7 @@
 
         <receiver
             android:name=".NoteListWidgetReceiver"
-            android:exported="true"
+            android:exported="false"
             android:label="@string/widget_list_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -40,7 +42,7 @@
 
         <receiver
             android:name=".NoteGridWidgetReceiver"
-            android:exported="true"
+            android:exported="false"
             android:label="@string/widget_grid_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -50,7 +52,7 @@
 
         <receiver
             android:name=".QuickCaptureWidgetReceiver"
-            android:exported="true"
+            android:exported="false"
             android:label="@string/widget_capture_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

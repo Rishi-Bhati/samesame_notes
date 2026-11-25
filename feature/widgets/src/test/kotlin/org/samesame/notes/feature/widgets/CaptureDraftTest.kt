@@ -60,4 +60,25 @@ class CaptureDraftTest {
         CaptureMode.entries.forEach { assertThat(CaptureMode.fromKey(it.key)).isEqualTo(it) }
         assertThat(CaptureMode.fromKey(null)).isEqualTo(CaptureMode.Text)
     }
+
+    @Test fun `a draft round-trips through the drafts file encoding`() {
+        val text = CaptureDraft(title = "T:1;", body = "line one\n2:x\nüñ 😀", checklist = false)
+        assertThat(CaptureDraft.decode(text.encode())).isEqualTo(text)
+        val list = CaptureDraft(title = "", body = "", checklist = true, items = listOf("milk", "", "3:ab;c\n"))
+        assertThat(CaptureDraft.decode(list.encode())).isEqualTo(list)
+    }
+
+    @Test fun `a damaged drafts file decodes to nothing and a huge text is cut`() {
+        assertThat(CaptureDraft.decode("")).isNull()
+        assertThat(CaptureDraft.decode("x0:0:0;")).isNull()
+        assertThat(CaptureDraft.decode("0999:short")).isNull()
+        assertThat(CaptureDraft.decode(CaptureDraft(body = "abcdef").encode().dropLast(2))).isNull()
+        assertThat(CaptureDraft.decode(CaptureDraft(body = "abcdef").encode(), maxChars = 3)?.body).isEqualTo("abc")
+    }
+
+    @Test fun `size counts every character the saved state would carry`() {
+        assertThat(CaptureDraft(title = "ab", body = "cde").size).isEqualTo(5)
+        assertThat(CaptureDraft(checklist = true, items = listOf("a", "bc")).size).isEqualTo(3)
+        assertThat(CaptureDraft(body = "x".repeat(CaptureDraft.BUNDLE_MAX_CHARS + 1)).size).isGreaterThan(CaptureDraft.BUNDLE_MAX_CHARS)
+    }
 }

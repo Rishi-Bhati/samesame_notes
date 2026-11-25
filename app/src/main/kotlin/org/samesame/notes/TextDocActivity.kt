@@ -35,21 +35,38 @@ class TextDocActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val uri = intent.data
-        if (uri == null || !isValidIntent(intent, packageName)) {
+        // A forged intent can carry a malformed extra: reading it throws (BadParcelableException is a RuntimeException).
+        val request = try {
+            val uri = intent.data
+            if (uri == null || !isValidIntent(intent, packageName)) null
+            else Request(uri, isWritable(intent), intent.getStringExtra(EXTRA_DISPLAY_NAME), intent.getStringExtra(Intent.EXTRA_TITLE))
+        } catch (e: RuntimeException) {
+            null
+        }
+        if (request == null) {
             finish()
             return
         }
-        val writable = isWritable(intent)
+        val (uri, writable, nameExtra, extraTitle) = request
+        val flags = intent.flags
+        val mimeType = intent.type
         // Provider queries and the first bytes are read off the main thread. A binary file goes to the
         // "Save to SameSame" sheet instead of the editor.
         lifecycleScope.launch {
+            val accepted = withContext(Dispatchers.IO) {
+                // A URI this app could read only through its own persisted folder grant (the backup folder) was not handed over.
+                IncomingFileResolver.isAcceptable(uri, packageName, flags, IncomingFileResolver.persistedGrants(contentResolver))
+            }
+            if (!accepted) {
+                finish()
+                return@launch
+            }
             val (incoming, binaryType) = withContext(Dispatchers.IO) {
                 // Opened straight from another app (no Save to SameSame hop): the name and type come from the provider.
-                val file = IncomingFileResolver(contentResolver).resolve(uri, intent.type, intent.getStringExtra(Intent.EXTRA_TITLE))
+                val file = IncomingFileResolver(contentResolver).resolve(uri, mimeType, extraTitle)
                 file to sniffBinary(uri)
             }
-            val displayName = intent.getStringExtra(EXTRA_DISPLAY_NAME)?.takeIf { it.isNotBlank() } ?: incoming.displayName
+            val displayName = nameExtra?.takeIf { it.isNotBlank() } ?: incoming.displayName
             when {
                 binaryType == null -> showEditor(uri, writable, displayName, incoming.mimeType)
                 handOffBinary(uri, binaryType, displayName) -> finish()
@@ -60,6 +77,8 @@ class TextDocActivity : FragmentActivity() {
             }
         }
     }
+
+    private data class Request(val uri: Uri, val writable: Boolean, val displayName: String?, val extraTitle: String?)
 
     /** A MIME type for the file when its first bytes are not text, else null (also null when it cannot be read: the editor reports that). */
     private fun sniffBinary(uri: Uri): String? = runCatching {
