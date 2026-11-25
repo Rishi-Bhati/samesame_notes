@@ -622,6 +622,10 @@ internal class DefaultNoteRepository @Inject constructor(
     }
 
     override suspend fun importPdf(pdfFiles: List<java.io.File>, title: String, folderId: FolderId?): NoteId {
+        // The original PDF is stored as one media entry, which the container reads back only up to this size.
+        pdfFiles.firstOrNull { it.length() > Limits.MAX_ARCHIVE_ENTRY_BYTES }?.let {
+            throw org.samesame.notes.core.model.io.InputTooLargeException("PDF is larger than ${Limits.MAX_ARCHIVE_ENTRY_BYTES} bytes")
+        }
         val id = UUID.randomUUID().toString()
         val sources = ArrayList<org.samesame.notes.core.data.pdf.PdfPageSource>()
         var created = false
