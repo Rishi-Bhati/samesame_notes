@@ -64,13 +64,10 @@ private const val MAX_BACKUP_CLOCK_SKEW_MS = 24L * 60 * 60 * 1000
 private const val MAX_BACKUP_JSON_BYTES = 32L * 1024 * 1024
 
 /** Reads a backup JSON file as text, refusing anything beyond [MAX_BACKUP_JSON_BYTES]. */
-private fun readCapped(folder: BackupFolder, path: String): String {
-    folder.openInput(path).use { input ->
-        val bytes = input.readNBytes((MAX_BACKUP_JSON_BYTES + 1).toInt())
-        if (bytes.size > MAX_BACKUP_JSON_BYTES) throw IOException("Backup file is too large: $path")
-        return String(bytes, Charsets.UTF_8)
+private fun readCapped(folder: BackupFolder, path: String): String =
+    org.samesame.notes.core.model.io.LimitedInputStream(folder.openInput(path), MAX_BACKUP_JSON_BYTES, "Backup file").use {
+        String(it.readBytes(), Charsets.UTF_8)
     }
-}
 
 /** One backup at a time per process: the worker, "Back up now" and a restart of either must not clean up each other's partial folder. */
 private val backupRunLock = kotlinx.coroutines.sync.Mutex()
