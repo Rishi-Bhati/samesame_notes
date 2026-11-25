@@ -115,4 +115,27 @@ class StoreAuditFixesTest {
         assertThat(File(File(working, "n1"), "document.json").readText()).contains("Unflushed edit")
         assertThat(s.readDocument("n1").title).isEqualTo("Unflushed edit")
     }
+
+    // A1: the bundled-files budget is charged with bytes actually inflated, not the size files.json declares.
+    @Test fun bundledFilesAreChargedWithTheBytesActuallyRead() = runBlocking<Unit> {
+        val s = NoteDocumentStore(notes, working)
+        note(s, "n1")
+        val zeros = ByteArray(30 * 1024 * 1024)
+        val sha = java.security.MessageDigest.getInstance("SHA-256").digest(zeros).joinToString("") { "%02x".format(it) }
+        val sources = (0 until 10).map { i ->
+            LinkedFileSource(LinkedFileEntry("0b6f6c1e-2a43-4c35-9a3e-1d2c3b4a5f6$i", "f$i.bin", "application/octet-stream", 0, sha)) { zeros.inputStream() }
+        }
+        val exported = tmp.newFile("bundle.ssnote")
+        exported.outputStream().use { s.exportWithFiles("n1", it, sources) }
+        var total = 0L
+        val buf = ByteArray(64 * 1024)
+        s.importContainer(exported.inputStream()) { _, files, open ->
+            for (f in files) {
+                runCatching { open(f).use { input -> while (true) { val n = input.read(buf); if (n < 0) break; total += n } } }
+            }
+            emptyMap()
+        }
+        val budget = org.samesame.notes.core.model.Limits.maxInflatedBytes(exported.length())
+        assertThat(total).isAtMost(budget + buf.size)
+    }
 }

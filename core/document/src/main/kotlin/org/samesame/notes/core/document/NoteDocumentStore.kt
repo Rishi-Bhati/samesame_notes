@@ -1068,16 +1068,21 @@ class NoteDocumentStore(
                 val info = readManifestInfo(zf)
                 if (info.containerVersion < EXPORT_CONTAINER_VERSION) return 0 to emptyMap()
                 val index = zf.getEntry(LINKED_FILES_INDEX) ?: return 0 to emptyMap()
-                val entries = LinkedFilesJson.decode(
+                var entries = LinkedFilesJson.decode(
                     zf.getInputStream(index).use { it.readBytesLimited(Limits.MAX_DOCUMENT_JSON_BYTES.toLong(), LINKED_FILES_INDEX) },
                 ).filter { zf.getEntry("$LINKED_FILES_DIR/${it.sha256}") != null }
                 if (entries.isEmpty()) return 0 to emptyMap()
-                // One shared budget keeps a crafted container from inflating to more than the usual ratio allows.
+                if (entries.size > Limits.MAX_BUNDLED_FILES) {
+                    log.warning("Imported note bundles ${entries.size} files; restoring the first ${Limits.MAX_BUNDLED_FILES}")
+                    entries = entries.take(Limits.MAX_BUNDLED_FILES)
+                }
+                // One shared budget keeps a crafted container from inflating to more than the usual ratio allows. It is
+                // charged with the bytes actually inflated (the declared size in files.json is not trusted), so opening
+                // the same entry again for another id costs again.
                 val budget = InflateBudget(staged.length())
                 val remap = restorer.restore(title, entries) { e ->
                     val zin = zf.getInputStream(zf.getEntry("$LINKED_FILES_DIR/${e.sha256}"))
-                    LimitedInputStream(zin, minOf(Limits.MAX_LIBRARY_FILE_BYTES, budget.remaining()), e.sha256, closeInput = true)
-                        .also { budget.consume(e.size.coerceAtMost(Limits.MAX_LIBRARY_FILE_BYTES)) }
+                    BudgetedInputStream(LimitedInputStream(zin, Limits.MAX_LIBRARY_FILE_BYTES, e.sha256, closeInput = true), budget)
                 }
                 return entries.size to remap
             }
@@ -1381,6 +1386,29 @@ class NoteDocumentStore(
         }
 
         fun remaining(): Long = left.coerceAtLeast(0)
+
+        /** Charges [bytes] that were already read and fails once the budget is spent. */
+        fun charge(bytes: Long) {
+            left -= bytes
+            if (left < 0) throw InputTooLargeException("Note container inflates to too much data")
+        }
+    }
+
+    /** Charges every byte read from [input] to [budget] (failing when it is spent). */
+    private class BudgetedInputStream(input: InputStream, private val budget: InflateBudget) : java.io.FilterInputStream(input) {
+        override fun read(): Int = super.read().also { if (it >= 0) budget.charge(1) }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            // Never read more than the budget allows plus one byte, so a spent budget fails without inflating further.
+            val n = super.read(b, off, (budget.remaining() + 1).coerceAtMost(len.toLong()).toInt())
+            if (n > 0) budget.charge(n.toLong())
+            return n
+        }
+
+        override fun skip(n: Long): Long = super.skip(n.coerceAtMost(budget.remaining() + 1)).also { if (it > 0) budget.charge(it) }
+
+        override fun markSupported(): Boolean = false
     }
 
     /**

@@ -155,4 +155,8 @@ object Limits {
     // Save options for files opened with the app (0.4.0)
     /** Pixels one picture keeps when pictures are saved as a PDF (an A4 page at 300 dpi); larger ones are downsampled. */
     const val MAX_IMAGE_TO_PDF_PIXELS = 2480 * 3508
+
+    // Audit fixes (0.4.1)
+    /** Library files one imported note container may bundle (`files/files.json`); the rest are not restored. */
+    const val MAX_BUNDLED_FILES = 2_000
 }
