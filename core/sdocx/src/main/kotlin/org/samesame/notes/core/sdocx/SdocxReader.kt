@@ -47,10 +47,12 @@ class SdocxReader {
         gateVersion(endTag.formatVersion, endTag.minFormatVersion)
         val note = parseNote(entries.named(SdocxFormat.NOTE_TITLE_PREFIX), endTag)
         val pageIdInfo = parsePageIdInfo(entries.named(SdocxFormat.NOTE_PAGE_ID_INFO))
-        val pages = pageIdInfo.pages.map { entry ->
-            val name = "${entry.pageId}.page"
-            parsePage(entries.named(name), entry.pageId)
-        }
+        val pages = SdocxPageIds.normalise(
+            pageIdInfo.pages.map { entry ->
+                val name = "${entry.pageId}.page"
+                parsePage(entries.named(name), entry.pageId)
+            },
+        )
         val media = parseMedia(entries.named(SdocxFormat.NOTE_MEDIA_INFO))
         val mediaFiles = entries.filterKeys { it.startsWith("media/") && it != SdocxFormat.NOTE_MEDIA_INFO }
         val extra = entries.filterKeys { name ->
@@ -312,11 +314,14 @@ class SdocxReader {
         val r = LeReader(data)
         val docHash = r.bytes(32)
         val count = r.u16()
-        val pages = ArrayList<PageIdInfo.Entry>(count)
+        val pages = ArrayList<PageIdInfo.Entry>()
+        // Every entry names a page file that is parsed, so an id listed again would be parsed again (up to
+        // 65535 times over the same bytes). A repeated id is the same page: the first entry stays.
+        val seen = HashSet<String>()
         repeat(count) {
             val id = r.str16() ?: ""
             val hash = r.bytes(32)
-            pages += PageIdInfo.Entry(id, hash)
+            if (seen.add(id)) pages += PageIdInfo.Entry(id, hash)
         }
         return PageIdInfo(docHash, pages)
     }

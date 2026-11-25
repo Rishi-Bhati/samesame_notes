@@ -59,6 +59,12 @@ class PageRecord(
     /** `currentLayerIndex` from the layer list header. */
     val currentLayerIndex: Int,
 ) {
+    /** A copy under another page id; everything else, raw property block included, is carried over. */
+    fun withPageId(id: String): PageRecord = PageRecord(
+        orientation, width, height, offsetX, offsetY, id, modifiedTime, formatVersion, minFormatVersion,
+        pageFlags, propMask, properties, layers, originalHash, currentLayerIndex,
+    )
+
     val isTextOnly: Boolean get() = pageFlags.bit(0)
     val isLandscape: Boolean get() = orientation == 1
 }
