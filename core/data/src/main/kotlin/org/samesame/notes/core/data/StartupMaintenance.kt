@@ -15,7 +15,8 @@ import javax.inject.Singleton
 
 /**
  * Clean-up at process start (security review L3, L4, M5), off the main thread:
- * - creating the [NoteDocumentStore] deletes decrypted working copies of locked notes left by a killed process;
+ * - creating the [NoteDocumentStore] deletes decrypted working copies of locked notes left by a killed process, and
+ *   version purges that failed earlier (a note locked while its plain versions could not be deleted) are retried;
  * - `cache/share` exports from earlier runs are deleted;
  * - once per install, the database is vacuumed, so text of notes locked before secure_delete existed is gone;
  * - Files: temp copies of interrupted imports and unreferenced blobs are removed, expired Recycle bin items purged;
@@ -32,7 +33,7 @@ class StartupMaintenance @Inject constructor(
 ) {
     fun run(extra: () -> Unit = {}) {
         scope.launch(Dispatchers.IO) {
-            runCatching { documents.get() }
+            runCatching { documents.get().retryPendingVersionPurges() }
             runCatching { shareCache.sweep() }
             runCatching(extra)
             runCatching { files.get().runMaintenance() }

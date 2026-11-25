@@ -1,5 +1,6 @@
 package org.samesame.notes.core.export.text
 
+import org.samesame.notes.core.model.Limits
 import org.samesame.notes.core.model.richtext.CharStyle
 import org.samesame.notes.core.model.richtext.ListKind
 import org.samesame.notes.core.model.richtext.OBJECT_CHAR
@@ -28,7 +29,11 @@ data class Para(val style: ParagraphStyle, val spans: List<Span>, val number: In
 fun RichText.toParagraphs(): List<Para> {
     // run boundaries
     val styleAt = ArrayList<CharStyle>(text.length)
-    for (run in runs) repeat(run.length) { styleAt.add(run.style) }
+    // Capped at the text: run lengths come from the file and are not trusted to sum to it.
+    for (run in runs) {
+        if (styleAt.size >= text.length) break
+        repeat(run.length.coerceIn(0, text.length - styleAt.size)) { styleAt.add(run.style) }
+    }
     while (styleAt.size < text.length) styleAt.add(CharStyle())
 
     val result = ArrayList<Para>()
@@ -54,6 +59,7 @@ fun RichText.toParagraphs(): List<Para> {
             i = j
         }
         val pstyle = paragraphs.getOrElse(index) { ParagraphStyle() }
+            .let { if (it.indent in 0..Limits.MAX_INDENT_LEVEL) it else it.copy(indent = it.indent.coerceIn(0, Limits.MAX_INDENT_LEVEL)) }
         var number: Int? = null
         if (pstyle.list == ListKind.Numbered) {
             if (!previousNumbered) counters.clear()

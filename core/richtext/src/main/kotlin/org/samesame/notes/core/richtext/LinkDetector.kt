@@ -1,5 +1,6 @@
 package org.samesame.notes.core.richtext
 
+import org.samesame.notes.core.model.Limits
 import org.samesame.notes.core.model.files.FileLinks
 import org.samesame.notes.core.model.richtext.RichText
 
@@ -21,7 +22,9 @@ data class TextLink(val start: Int, val end: Int, val kind: Kind, val target: St
  */
 object LinkDetector {
     private val url = Regex("""(?:https?://|www\.)[^\s<>"]+""", RegexOption.IGNORE_CASE)
-    private val email = Regex("""[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}""")
+    // The local part starts at a boundary and is at most 64 characters (RFC 5321), labels at most 63: without the bounds a
+    // long run without an '@' was retried from every position (quadratic on the main thread).
+    private val email = Regex("""(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9\-]{1,63}(?:\.[A-Za-z0-9\-]{1,63})*\.[A-Za-z]{2,63}""")
     private val phone = Regex("""(?<![\w+])\+?\d[\d ().\-]{5,18}\d(?![\w])""")
     private val numericDate = Regex(
         """(?<![\w./-])(\d{1,4})([./-])(\d{1,2})\2(\d{1,4})(?![\w./-])""",
@@ -77,19 +80,28 @@ object LinkDetector {
         RegexOption.IGNORE_CASE,
     )
     private const val TRAILING = ".,;:!?)]}'\""
+    /** Characters before a street word searched for its house number (1-3 words sit between them). */
+    private const val HOUSE_NUMBER_WINDOW = 160
+    /** Characters before a house number searched for a "Flat 12," style prefix. */
+    private const val FLAT_PREFIX_WINDOW = 48
+    /** Characters that make a digit run part of something else (the house number's lookbehind). */
+    private const val NUMBER_JOINERS = ".,/\\₹$€£-"
 
     private enum class StreetKind { Abbreviation, Generic, Full }
     private data class StreetWordMatch(val range: IntRange, val kind: StreetKind)
 
     fun find(text: CharSequence): List<TextLink> {
         val found = ArrayList<TextLink>()
-        fun overlaps(s: Int, e: Int) = found.any { s < it.end && e > it.start }
+        // Accepted links never overlap, so the one starting last before an end is the only one that can overlap it
+        // (a list scan per candidate was quadratic for a text full of times or dates).
+        val byStart = java.util.TreeMap<Int, Int>()
+        fun overlaps(s: Int, e: Int): Boolean = byStart.lowerEntry(e)?.let { it.value > s } == true
         fun add(s: Int, e: Int, kind: TextLink.Kind, target: String) {
-            if (e > s && !overlaps(s, e)) found += TextLink(s, e, kind, target)
+            if (e > s && !overlaps(s, e)) { found += TextLink(s, e, kind, target); byStart[s] = e }
         }
 
         // First, so the digits of a file id are never taken for a phone number or a date.
-        found += findFileLinks(text)
+        for (link in findFileLinks(text)) add(link.start, link.end, link.kind, link.target)
 
         for (m in url.findAll(text)) {
             var end = m.range.last + 1
@@ -143,10 +155,13 @@ object LinkDetector {
             var lineEnd = lineStart
             while (lineEnd < text.length && text[lineEnd] != '\n') lineEnd++
             val line = text.subSequence(lineStart, lineEnd)
-            if (hasAddressCandidate(line)) {
+            // A very long line is not looked at: it is not a written address, and the street rules scale badly with it.
+            if (line.length <= Limits.MAX_ADDRESS_DETECT_LINE_CHARS && hasAddressCandidate(line)) {
+                val sectors = sectorRegex.findAll(line).toList()
+                val streets = streetWords(line)
                 var offset = 0
                 while (offset < line.length) {
-                    val range = addressInLine(line, offset) ?: break
+                    val range = addressInLine(line, offset, sectors, streets) ?: break
                     val (s, e) = range
                     if (e <= s || e <= offset) break
                     val raw = line.substring(s, e)
@@ -187,21 +202,36 @@ object LinkDetector {
     /**
      * The `[start, end)` of the first address in [line] starting at or after [fromIndex], or null.
      */
-    private fun addressInLine(line: CharSequence, fromIndex: Int = 0): Pair<Int, Int>? {
+    private fun streetWords(line: CharSequence): List<StreetWordMatch> = buildList {
+        for (m in abbreviationsRegex.findAll(line)) add(StreetWordMatch(m.range, StreetKind.Abbreviation))
+        for (m in genericStreetWordRegex.findAll(line)) add(StreetWordMatch(m.range, StreetKind.Generic))
+        for (m in fullStreetWordRegex.findAll(line)) add(StreetWordMatch(m.range, StreetKind.Full))
+    }.sortedBy { it.range.first }
+
+    /** Moves [start] back over a "Flat 12, " style prefix that ends right at it (looked for in a short window only). */
+    private fun withFlatPrefix(line: CharSequence, fromIndex: Int, start: Int): Int {
+        val from = maxOf(fromIndex, start - FLAT_PREFIX_WINDOW)
+        val before = line.subSequence(from, start)
+        var s = start
+        flatWithNumber.find(before)?.takeIf { it.range.last + 1 == s - from }?.let { s = from + it.range.first }
+        flatWord.find(before)?.takeIf { it.range.last + 1 == s - from }?.let { s = from + it.range.first }
+        return s
+    }
+
+    private fun addressInLine(
+        line: CharSequence,
+        fromIndex: Int,
+        sectors: List<MatchResult>,
+        streetMatches: List<StreetWordMatch>,
+    ): Pair<Int, Int>? {
         val candidates = ArrayList<Pair<Int, Int>>()
 
         // 1. Sector prefix format: "Sector <1-4 digits>[letter], <Capitalized City>"
-        for (m in sectorRegex.findAll(line)) {
+        for (m in sectors) {
             var start = m.range.first
             if (start < fromIndex) continue
-
-            val before = line.subSequence(fromIndex, start)
-            flatWithNumber.find(before)?.takeIf { it.range.last + 1 == start - fromIndex }?.let {
-                start = fromIndex + it.range.first
-            }
-            flatWord.find(before)?.takeIf { it.range.last + 1 == start - fromIndex }?.let {
-                start = fromIndex + it.range.first
-            }
+            if (candidates.isNotEmpty()) break // later ones start later
+            start = withFlatPrefix(line, fromIndex, start)
 
             val cont = parseAddressContinuation(line, m.range.last + 1, requireCommaPart = true)
             if (cont != null && cont > start) {
@@ -210,34 +240,28 @@ object LinkDetector {
         }
 
         // 2. Standard street words
-        val streetMatches = buildList {
-            for (m in abbreviationsRegex.findAll(line)) add(StreetWordMatch(m.range, StreetKind.Abbreviation))
-            for (m in genericStreetWordRegex.findAll(line)) add(StreetWordMatch(m.range, StreetKind.Generic))
-            for (m in fullStreetWordRegex.findAll(line)) add(StreetWordMatch(m.range, StreetKind.Full))
-        }.sortedBy { it.range.first }
-
         for (street in streetMatches) {
             val streetStart = street.range.first
             if (streetStart < fromIndex) continue
+            // A candidate starts at most a window before its street word: once one is found, words much further on can't
+            // start earlier.
+            val best = candidates.minOfOrNull { it.first }
+            if (best != null && streetStart - HOUSE_NUMBER_WINDOW - FLAT_PREFIX_WINDOW > best) break
 
-            val prefixText = line.subSequence(fromIndex, streetStart)
+            val prefixFrom = maxOf(fromIndex, streetStart - HOUSE_NUMBER_WINDOW)
+            val prefixText = line.subSequence(prefixFrom, streetStart)
             val number = houseNumber.findAll(prefixText).lastOrNull() ?: continue
-            val numberStart = fromIndex + number.range.first
-            val numberEnd = fromIndex + number.range.last + 1
+            // Cut by the window: the regex could not see that the number goes on before it.
+            if (number.range.first == 0 && prefixFrom > fromIndex && line[prefixFrom - 1].let { it.isLetterOrDigit() || it in NUMBER_JOINERS }) continue
+            val numberStart = prefixFrom + number.range.first
+            val numberEnd = prefixFrom + number.range.last + 1
 
             val between = line.subSequence(numberEnd, streetStart)
             val betweenWords = words.findAll(between).map { it.value }.toList()
             if (betweenWords.size !in 1..3) continue
             if (street.kind == StreetKind.Generic && betweenWords.none { it.first().isUpperCase() }) continue
 
-            var start = numberStart
-            val before = line.subSequence(fromIndex, start)
-            flatWithNumber.find(before)?.takeIf { it.range.last + 1 == start - fromIndex }?.let {
-                start = fromIndex + it.range.first
-            }
-            flatWord.find(before)?.takeIf { it.range.last + 1 == start - fromIndex }?.let {
-                start = fromIndex + it.range.first
-            }
+            val start = withFlatPrefix(line, fromIndex, numberStart)
 
             val cont = parseAddressContinuation(line, street.range.last + 1, requireCommaPart = false)
             if (cont != null && cont > start) {
