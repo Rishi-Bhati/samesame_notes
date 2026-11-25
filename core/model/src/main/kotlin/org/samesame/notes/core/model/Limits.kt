@@ -168,4 +168,7 @@ object Limits {
     // Backup restore (0.4.1)
     /** Characters a note folder name keeps when a backup is restored (the folder dialog has no limit of its own). */
     const val MAX_FOLDER_NAME_LENGTH = 200
+
+    /** Media bytes one page-sorter Copy may hold on the app clipboard; larger selections are refused. */
+    const val MAX_PAGE_CLIP_BYTES = 256L * 1024 * 1024
 }

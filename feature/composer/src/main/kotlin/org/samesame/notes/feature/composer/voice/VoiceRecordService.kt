@@ -44,9 +44,16 @@ class VoiceRecordService : Service() {
             ACTION_RESUME -> controller.resume()
             ACTION_STOP -> controller.stop()
         }
-        if (!foregrounded) {
-            if (!controller.isActive) { stopSelf(); return START_NOT_STICKY }
-            promote(controller.state.value as RecorderState.Active)
+        val active = controller.state.value as? RecorderState.Active
+        if (startStep(foregrounded, active != null) == StartStep.PromoteThenStop) {
+            // Started with startForegroundService but the recording already ended: Android 12+ kills the app unless the
+            // service goes to the foreground first, even when it stops right away.
+            promoteIdle()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (active != null && !foregrounded) {
+            promote(active)
             requestFocus(controller)
             watcher = scope.launch {
                 controller.state.collect { s ->
@@ -65,6 +72,23 @@ class VoiceRecordService : Service() {
         val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
         ServiceCompat.startForeground(this, NOTIFICATION_ID, build(s), type)
         foregrounded = true
+    }
+
+    /** A bare notification just to satisfy the foreground-start contract before stopping; failures are ignored. */
+    private fun promoteIdle() {
+        try {
+            ensureChannel()
+            val n = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.feature_composer_ic_notification_mic)
+                .setContentTitle(getString(R.string.feature_composer_voice_channel))
+                .setSilent(true)
+                .build()
+            val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, n, type)
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        } catch (_: RuntimeException) {
+            // Not allowed in the foreground now (background start restrictions): nothing is recording anyway.
+        }
     }
 
     private fun build(s: RecorderState.Active): android.app.Notification {
@@ -134,7 +158,19 @@ class VoiceRecordService : Service() {
         super.onDestroy()
     }
 
+    internal enum class StartStep { Nothing, Promote, PromoteThenStop }
+
     companion object {
+        /**
+         * What a start command does: a service already in the foreground just forwards the action; otherwise it goes to
+         * the foreground for the [recording], or (no recording left) to the foreground only to stop at once.
+         */
+        internal fun startStep(foregrounded: Boolean, recording: Boolean): StartStep = when {
+            foregrounded -> StartStep.Nothing
+            recording -> StartStep.Promote
+            else -> StartStep.PromoteThenStop
+        }
+
         private const val CHANNEL_ID = "voice_recording"
         private const val NOTIFICATION_ID = 0x5EC0
         private const val ACTION_PAUSE = "org.samesame.notes.voice.PAUSE"

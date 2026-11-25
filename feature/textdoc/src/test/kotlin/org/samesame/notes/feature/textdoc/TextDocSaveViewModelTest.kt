@@ -118,6 +118,18 @@ class TextDocSaveViewModelTest {
         assertThat(vm.events.first()).isEqualTo(TextDocSaveEvent.Failed(TextDocSaveFailure.Unreadable))
     }
 
+    @Test fun aCopyOntoTheOpenedFileItselfNeitherTruncatesNorDeletesIt() = runTest {
+        val vm = vm()
+        vm.saveCopy(doc(modified = false), source)
+        assertThat(vm.events.first()).isEqualTo(TextDocSaveEvent.Saved)
+        assertThat(store.written).doesNotContainKey(source)
+
+        store.failWrites = true
+        vm.saveCopy(doc(modified = true, bytes = "edited".toByteArray()), source)
+        assertThat(vm.events.first()).isEqualTo(TextDocSaveEvent.Failed(TextDocSaveFailure.Failed))
+        assertThat(store.deleted).doesNotContain(source)
+    }
+
     @Test fun suggestedNamesFollowTheFormat() {
         val vm = vm()
         assertThat(vm.exportName(doc(), ExportFormat.PDF)).isEqualTo("Plan.pdf")
@@ -137,6 +149,7 @@ private class FakeSaveStore : TextDocSaveStore {
     var original: ByteArray? = "original".toByteArray()
     var filesError: Exception? = null
     var exportError: Exception? = null
+    var failWrites = false
 
     override suspend fun importMarkdown(text: String, title: String): String {
         markdownNotes += title to text
@@ -162,7 +175,10 @@ private class FakeSaveStore : TextDocSaveStore {
 
     override fun openInput(uri: Uri): InputStream = (original ?: throw IOException("gone")).inputStream()
 
-    override fun openOutput(uri: Uri): OutputStream = ByteArrayOutputStream().also { written[uri] = it }
+    override fun openOutput(uri: Uri): OutputStream {
+        if (failWrites) throw IOException("read-only")
+        return ByteArrayOutputStream().also { written[uri] = it }
+    }
 
     override fun delete(uri: Uri) {
         deleted += uri

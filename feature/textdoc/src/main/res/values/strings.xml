@@ -46,4 +46,6 @@
     <string name="feature_textdoc_link_empty">This link has no address</string>
     <string name="feature_textdoc_link_cant_open">Can\'t open this link</string>
     <string name="feature_textdoc_locked_read_only">Locked note \u00b7 Read-only</string>
+    <string name="feature_textdoc_preview_failed">The preview stopped working. Close the file and open it again.</string>
+    <string name="feature_textdoc_locked_placeholder">This note is locked. Open it from your notes to unlock it.</string>
 </resources>

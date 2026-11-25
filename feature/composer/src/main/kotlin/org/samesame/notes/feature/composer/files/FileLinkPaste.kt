@@ -123,4 +123,23 @@ object FileLinkPaste {
     fun labelFollowsName(label: String, target: FileLinks.Target): Boolean = label == target.nameHint
 
     private val PICTURE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heif", "heic")
+
+    /**
+     * Places [items] one at a time: each is [read] (its bytes), [place]d with its index among the placed ones, and let go
+     * before the next is read, so a paste of many pictures never holds all their bytes at once. Returns how many were
+     * placed and whether any could not be read or placed.
+     */
+    suspend fun <F, B : Any> placeOneAtATime(
+        items: List<F>,
+        read: suspend (F) -> B?,
+        place: suspend (B, Int) -> Boolean,
+    ): Pair<Int, Boolean> {
+        var placed = 0
+        var failed = false
+        for (item in items) {
+            val bytes = read(item)
+            if (bytes != null && place(bytes, placed)) placed++ else failed = true
+        }
+        return placed to failed
+    }
 }

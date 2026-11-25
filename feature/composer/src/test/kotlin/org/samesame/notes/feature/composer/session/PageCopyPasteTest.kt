@@ -158,4 +158,38 @@ class PageCopyPasteTest {
         c.clear()
         assertThat(c.hasPages).isFalse()
     }
+
+    @Test fun copiedPagesRememberTheirNoteAndAreDroppedWithIt() = runTest {
+        storage.pageFiles["p1"] = PageContent("p1", listOf(fakeElement(1)), 0)
+        val s = session("p1")
+        runCurrent()
+        val c = EditorClipboard()
+        c.setPages(s.copyPages(setOf("p1"))!!)
+        c.clearFrom("other")
+        assertThat(c.hasPages).isTrue()
+        c.clearFrom("n1")
+        assertThat(c.hasPages).isFalse()
+    }
+
+    @Test fun copiedObjectsAreDroppedWhenTheirNoteLocksOrCloses() = runTest {
+        val clipboard = EditorClipboard()
+        val s = session("p1", clipboard = clipboard)
+        runCurrent()
+        storage.pageFiles["p1"] = PageContent("p1", listOf(fakeElement(1)), 0)
+        clipboard.set(ClipboardContent(listOf(fakeElement(1)), "p1", Offset.Zero, 10f, 10f, sourceNoteId = s.noteId))
+        clipboard.clearFrom("n1")
+        assertThat(clipboard.hasContent).isFalse()
+    }
+
+    @Test fun copyOfPagesWithTooMuchMediaIsRefused() = runTest {
+        storage.pageFiles["p1"] = PageContent("p1", listOf(imageObject(1, "media/a.png")), 0)
+        storage.pageFiles["p2"] = PageContent("p2", listOf(imageObject(2, "media/b.png")), 0)
+        val s = session("p1", "p2")
+        runCurrent()
+        bundle["media/a.png"] = ByteArray(60)
+        bundle["media/b.png"] = ByteArray(60)
+        val e = runCatching { s.copyPages(setOf("p1", "p2"), maxMediaBytes = 100) }.exceptionOrNull()
+        assertThat(e).isInstanceOf(PageClipTooLargeException::class.java)
+        assertThat(s.copyPages(setOf("p1", "p2"), maxMediaBytes = 120)!!.media).hasSize(2)
+    }
 }

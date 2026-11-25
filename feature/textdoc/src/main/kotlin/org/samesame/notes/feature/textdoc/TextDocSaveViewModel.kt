@@ -88,8 +88,18 @@ class TextDocSaveViewModel @Inject constructor(private val store: TextDocSaveSto
         TextDocSaveEvent.SavedToFiles(store.saveToFiles(name, source.mimeType, contentOf(source)))
     }
 
-    /** Writes the document in its own format to [target], a document the user just created with the file picker. */
-    fun saveCopy(source: TextDocSaveSource, target: Uri) = launchSave(target) {
+    /**
+     * Writes the document in its own format to [target], a document the user just created with the file picker. The
+     * picker may hand back the opened document itself: an unchanged one then already holds this content (opening it for
+     * writing would truncate it before it is read), and a failed write never deletes it.
+     */
+    fun saveCopy(source: TextDocSaveSource, target: Uri) {
+        val sameFile = target == source.sourceUri
+        if (sameFile && !source.modified) return launchSave { TextDocSaveEvent.Saved }
+        writeCopy(source, target, deleteOnFailure = !sameFile)
+    }
+
+    private fun writeCopy(source: TextDocSaveSource, target: Uri, deleteOnFailure: Boolean) = launchSave(target.takeIf { deleteOnFailure }) {
         contentOf(source)().use { input ->
             LimitedInputStream(input, Limits.MAX_LIBRARY_FILE_BYTES, "Document").use { limited ->
                 store.openOutput(target).use { limited.copyTo(it) }
