@@ -153,8 +153,8 @@ internal class FileLinkController(
         }
     }
 
-    /** A picture ready to be put on the page: its bytes and the library file it came from. */
-    private class Shown(val bytes: ByteArray, val extension: String, val fileId: String)
+    /** A picture that can be put on the page: the library file it comes from (its bytes are read when it is placed). */
+    private class Shown(val file: LibraryFile, val extension: String)
 
     /**
      * Puts a picture on the current page exactly like Insert > Image does (bytes, extension, library file id, nth picture of
@@ -172,7 +172,10 @@ internal class FileLinkController(
         val ready: List<Any> = parts.map { part ->
             when (part) {
                 is FileLinkPaste.Part.Link -> part
-                is FileLinkPaste.Part.Picture -> showable(part.file) ?: run {
+                // Checked here (the bytes are dropped again), read once more when placed: one picture in memory at a time.
+                is FileLinkPaste.Part.Picture -> if (showable(part.file) != null) {
+                    Shown(part.file, FileLinkPaste.mediaExtension(part.file))
+                } else {
                     failed = true
                     FileLinkPaste.Part.Link(part.file.displayName, FileLinks.format(part.file))
                 }
@@ -198,8 +201,18 @@ internal class FileLinkController(
             // A picture-only insertion still replaces the selection (e.g. the link it was made from).
             if (linkParts.isEmpty() && e > s) body.replace(s, e, "")
             val place = placePicture
-            for (p in pictures) {
-                if (place != null && place(p.bytes, p.extension, p.fileId, placed)) placed++ else failed = true
+            if (pictures.isNotEmpty()) {
+                if (place == null) {
+                    failed = true
+                } else {
+                    val (n, notPlaced) = FileLinkPaste.placeOneAtATime(
+                        pictures,
+                        read = { shown -> showable(shown.file)?.let { bytes -> shown to bytes } },
+                        place = { (shown, bytes), nth -> place(bytes, shown.extension, shown.file.id.value, nth) },
+                    )
+                    placed = n
+                    if (notPlaced) failed = true
+                }
             }
         } finally {
             session.endEditGroup()
@@ -208,8 +221,8 @@ internal class FileLinkController(
         if (placed > 0 && locked && !FileTips.lockedTipSeen(context)) lockedTip = true
     }
 
-    /** Reads [file] (size-limited) and checks it decodes as a picture, or null when it can't be read or decoded. */
-    private suspend fun showable(file: LibraryFile): Shown? {
+    /** Reads [file] (size-limited) and checks it decodes as a picture: its bytes, or null when it can't be read or decoded. */
+    private suspend fun showable(file: LibraryFile): ByteArray? {
         val bytes = runCatching { links.readBytes(file, Limits.MAX_SHOW_IN_NOTE_BYTES) }.getOrNull() ?: return null
         val (w, h) = withContext(Dispatchers.Default) {
             val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -217,7 +230,7 @@ internal class FileLinkController(
             o.outWidth to o.outHeight
         }
         if (w <= 0 || h <= 0) return null
-        return Shown(bytes, FileLinkPaste.mediaExtension(file), file.id.value)
+        return bytes
     }
 
     // ------------------------------------------------------------------------------------------ taps
