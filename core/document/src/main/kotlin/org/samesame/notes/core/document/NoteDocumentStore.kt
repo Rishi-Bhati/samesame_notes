@@ -64,6 +64,7 @@ const val NOTE_CONTAINER_EXTENSION = "ssnote"
 private const val FORMAT_NAME = "samesame-note"
 private const val TMP_SUFFIX = ".tmp"
 private const val UNPACK_SUFFIX = ".unpack"
+private const val MAX_FILE_NAME_BYTES = 255
 
 /**
  * Container version (manifest `containerVersion`; absent = 1). v1: plain ZIP. v2: adds the optional
@@ -1710,11 +1711,15 @@ class NoteDocumentStore(
             return rel.isNotBlank() && !rel.endsWith(TMP_SUFFIX) && isSafeRelativePath(rel)
         }
         val parts = name.split('/')
-        return parts.size == 2 && (parts[0] == "ink" || parts[0] == "media") && isSafeId(parts[1]) && !parts[1].endsWith(TMP_SUFFIX)
+        return parts.size == 2 && (parts[0] == "ink" || parts[0] == "media") && isSafeId(parts[1]) &&
+            !parts[1].endsWith(TMP_SUFFIX) && fitsFileName(parts[1])
     }
 
     private fun isSafeRelativePath(rel: String): Boolean =
-        rel.none { it == '\\' || it == '\u0000' } && rel.split('/').none { it.isEmpty() || it == "." || it == ".." }
+        rel.none { it == '\\' || it == '\u0000' } && rel.split('/').none { it.isEmpty() || it == "." || it == ".." || !fitsFileName(it) }
+
+    /** A path segment the filesystem can create (255 bytes): a longer one would import but never unpack. */
+    private fun fitsFileName(segment: String): Boolean = segment.encodeToByteArray().size <= MAX_FILE_NAME_BYTES
 
     private fun containerFile(noteId: String) = File(notesRoot, "${checkId(noteId)}.$NOTE_CONTAINER_EXTENSION")
 

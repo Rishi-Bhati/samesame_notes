@@ -222,4 +222,28 @@ class StoreAuditFixesTest {
         NoteDocumentStore(notes, working)
         assertThat(working.list()!!.toList()).isEmpty()
     }
+
+    // A10: an entry whose name the filesystem can't create is dropped on import, so the note still opens.
+    @Test fun entryNamesTooLongForTheFilesystemAreDroppedOnImport() = runBlocking<Unit> {
+        val s = NoteDocumentStore(notes, working)
+        note(s, "n1", "Long names")
+        val exported = tmp.newFile("long.ssnote")
+        exported.outputStream().use { s.export("n1", it) }
+        val crafted = tmp.newFile("crafted.ssnote")
+        ZipFile(exported).use { zf ->
+            ZipOutputStream(FileOutputStream(crafted)).use { zos ->
+                for (e in zf.entries()) {
+                    zos.putNextEntry(ZipEntry(e.name))
+                    zf.getInputStream(e).use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+                zos.putNextEntry(ZipEntry("media/" + "\u00e9".repeat(200) + ".png")) // 400 UTF-8 bytes
+                zos.write(byteArrayOf(1, 2, 3))
+                zos.closeEntry()
+            }
+        }
+        val imported = crafted.inputStream().use { s.import(it) }
+        val fresh = NoteDocumentStore(notes, tmp.newFolder("w3"))
+        assertThat(fresh.readDocument(imported.id).title).isEqualTo("Long names")
+    }
 }
