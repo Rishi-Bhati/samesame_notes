@@ -56,6 +56,17 @@ data class RestoreProgress(val done: Int, val total: Int, val name: String)
 data class BackupInfo(val folderName: String, val createdTime: Long, val noteCount: Int)
 
 private const val FOLDER_UNAVAILABLE = "FOLDER_UNAVAILABLE"
+private const val MAX_BACKUP_CLOCK_SKEW_MS = 24L * 60 * 60 * 1000
+private const val MAX_BACKUP_JSON_BYTES = 32L * 1024 * 1024
+
+/** Reads a backup JSON file as text, refusing anything beyond [MAX_BACKUP_JSON_BYTES]. */
+private fun readCapped(folder: BackupFolder, path: String): String {
+    folder.openInput(path).use { input ->
+        val bytes = input.readNBytes((MAX_BACKUP_JSON_BYTES + 1).toInt())
+        if (bytes.size > MAX_BACKUP_JSON_BYTES) throw IOException("Backup file is too large: $path")
+        return String(bytes, Charsets.UTF_8)
+    }
+}
 
 @Singleton
 class BackupRepository @Inject constructor(
@@ -91,7 +102,7 @@ class BackupRepository @Inject constructor(
             if (!e.isDirectory || !isCompleteBackupFolderName(e.name)) continue
             val manifestPath = e.name + "/" + BACKUP_MANIFEST_FILE
             val info = runCatching {
-                val text = folder.openInput(manifestPath).bufferedReader().use { it.readText() }
+                val text = readCapped(folder, manifestPath)
                 val m = BackupManifest.fromJson(text)
                 if (m.formatVersion != BACKUP_FORMAT_VERSION) return@runCatching null
                 BackupInfo(e.name, m.createdTime.takeIf { it > 0 } ?: (parseBackupFolderTime(e.name) ?: 0L), m.notes.size)
@@ -136,7 +147,7 @@ class BackupRepository @Inject constructor(
                 throw t
             }
             check(folder.rename(partialName, finalName)) { "Could not finalize backup folder" }
-            pruneBackups(folder, settings.settings.first().backupKeepCount.coerceIn(1, 10))
+            pruneBackups(folder, settings.settings.first().backupKeepCount.coerceIn(1, 10), protect = finalName)
             settings.update {
                 it.copy(backupLastTime = result.createdTime, backupLastNoteCount = result.noteCount, backupLastError = null)
             }
@@ -305,27 +316,39 @@ class BackupRepository @Inject constructor(
         }
     }
 
-    fun pruneBackups(folder: BackupFolder, keep: Int) {
+    /**
+     * Deletes the oldest complete backups beyond [keep]. Ranking uses the time encoded in the folder name the app
+     * generated, not the manifest (the folder is shared and writable by other apps). A folder only counts as a backup
+     * when its name parses strictly and its manifest parses with the known format version and a plausible time.
+     * [protect] (the backup just written) is never deleted.
+     */
+    fun pruneBackups(folder: BackupFolder, keep: Int, protect: String? = null) {
         cleanupPartialFolders(folder)
+        val horizon = clock.now() + MAX_BACKUP_CLOCK_SKEW_MS
         val backups = folder.list("").filter { it.isDirectory && isCompleteBackupFolderName(it.name) }
             .mapNotNull { e ->
+                val rank = parseCompleteBackupFolderName(e.name) ?: return@mapNotNull null
                 val mPath = e.name + "/" + BACKUP_MANIFEST_FILE
                 if (!folder.exists(mPath)) return@mapNotNull null
-                val created = runCatching {
-                    BackupManifest.fromJson(folder.openInput(mPath).bufferedReader().use { it.readText() }).createdTime
-                }.getOrNull() ?: parseBackupFolderTime(e.name) ?: 0L
-                e.name to created
+                val manifest = runCatching {
+                    BackupManifest.fromJson(readCapped(folder, mPath))
+                }.getOrNull() ?: return@mapNotNull null
+                if (manifest.formatVersion != BACKUP_FORMAT_VERSION) return@mapNotNull null
+                if (manifest.createdTime > horizon) return@mapNotNull null
+                Triple(e.name, rank.first, rank.second)
             }
-            .sortedByDescending { it.second }
-        backups.drop(keep.coerceAtLeast(1)).forEach { (name, _) -> runCatching { folder.delete(name) } }
+            .sortedWith(compareByDescending<Triple<String, Long, Int>> { it.second }.thenByDescending { it.third })
+        backups.drop(keep.coerceAtLeast(1)).forEach { (name, _, _) ->
+            if (name != protect) runCatching { folder.delete(name) }
+        }
     }
 
     suspend fun restoreFromFolder(folder: BackupFolder, backupFolderName: String, onProgress: (RestoreProgress) -> Unit = {}): RestoreResult = withContext(Dispatchers.IO) {
         val problems = mutableListOf<String>()
         val manifestPath = "$backupFolderName/$BACKUP_MANIFEST_FILE"
-        val manifest = BackupManifest.fromJson(folder.openInput(manifestPath).bufferedReader().use { it.readText() })
+        val manifest = BackupManifest.fromJson(readCapped(folder, manifestPath))
         val foldersData = runCatching {
-            foldersFromJson(folder.openInput("$backupFolderName/$BACKUP_FOLDERS_FILE").bufferedReader().use { it.readText() })
+            foldersFromJson(readCapped(folder, "$backupFolderName/$BACKUP_FOLDERS_FILE"))
         }.getOrDefault(BackupFoldersData(emptyList(), emptyList()))
 
         val noteFolderPathIds = restoreNoteFolderTree(foldersData.noteFolders)

@@ -196,6 +196,40 @@ class BackupRepositoryTest {
     }
 
     @Test
+    fun `prune ranks by folder name not by manifest time and never deletes the protected backup`() = runBlocking<Unit> {
+        fun mk(name: String, created: Long) {
+            val dir = File(backupRoot, name)
+            dir.mkdirs()
+            val m = BackupManifest(appVersion = "1", createdTime = created, notes = emptyList(), libraryFiles = emptyList())
+            File(dir, BACKUP_MANIFEST_FILE).writeText(m.toJson())
+        }
+        // A planted older-looking folder claims a huge manifest time; it must not outrank real backups.
+        mk("SameSame backup 2026-01-01 0100", now + 400L * 24 * 60 * 60 * 1000)
+        mk("SameSame backup 2026-01-02 0100", 200)
+        mk("SameSame backup 2026-01-03 0100", 300)
+        mk("SameSame backup 2026-01-04 0100", 100) // the one just written, with an old-looking manifest
+        mk("SameSame backup 2026-01-04 0100 (1)", 100)
+
+        repo.pruneBackups(folder, keep = 1, protect = "SameSame backup 2026-01-04 0100")
+
+        assertThat(folder.exists("SameSame backup 2026-01-04 0100")).isTrue()
+        assertThat(folder.exists("SameSame backup 2026-01-04 0100 (1)")).isTrue()
+        assertThat(folder.exists("SameSame backup 2026-01-03 0100")).isFalse()
+        assertThat(folder.exists("SameSame backup 2026-01-02 0100")).isFalse()
+        // future manifest time is not a valid backup: left alone, never counted
+        assertThat(folder.exists("SameSame backup 2026-01-01 0100")).isTrue()
+    }
+
+    @Test
+    fun `backup folder name parses strictly`() {
+        assertThat(parseCompleteBackupFolderName("SameSame backup 2026-01-04 0100")).isNotNull()
+        assertThat(parseCompleteBackupFolderName("SameSame backup 2026-01-04 0100 (2)")!!.second).isEqualTo(2)
+        assertThat(parseCompleteBackupFolderName("SameSame backup 2026-01-04 0100 evil")).isNull()
+        assertThat(parseCompleteBackupFolderName("SameSame backup 2026-13-04 0100")).isNull()
+        assertThat(parseCompleteBackupFolderName("SameSame backup 2026-01-04 0100.partial")).isNull()
+    }
+
+    @Test
     fun `backup and restore creates notes when absent`() = runBlocking<Unit> {
         val rootId = insertFolder(null, "Root", 1)
         val childId = insertFolder(rootId, "Child", 2)
