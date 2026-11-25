@@ -6,6 +6,7 @@ import android.os.Build
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.samesame.notes.core.data.Clock
 import org.samesame.notes.core.data.repository.AppSettingsRepository
@@ -38,7 +39,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 sealed interface BackupRunResult {
-    data class Success(val folderName: String, val noteCount: Int, val libraryFileCount: Int, val createdTime: Long) : BackupRunResult
+    data class Success(val folderName: String, val noteCount: Int, val libraryFileCount: Int, val createdTime: Long, val skippedLibraryFiles: Int = 0) : BackupRunResult
     data class Failure(val error: String) : BackupRunResult
 }
 
@@ -58,6 +59,7 @@ data class BackupInfo(val folderName: String, val createdTime: Long, val noteCou
 
 private const val RESTORED_FOLDER_FALLBACK_NAME = "Folder"
 private const val FOLDER_UNAVAILABLE = "FOLDER_UNAVAILABLE"
+private const val PARTIAL_FOLDER_GRACE_MS = 60L * 60 * 1000
 private const val MAX_BACKUP_CLOCK_SKEW_MS = 24L * 60 * 60 * 1000
 private const val MAX_BACKUP_JSON_BYTES = 32L * 1024 * 1024
 
@@ -69,6 +71,9 @@ private fun readCapped(folder: BackupFolder, path: String): String {
         return String(bytes, Charsets.UTF_8)
     }
 }
+
+/** One backup at a time per process: the worker, "Back up now" and a restart of either must not clean up each other's partial folder. */
+private val backupRunLock = kotlinx.coroutines.sync.Mutex()
 
 @Singleton
 class BackupRepository @Inject constructor(
@@ -132,9 +137,13 @@ class BackupRepository @Inject constructor(
     }
 
     suspend fun runBackup(folder: BackupFolder, onProgress: (BackupProgress) -> Unit = {}): BackupRunResult = withContext(Dispatchers.IO) {
-        try {
+        backupRunLock.withLock { runBackupLocked(folder, onProgress) }
+    }
+
+    private suspend fun runBackupLocked(folder: BackupFolder, onProgress: (BackupProgress) -> Unit): BackupRunResult {
+        return try {
             if (!folder.exists() || !folder.canWrite()) {
-                return@withContext BackupRunResult.Failure(recordFailure(FOLDER_UNAVAILABLE))
+                return BackupRunResult.Failure(recordFailure(FOLDER_UNAVAILABLE))
             }
             cleanupPartialFolders(folder)
             val now = clock.now()
@@ -153,7 +162,7 @@ class BackupRepository @Inject constructor(
             settings.update {
                 it.copy(backupLastTime = result.createdTime, backupLastNoteCount = result.noteCount, backupLastError = null)
             }
-            BackupRunResult.Success(finalName, result.noteCount, result.libraryFileCount, result.createdTime)
+            BackupRunResult.Success(finalName, result.noteCount, result.libraryFileCount, result.createdTime, result.skippedLibraryFiles)
         } catch (t: Throwable) {
             val msg = if (t is BackupFolderUnavailableException) FOLDER_UNAVAILABLE else (t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName)
             BackupRunResult.Failure(recordFailure(msg))
@@ -165,7 +174,7 @@ class BackupRepository @Inject constructor(
         return msg
     }
 
-    private data class WriteResult(val createdTime: Long, val noteCount: Int, val libraryFileCount: Int)
+    private data class WriteResult(val createdTime: Long, val noteCount: Int, val libraryFileCount: Int, val skippedLibraryFiles: Int)
 
     private suspend fun writeBackup(folder: BackupFolder, partialName: String, now: Long, onProgress: (BackupProgress) -> Unit): WriteResult {
         val noteFolders = folderDao.allFolders()
@@ -221,7 +230,10 @@ class BackupRepository @Inject constructor(
 
         val libEntries = mutableListOf<BackupLibraryFileEntry>()
         val writtenBlobs = HashSet<String>()
+        var missingBlobs = 0
         for (file in libraryFiles) {
+            // A catalog row whose blob is gone cannot be restored (its sha could never match): leave it out of the manifest.
+            if (!blobStore.file(file.sha256).isFile) { missingBlobs++; continue }
             val path = file.folderId?.let { libraryFolderPaths[it] }.orEmpty()
             val tags = libraryTags[file.id].orEmpty().sorted()
             libEntries += BackupLibraryFileEntry(
@@ -251,9 +263,7 @@ class BackupRepository @Inject constructor(
             step(file.displayName)
             val blob = blobStore.file(file.sha256)
             val blobPath = "$partialName/$BACKUP_LIBRARY_DIR/blobs/${file.sha256}"
-            if (blob.isFile) {
-                folder.openOutput(blobPath).use { out -> blob.inputStream().use { it.copyTo(out) } }
-            }
+            folder.openOutput(blobPath).use { out -> blob.inputStream().use { it.copyTo(out) } }
         }
 
         step(BACKUP_FOLDERS_FILE)
@@ -273,7 +283,7 @@ class BackupRepository @Inject constructor(
         )
         folder.openOutput("$partialName/$BACKUP_MANIFEST_FILE", "application/json").bufferedWriter().use { it.write(manifest.toJson()) }
         onProgress(BackupProgress(total, total, ""))
-        return WriteResult(now, noteEntries.size, libEntries.size)
+        return WriteResult(now, noteEntries.size, libEntries.size, missingBlobs)
     }
 
     private fun tryReadSize(folder: BackupFolder, path: String): Long =
@@ -303,9 +313,14 @@ class BackupRepository @Inject constructor(
         return memo
     }
 
+    /** Removes leftovers of crashed runs. A partial folder named within the last hour may belong to a run in flight. */
     private fun cleanupPartialFolders(folder: BackupFolder) {
+        val now = clock.now()
         folder.list("").forEach { e ->
-            if (e.isDirectory && isPartialBackupFolderName(e.name)) runCatching { folder.delete(e.name) }
+            if (!e.isDirectory || !isPartialBackupFolderName(e.name)) return@forEach
+            val stamp = parseCompleteBackupFolderName(e.name.removeSuffix(BACKUP_PARTIAL_SUFFIX))?.first
+            val recent = stamp != null && kotlin.math.abs(now - stamp) <= PARTIAL_FOLDER_GRACE_MS
+            if (!recent) runCatching { folder.delete(e.name) }
         }
     }
 

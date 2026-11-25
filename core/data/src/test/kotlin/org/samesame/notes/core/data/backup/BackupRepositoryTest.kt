@@ -2,6 +2,8 @@ package org.samesame.notes.core.data.backup
 
 import androidx.room.Room
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -291,6 +293,41 @@ class BackupRepositoryTest {
         assertThat(db.noteDao().get(id)!!.trashedAt).isEqualTo(777L)
         val old = """{"formatVersion":1,"notes":[{"id":"a","fileName":"a.ssnote"}],"libraryFiles":[]}"""
         assertThat(BackupManifest.fromJson(old).notes.single().trashedAt).isNull()
+    }
+
+    @Test
+    fun `a library file whose blob is missing is left out of the manifest and counted`() = runBlocking<Unit> {
+        val t = clock.now()
+        val sha = "ab".repeat(32)
+        db.libraryDao().insertFile(
+            LibraryFileEntity(
+                id = UUID.randomUUID().toString(), folderId = null, displayName = "ghost", ext = "txt", mimeType = "text/plain",
+                category = FileCategory.Document, sizeBytes = 3L, sha256 = sha, width = null, height = null, durationMs = null,
+                pageCount = null, sourceApp = null, createdAt = t, modifiedAt = t, sortIndex = 1L, isFavorite = false,
+                trashedAt = null, description = "",
+            ),
+        )
+
+        val result = repo.runBackup(folder) as BackupRunResult.Success
+
+        assertThat(result.libraryFileCount).isEqualTo(0)
+        assertThat(result.skippedLibraryFiles).isEqualTo(1)
+    }
+
+    @Test
+    fun `concurrent backups both succeed and a recent partial folder is left alone`() = runBlocking<Unit> {
+        createNote("A", "body", modified = 1000L)
+        val recentPartial = File(backupRoot, backupFolderName(now) + " (9)" + BACKUP_PARTIAL_SUFFIX).also { it.mkdirs() }
+        val stale = File(backupRoot, "SameSame backup 2001-01-01 0100.partial").also { it.mkdirs() }
+
+        val results = listOf(
+            async(Dispatchers.Default) { repo.runBackup(folder) },
+            async(Dispatchers.Default) { repo.runBackup(folder) },
+        ).map { it.await() }
+
+        assertThat(results.map { it::class }).containsExactly(BackupRunResult.Success::class, BackupRunResult.Success::class)
+        assertThat(stale.exists()).isFalse()
+        assertThat(recentPartial.exists()).isTrue()
     }
 
     @Test
