@@ -10,6 +10,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -515,7 +517,7 @@ class NotesViewModel @Inject constructor(
     fun lockSelection(token: org.samesame.notes.core.security.LockToken) = viewModelScope.launch {
         try {
             val ids = selection.value.toList()
-            if (ids.isNotEmpty()) runCatching { notes.lockNotes(ids, token) }
+            if (ids.isNotEmpty()) attempt(LockFailure.Lock) { notes.lockNotes(ids, token) }
         } finally {
             token.close()
             clearSelection()
@@ -526,7 +528,7 @@ class NotesViewModel @Inject constructor(
     fun unlockSelection(token: org.samesame.notes.core.security.LockToken) = viewModelScope.launch {
         try {
             val locked = uiState.value.notes.filter { it.id in selection.value && it.isLocked }.map { it.id }
-            if (locked.isNotEmpty()) runCatching { notes.unlockNotes(locked, token) }
+            if (locked.isNotEmpty()) attempt(LockFailure.Unlock) { notes.unlockNotes(locked, token) }
         } finally {
             token.close()
             clearSelection()
@@ -536,11 +538,27 @@ class NotesViewModel @Inject constructor(
     /** Decrypts a locked note into its working copy, then [onOpened] navigates to the editor. */
     fun openLocked(id: NoteId, token: org.samesame.notes.core.security.LockToken, onOpened: () -> Unit) = viewModelScope.launch {
         val ok = try {
-            runCatching { notes.openLockedNote(id, token) }.isSuccess
+            attempt(LockFailure.Open) { notes.openLockedNote(id, token) }
         } finally {
             token.close()
         }
         if (ok) onOpened()
+    }
+
+    private val _lockFailures = kotlinx.coroutines.channels.Channel<LockFailure>(kotlinx.coroutines.channels.Channel.BUFFERED)
+
+    /** One event per lock, unlock or open that failed, so the screen can tell the user instead of doing nothing. */
+    val lockFailures: Flow<LockFailure> = _lockFailures.receiveAsFlow()
+
+    /** Runs [block]; a failure (other than cancellation) is reported on [lockFailures] and returns false. */
+    private suspend fun attempt(kind: LockFailure, block: suspend () -> Unit): Boolean = try {
+        block()
+        true
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        _lockFailures.trySend(kind)
+        false
     }
 
     private fun withSelection(block: suspend (List<NoteId>) -> Unit) = viewModelScope.launch {
@@ -551,6 +569,9 @@ class NotesViewModel @Inject constructor(
 }
 
 
+
+/** What the lock flow was doing when it failed. */
+enum class LockFailure { Lock, Unlock, Open }
 
 private const val PREVIEW_WIDTH_PX = 384
 
