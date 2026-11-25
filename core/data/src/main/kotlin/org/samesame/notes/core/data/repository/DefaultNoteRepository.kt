@@ -249,7 +249,14 @@ internal class DefaultNoteRepository @Inject constructor(
                 isDirty = true,
             ),
         )
-        reindex(newId)
+        // Index the whole text, not the 300-character preview the copied row carries.
+        val full = runCatching { documents.readDocument(newId) }.getOrNull()
+        if (full != null) {
+            val plain = full.markdown?.content ?: full.body.plainText()
+            searchDao.replace(NoteSearchEntity(noteId = newId, title = source.title, body = plain, inkText = ""))
+        } else {
+            reindex(newId)
+        }
         return NoteId(newId)
     }
 
@@ -1021,11 +1028,14 @@ internal class DefaultNoteRepository @Inject constructor(
         // Re-index the catalog from the restored content, the way a save does. The note is already restored on disk:
         // a failure past this point only leaves the list's title and preview stale until the next save.
         val doc = documents.readDocument(id.value)
-        val plain = doc.body.plainText()
+        val plain = doc.markdown?.content ?: doc.body.plainText()
+        val (done, total) = if (locked) 0 to 0 else checklistCounts(doc.body)
         noteDao.upsert(
             row.copy(
                 title = doc.title,
                 previewText = if (locked) "" else plain.take(PREVIEW_LENGTH),
+                checklistDone = done,
+                checklistTotal = total,
                 pageMode = doc.layout.mode,
                 modifiedAt = clock.now(),
                 isDirty = true,
@@ -1074,7 +1084,7 @@ internal class DefaultNoteRepository @Inject constructor(
                 val row = noteDao.get(id.value) ?: return@withLock
                 if (!row.isLocked) return@withLock
                 val doc = org.samesame.notes.core.data.traced("lock:unlockNote") { documents.unlockNote(id.value, master) }
-                val plain = doc.body.plainText()
+                val plain = doc.markdown?.content ?: doc.body.plainText()
                 val (done, total) = checklistCounts(doc.body)
                 noteDao.setLocked(id.value, false, title = doc.title, preview = plain.take(PREVIEW_LENGTH), done = done, total = total)
                 // A marker left by a render that died while the note was unlocked must not block the fresh preview.
