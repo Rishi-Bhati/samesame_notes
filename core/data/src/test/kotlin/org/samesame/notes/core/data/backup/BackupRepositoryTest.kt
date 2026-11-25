@@ -353,6 +353,22 @@ class BackupRepositoryTest {
     }
 
     @Test
+    fun `restore refuses a note file larger than the read limit`() = runBlocking<Unit> {
+        val id = createNote("Big", "body", modified = 1000L)
+        val backup = (repo.runBackup(folder) as BackupRunResult.Success).folderName
+        db.noteDao().delete(listOf(id))
+        db.searchDao().deleteForNote(id)
+        documents.delete(id)
+        repo.restoreEntryLimit = 16
+
+        val result = repo.restoreFromFolder(folder, backup)
+
+        assertThat(result.restoredNotes).isEqualTo(0)
+        assertThat(result.skippedNotes).isEqualTo(1)
+        assertThat(db.noteDao().get(id)).isNull()
+    }
+
+    @Test
     fun `backup and restore creates notes when absent`() = runBlocking<Unit> {
         val rootId = insertFolder(null, "Root", 1)
         val childId = insertFolder(rootId, "Child", 2)

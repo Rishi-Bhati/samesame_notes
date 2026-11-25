@@ -443,7 +443,7 @@ class BackupRepository @Inject constructor(
             // entry.id comes from the backup's manifest: never part of a path before the store has checked it.
             val tmp = File(context.cacheDir, "restore-${UUID.randomUUID()}.ssnote")
             try {
-                folder.openInput(notePath).use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                limitedInput(folder, notePath).use { input -> tmp.outputStream().use { input.copyTo(it) } }
                 val (locked, doc) = documents.installBackupContainer(tmp, entry.id, rewriteNoteId = false)
                 val folderId = entry.folderPath.let { folderPathIds[it] }
                 val plain = if (locked || doc == null) "" else (doc.markdown?.content ?: doc.body.plainText())
@@ -487,7 +487,7 @@ class BackupRepository @Inject constructor(
             val newId = java.util.UUID.randomUUID().toString()
             val tmp = File(context.cacheDir, "restore-$newId.ssnote")
             try {
-                folder.openInput(notePath).use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                limitedInput(folder, notePath).use { input -> tmp.outputStream().use { input.copyTo(it) } }
                 val (_, doc) = documents.installBackupContainer(tmp, newId, rewriteNoteId = true)
                 val folderId = entry.folderPath.let { folderPathIds[it] }
                 val plain = (doc?.markdown?.content ?: doc?.body?.plainText()).orEmpty()
@@ -691,7 +691,7 @@ class BackupRepository @Inject constructor(
             val digest = MessageDigest.getInstance("SHA-256")
             tmp.outputStream().use { raw ->
                 val out = DigestOutputStream(raw, digest)
-                folder.openInput(blobPath).use { input -> input.copyTo(out) }
+                limitedInput(folder, blobPath).use { input -> input.copyTo(out) }
                 out.flush()
             }
             val writtenSha = digest.digest().joinToString("") { "%02x".format(it) }
@@ -725,9 +725,15 @@ class BackupRepository @Inject constructor(
         null
     }
 
+    /** Largest single note or blob a restore reads from the (shared, writable) backup folder; tests lower it. */
+    internal var restoreEntryLimit: Long = Limits.MAX_IMPORT_BYTES
+
+    private fun limitedInput(folder: BackupFolder, path: String): java.io.InputStream =
+        org.samesame.notes.core.model.io.LimitedInputStream(folder.openInput(path), restoreEntryLimit, "Backup file")
+
     private fun hashOf(folder: BackupFolder, path: String): String? = try {
         val md = MessageDigest.getInstance("SHA-256")
-        folder.openInput(path).use { input ->
+        limitedInput(folder, path).use { input ->
             val buf = ByteArray(8192)
             while (true) {
                 val n = input.read(buf)
