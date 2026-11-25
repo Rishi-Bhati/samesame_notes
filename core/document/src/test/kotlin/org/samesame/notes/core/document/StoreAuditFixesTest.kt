@@ -138,4 +138,38 @@ class StoreAuditFixesTest {
         val budget = org.samesame.notes.core.model.Limits.maxInflatedBytes(exported.length())
         assertThat(total).isAtMost(budget + buf.size)
     }
+
+    // A12: pack, duplicate and export stream media instead of reading each file into the heap.
+    @Test fun mediaLargerThanTheHeapPacksDuplicatesAndExports() = runBlocking<Unit> {
+        val size = Runtime.getRuntime().maxMemory() + 16L * 1024 * 1024
+        org.junit.Assume.assumeTrue(size < 1_200L * 1024 * 1024)
+        org.junit.Assume.assumeTrue(notes.usableSpace > 4 * size)
+        val s = NoteDocumentStore(notes, working)
+        note(s, "n1")
+        s.readDocument("n1") // unpacks the working copy
+        val media = File(File(File(working, "n1"), "media"), "big.m4a")
+        media.parentFile.mkdirs()
+        java.io.RandomAccessFile(media, "rw").use { it.setLength(size) } // sparse: no disk until packed
+        try {
+            s.writeDocument(s.readDocument("n1").copy(title = "With audio"))
+            s.flush("n1", close = true)
+            assertThat(ZipFile(container("n1")).use { it.getEntry("media/big.m4a").size }).isEqualTo(size)
+            s.duplicate("n1", "n2")
+            assertThat(ZipFile(container("n2")).use { it.getEntry("media/big.m4a").size }).isEqualTo(size)
+            container("n2").delete()
+            val zeros = "x".toByteArray()
+            val sha = java.security.MessageDigest.getInstance("SHA-256").digest(zeros).joinToString("") { "%02x".format(it) }
+            var written = 0L
+            val sink = object : java.io.OutputStream() {
+                override fun write(b: Int) { written++ }
+                override fun write(b: ByteArray, off: Int, len: Int) { written += len }
+            }
+            s.exportWithFiles("n1", sink, listOf(LinkedFileSource(LinkedFileEntry("0b6f6c1e-2a43-4c35-9a3e-1d2c3b4a5f60", "x.txt", "text/plain", 1, sha)) { zeros.inputStream() }))
+            assertThat(written).isAtLeast(size)
+        } finally {
+            media.delete()
+            container("n1").delete()
+            container("n2").delete()
+        }
+    }
 }

@@ -988,7 +988,7 @@ class NoteDocumentStore(
                 writeEntry(zos, MANIFEST_FILE, manifestBytes(noteId, null, EXPORT_CONTAINER_VERSION), stored = false)
                 for (entry in zf.entries()) {
                     if (entry.isDirectory || entry.name == MANIFEST_FILE) continue
-                    writeEntry(zos, entry.name, readEntryLimited(zf, entry), stored = entry.method == ZipEntry.STORED)
+                    copyEntry(zos, zf, entry)
                 }
                 writeEntry(zos, LINKED_FILES_INDEX, LinkedFilesJson.encode(files.map { it.entry }), stored = false)
                 val written = HashSet<String>()
@@ -1472,16 +1472,16 @@ class NoteDocumentStore(
         dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }.coerceAtMost(Int.MAX_VALUE - 1L).toInt() + 64 * 1024
 
     private fun writeContent(zos: ZipOutputStream, dir: File, docFile: File) {
-        writeEntry(zos, DOCUMENT_FILE, docFile.readBytes(), stored = false)
+        writeFileEntry(zos, DOCUMENT_FILE, docFile, stored = false)
         for (sub in listOf("ink", "media")) {
             File(dir, sub).listFiles()?.filter { it.isFile && !it.name.endsWith(TMP_SUFFIX) }
-                ?.sortedBy { it.name }?.forEach { writeEntry(zos, "$sub/${it.name}", it.readBytes(), stored = true) }
+                ?.sortedBy { it.name }?.forEach { writeFileEntry(zos, "$sub/${it.name}", it, stored = true) }
         }
         // The sdocx/ side-channel is small JSON + one deflated archive blob; deflate it.
         File(dir, EXTRAS_DIR).walkTopDown().filter { it.isFile && !it.name.endsWith(TMP_SUFFIX) }
             .sortedBy { it.path }.forEach {
                 val rel = it.relativeTo(dir).invariantSeparatorsPath
-                writeEntry(zos, rel, it.readBytes(), stored = false)
+                writeFileEntry(zos, rel, it, stored = false)
             }
     }
 
@@ -1501,12 +1501,17 @@ class NoteDocumentStore(
                     writeEntry(zos, MANIFEST_FILE, manifestBytes(newId, null), stored = false)
                     for (entry in zf.entries()) {
                         if (entry.isDirectory || entry.name == MANIFEST_FILE || !isAllowedEntry(entry.name)) continue
+                        val rewritesPage = pageObjects != null && entry.name.startsWith("ink/") && entry.name.endsWith(".ink")
+                        if (entry.name != DOCUMENT_FILE && !rewritesPage) {
+                            copyEntry(zos, zf, entry) // media can be hundreds of MiB: streamed, never held in memory
+                            continue
+                        }
                         var bytes = readEntryLimited(zf, entry)
                         if (entry.name == DOCUMENT_FILE) {
                             bytes = transform(NoteDocument.fromJson(bytes.decodeToString()).copy(id = newId)).toJson().encodeToByteArray()
                         }
-                        if (pageObjects != null && entry.name.startsWith("ink/") && entry.name.endsWith(".ink")) {
-                            bytes = PageLayerCodec.rewriteObjects(bytes, pageObjects)
+                        if (rewritesPage) {
+                            bytes = PageLayerCodec.rewriteObjects(bytes, pageObjects!!)
                         }
                         writeEntry(zos, entry.name, bytes, stored = entry.method == ZipEntry.STORED)
                     }
@@ -1577,6 +1582,58 @@ class NoteDocumentStore(
         zos.closeEntry()
     }
 
+    /**
+     * Streams [file] into a new entry with a fixed buffer. A STORED entry needs its CRC and size up front, so the file
+     * is read twice rather than held in memory (voice recordings can be hundreds of MiB).
+     */
+    private fun writeFileEntry(zos: ZipOutputStream, name: String, file: File, stored: Boolean) {
+        val entry = ZipEntry(name)
+        if (stored) {
+            val crc = CRC32()
+            var size = 0L
+            val buf = ByteArray(STREAM_BUFFER_BYTES)
+            file.inputStream().use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    crc.update(buf, 0, n)
+                    size += n
+                }
+            }
+            entry.method = ZipEntry.STORED
+            entry.size = size
+            entry.compressedSize = size
+            entry.crc = crc.value
+        }
+        zos.putNextEntry(entry)
+        file.inputStream().use { it.copyTo(zos, STREAM_BUFFER_BYTES) }
+        zos.closeEntry()
+    }
+
+    /**
+     * Copies one entry of [zf] (same name and method) by streaming, capped at the usual entry limit. A STORED entry
+     * reuses the CRC and size from the central directory; [ZipOutputStream] fails the entry if the bytes disagree.
+     */
+    private fun copyEntry(zos: ZipOutputStream, zf: ZipFile, entry: ZipEntry) {
+        val stored = entry.method == ZipEntry.STORED
+        if (stored && (entry.size < 0 || entry.crc < 0)) {
+            writeEntry(zos, entry.name, readEntryLimited(zf, entry), stored = true)
+            return
+        }
+        val out = ZipEntry(entry.name)
+        if (stored) {
+            out.method = ZipEntry.STORED
+            out.size = entry.size
+            out.compressedSize = entry.size
+            out.crc = entry.crc
+        }
+        zos.putNextEntry(out)
+        zf.getInputStream(entry).use { src ->
+            LimitedInputStream(src, entryLimit(entry.name), entry.name, closeInput = false).copyTo(zos, STREAM_BUFFER_BYTES)
+        }
+        zos.closeEntry()
+    }
+
     private fun moveDirectory(from: File, to: File) {
         try {
             Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE)
@@ -1629,6 +1686,8 @@ internal class ExposedByteArrayOutputStream(initial: Int) : java.io.ByteArrayOut
 }
 
 /** Uncompressed size allowed for one container entry. */
+private const val STREAM_BUFFER_BYTES = 64 * 1024
+
 private fun entryLimit(name: String): Long =
     if (name == DOCUMENT_FILE) Limits.MAX_DOCUMENT_JSON_BYTES.toLong() else Limits.MAX_ARCHIVE_ENTRY_BYTES
 
