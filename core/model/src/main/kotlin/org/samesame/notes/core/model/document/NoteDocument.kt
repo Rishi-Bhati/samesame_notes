@@ -63,7 +63,19 @@ data class NoteDocument(
     }
 
     companion object {
-        fun fromJson(json: String): NoteDocument = NoteJson.decodeFromString(serializer(), json)
+        /** Decodes a document; rich text that breaks its invariants (a damaged or hostile file) is normalised. */
+        fun fromJson(json: String): NoteDocument = NoteJson.decodeFromString(serializer(), json).sanitised()
+    }
+
+    /** This document with every rich text checked by [org.samesame.notes.core.model.richtext.RichTextOps.sanitise]. */
+    fun sanitised(): NoteDocument {
+        val ops = org.samesame.notes.core.model.richtext.RichTextOps
+        val b = ops.sanitise(body)
+        var changed = b !== body
+        val objects = inlineObjects.map { o ->
+            if (o is TextBoxObject) ops.sanitise(o.text).let { t -> if (t === o.text) o else { changed = true; o.copy(text = t) } } else o
+        }
+        return if (changed) copy(body = b, inlineObjects = objects) else this
     }
 }
 

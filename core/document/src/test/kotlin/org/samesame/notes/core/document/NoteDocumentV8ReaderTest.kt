@@ -94,7 +94,11 @@ class NoteDocumentV8ReaderTest {
         val created = store.create("n9", org.samesame.notes.core.model.PageMode.Pages, "combined")
         val combined = ParagraphStyle(list = ListKind.Numbered, checkbox = true, checked = false)
         val doc = created.copy(
-            body = created.body.copy(paragraphs = listOf(combined, combined.copy(checked = true))),
+            // Two lines: a document's paragraphs match its lines (fromJson normalises a mismatch).
+            body = org.samesame.notes.core.model.richtext.RichText(
+                "a\nb", listOf(org.samesame.notes.core.model.richtext.TextRun(3, org.samesame.notes.core.model.richtext.CharStyle())),
+                listOf(combined, combined.copy(checked = true)),
+            ),
         )
         store.commit("n9", NoteSnapshot(doc))
         store.flush("n9", close = true)

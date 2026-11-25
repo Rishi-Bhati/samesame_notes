@@ -101,11 +101,11 @@ object DocxExport {
                     }
                     val numId = if (st.list == ListKind.Bullet) 1 else numIds.last()
                     ppr.append("<w:pStyle w:val=\"ListParagraph\"/>")
-                        .append("<w:numPr><w:ilvl w:val=\"${min(st.indent, 8)}\"/><w:numId w:val=\"$numId\"/></w:numPr>")
+                        .append("<w:numPr><w:ilvl w:val=\"${st.indent.coerceIn(0, 8)}\"/><w:numId w:val=\"$numId\"/></w:numPr>")
                 }
                 ListKind.None ->
-                    if (st.checkbox) ppr.append("<w:ind w:left=\"${st.indent * 720 + 360}\" w:hanging=\"360\"/>")
-                    else if (st.indent > 0) ppr.append("<w:ind w:left=\"${st.indent * 720}\"/>")
+                    if (st.checkbox) ppr.append("<w:ind w:left=\"${st.indent.coerceIn(0, Limits.MAX_INDENT_LEVEL) * 720 + 360}\" w:hanging=\"360\"/>")
+                    else if (st.indent > 0) ppr.append("<w:ind w:left=\"${st.indent.coerceAtMost(Limits.MAX_INDENT_LEVEL) * 720}\"/>")
             }
             // The checkbox is a leading glyph run in front of the list's own number or bullet (which Word draws before the run).
             if (st.checkbox) prefix = if (st.checked) "☑ " else "☐ "
