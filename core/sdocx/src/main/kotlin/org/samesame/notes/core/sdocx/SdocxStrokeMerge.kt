@@ -415,7 +415,7 @@ internal object PageProperties {
         val start = r.pos
         val n = r.i32()
         val entrySize = r.u16()
-        r.bytes(n * entrySize)
+        r.bytes(n, entrySize)
         start to r.pos
     } catch (_: Exception) {
         null

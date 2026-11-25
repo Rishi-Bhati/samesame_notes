@@ -80,7 +80,7 @@ internal fun parseTextCommon(bytes: ByteArray, objFormatVersion: Int): TextCommo
     return try {
         val r = LeReader(bytes)
         val nUnits = r.i32()
-        val text = if (nUnits <= 0) "" else String(r.bytes(nUnits * 2), Charsets.UTF_16LE)
+        val text = if (nUnits <= 0) "" else String(r.bytes(nUnits, 2), Charsets.UTF_16LE)
 
         val nSpans = r.count(r.i32(), 2)
         val spans = ArrayList<TextCommon.SpanRecord>(nSpans)
@@ -329,7 +329,7 @@ internal fun parsePagePropertyBlock(raw: ByteArray, mask: Int, formatVersion: In
         val start = r.pos
         val n = r.i32()
         val entrySize = r.u16()
-        r.bytes(n * entrySize)
+        r.bytes(n, entrySize)
         canvasCacheRaw = raw.copyOfRange(start, r.pos)
     }
     if (mask and 0x800 != 0) importedDataHeight = r.i32()

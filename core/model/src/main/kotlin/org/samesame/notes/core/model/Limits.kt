@@ -155,4 +155,7 @@ object Limits {
     // Save options for files opened with the app (0.4.0)
     /** Pixels one picture keeps when pictures are saved as a PDF (an A4 page at 300 dpi); larger ones are downsampled. */
     const val MAX_IMAGE_TO_PDF_PIXELS = 2480 * 3508
+
+    /** Link marks and list marks of an imported `.sdocx` side-channel entry that are looked at; the rest are ignored. */
+    const val MAX_SDOCX_CHANNEL_MARKS = 10_000
 }

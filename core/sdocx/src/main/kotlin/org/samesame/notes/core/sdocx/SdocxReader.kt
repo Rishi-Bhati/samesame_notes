@@ -54,9 +54,10 @@ class SdocxReader {
             },
         )
         val media = parseMedia(entries.named(SdocxFormat.NOTE_MEDIA_INFO))
-        val mediaFiles = entries.filterKeys { it.startsWith("media/") && it != SdocxFormat.NOTE_MEDIA_INFO }
+        val mediaFiles = entries.filterKeys { it.startsWith("media/") && it != SdocxFormat.NOTE_MEDIA_INFO && SdocxPageIds.isSafeEntryName(it) }
         val extra = entries.filterKeys { name ->
-            name != SdocxFormat.NOTE_END_TAG &&
+            SdocxPageIds.isSafeEntryName(name) &&
+                name != SdocxFormat.NOTE_END_TAG &&
                 name != SdocxFormat.NOTE_TITLE_PREFIX &&
                 name != SdocxFormat.NOTE_PAGE_ID_INFO &&
                 name != SdocxFormat.NOTE_MEDIA_INFO &&

@@ -17,6 +17,14 @@ internal object SdocxPageIds {
         id.isNotEmpty() && id.length <= MAX_LENGTH && id != "." && id != ".." &&
             id.none { it == '/' || it == '\\' || it == '\u0000' }
 
+    /**
+     * Whether an entry name that is carried through verbatim (media, extras) is a plain relative path: no `..`
+     * segment, not absolute, no backslash or NUL, so it can never name a file outside an unpacked folder.
+     */
+    fun isSafeEntryName(name: String): Boolean =
+        name.isNotEmpty() && !name.startsWith("/") && name.none { it == '\\' || it == '\u0000' } &&
+            name.split('/').none { it == ".." }
+
     /** The pages with unsafe or repeated ids renamed (the first holder of a safe id keeps it), in the same order. */
     fun normalise(pages: List<PageRecord>): List<PageRecord> {
         val kept = HashSet<String>()
