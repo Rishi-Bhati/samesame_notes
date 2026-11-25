@@ -254,7 +254,7 @@ internal class DefaultNoteRepository @Inject constructor(
     }
 
     private val locks = ConcurrentHashMap<String, Mutex>()
-    private fun lockFor(id: String) = locks.getOrPut(id) { Mutex() }
+    internal fun lockFor(id: String) = locks.getOrPut(id) { Mutex() }
 
     override suspend fun openContent(id: NoteId): NoteDocument = lockFor(id.value).withLock {
         val row = noteDao.get(id.value)
@@ -936,14 +936,17 @@ internal class DefaultNoteRepository @Inject constructor(
      * 2026-11-08) and for callers that already ran [requireLockVerified].
      */
     internal suspend fun deleteForeverUnguarded(ids: List<NoteId>) {
-        val raw = ids.map(NoteId::value)
-        noteDao.delete(raw)
-        raw.forEach { id ->
-            searchDao.deleteForNote(id)
-            viewStateDao.delete(id)
-            documents.delete(id)
-            previewFailures.forget(id)
-            previewCache?.forget(id)
+        // One note at a time under its own lock, so a save or flush running for the note cannot interleave with (and
+        // resurrect files after) the delete.
+        ids.map(NoteId::value).distinct().forEach { id ->
+            lockFor(id).withLock {
+                noteDao.delete(listOf(id))
+                searchDao.deleteForNote(id)
+                viewStateDao.delete(id)
+                documents.delete(id)
+                previewFailures.forget(id)
+                previewCache?.forget(id)
+            }
         }
     }
 
