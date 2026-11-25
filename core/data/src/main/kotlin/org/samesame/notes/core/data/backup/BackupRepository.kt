@@ -215,6 +215,7 @@ class BackupRepository @Inject constructor(
                 fileName = fileName,
                 size = bytesSize,
                 sha256 = sha,
+                trashedAt = note.trashedAt,
             )
         }
 
@@ -416,6 +417,10 @@ class BackupRepository @Inject constructor(
         RestoreResult(restoredNotes, skippedNotes, restoredLibrary, skippedLibrary, problems)
     }
 
+    /** The trash stamp from the backup, never in the future (a bad stamp would keep the note in the bin for ever). */
+    private fun restoredTrashedAt(entry: BackupNoteEntry): Long? =
+        entry.trashedAt?.takeIf { it > 0 }?.let { minOf(it, clock.now()) }
+
     private enum class RestoreNoteAction { InstallSame, CopyAsNewer, Skip }
 
     private suspend fun installNote(folder: BackupFolder, notePath: String, entry: BackupNoteEntry, folderPathIds: RestoredFolders): Boolean {
@@ -426,7 +431,7 @@ class BackupRepository @Inject constructor(
                 folder.openInput(notePath).use { input -> tmp.outputStream().use { input.copyTo(it) } }
                 val (locked, doc) = documents.installBackupContainer(tmp, entry.id, rewriteNoteId = false)
                 val folderId = entry.folderPath.let { folderPathIds[it] }
-                val plain = if (locked || doc == null) "" else doc.body.plainText()
+                val plain = if (locked || doc == null) "" else (doc.markdown?.content ?: doc.body.plainText())
                 val title = if (locked) "" else (doc?.title?.ifBlank { entry.title } ?: entry.title)
                 val pageMode = doc?.layout?.mode ?: org.samesame.notes.core.model.PageMode.Pages
                 val backgroundColor = doc?.style?.backgroundColor ?: 0L
@@ -442,7 +447,8 @@ class BackupRepository @Inject constructor(
                     createdAt = entry.modifiedTime,
                     modifiedAt = entry.modifiedTime,
                     lastOpenedAt = entry.modifiedTime,
-                    trashedAt = null,
+                    trashedAt = restoredTrashedAt(entry),
+                    kind = if (doc?.markdown != null) org.samesame.notes.core.model.NoteKind.Markdown else org.samesame.notes.core.model.NoteKind.Text,
                     isDirty = true,
                 )
                 noteDao.upsert(entity)
@@ -469,7 +475,7 @@ class BackupRepository @Inject constructor(
                 folder.openInput(notePath).use { input -> tmp.outputStream().use { input.copyTo(it) } }
                 val (_, doc) = documents.installBackupContainer(tmp, newId, rewriteNoteId = true)
                 val folderId = entry.folderPath.let { folderPathIds[it] }
-                val plain = doc?.body?.plainText().orEmpty()
+                val plain = (doc?.markdown?.content ?: doc?.body?.plainText()).orEmpty()
                 val baseTitle = (doc?.title ?: entry.title).ifBlank { "" }
                 val title = if (baseTitle.isBlank()) "(restored)" else "$baseTitle (restored)"
                 if (doc != null && doc.title != title) {
@@ -487,7 +493,8 @@ class BackupRepository @Inject constructor(
                     createdAt = entry.modifiedTime,
                     modifiedAt = entry.modifiedTime,
                     lastOpenedAt = entry.modifiedTime,
-                    trashedAt = null,
+                    trashedAt = restoredTrashedAt(entry),
+                    kind = if (doc?.markdown != null) org.samesame.notes.core.model.NoteKind.Markdown else org.samesame.notes.core.model.NoteKind.Text,
                     isDirty = true,
                 )
                 noteDao.upsert(entity)

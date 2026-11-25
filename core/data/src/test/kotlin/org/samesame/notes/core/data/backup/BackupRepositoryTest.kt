@@ -278,6 +278,22 @@ class BackupRepositoryTest {
     }
 
     @Test
+    fun `restore keeps a trashed note in the trash and old manifests still parse`() = runBlocking<Unit> {
+        val id = createNote("Gone", "body", modified = 1000L)
+        db.openHelper.writableDatabase.execSQL("UPDATE notes SET trashed_at = 777 WHERE id = ?", arrayOf(id))
+        val backup = (repo.runBackup(folder) as BackupRunResult.Success).folderName
+        db.noteDao().delete(listOf(id))
+        db.searchDao().deleteForNote(id)
+        documents.delete(id)
+
+        repo.restoreFromFolder(folder, backup)
+
+        assertThat(db.noteDao().get(id)!!.trashedAt).isEqualTo(777L)
+        val old = """{"formatVersion":1,"notes":[{"id":"a","fileName":"a.ssnote"}],"libraryFiles":[]}"""
+        assertThat(BackupManifest.fromJson(old).notes.single().trashedAt).isNull()
+    }
+
+    @Test
     fun `backup and restore creates notes when absent`() = runBlocking<Unit> {
         val rootId = insertFolder(null, "Root", 1)
         val childId = insertFolder(rootId, "Child", 2)

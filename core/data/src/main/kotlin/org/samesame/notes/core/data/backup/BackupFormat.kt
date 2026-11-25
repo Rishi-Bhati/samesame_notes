@@ -70,6 +70,8 @@ data class BackupNoteEntry(
     val fileName: String,
     val size: Long,
     val sha256: String,
+    /** When the note was moved to the Recycle bin, or null for a live note (absent in manifests older than 0.4.1). */
+    val trashedAt: Long? = null,
 )
 
 data class BackupLibraryFileEntry(
@@ -140,6 +142,7 @@ data class BackupManifest(
             o.put("fileName", n.fileName)
             o.put("size", n.size)
             o.put("sha256", n.sha256)
+            o.putOpt("trashedAt", n.trashedAt)
             notesArr.put(o)
         }
         root.put("notes", notesArr)
@@ -190,6 +193,7 @@ data class BackupManifest(
                     fileName = o.getString("fileName"),
                     size = o.optLong("size", 0L),
                     sha256 = o.optString("sha256", ""),
+                    trashedAt = if (o.has("trashedAt") && !o.isNull("trashedAt")) o.optLong("trashedAt") else null,
                 )
             }
             val libs = mutableListOf<BackupLibraryFileEntry>()
