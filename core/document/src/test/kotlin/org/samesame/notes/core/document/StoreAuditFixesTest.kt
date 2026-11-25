@@ -246,4 +246,19 @@ class StoreAuditFixesTest {
         val fresh = NoteDocumentStore(notes, tmp.newFolder("w3"))
         assertThat(fresh.readDocument(imported.id).title).isEqualTo("Long names")
     }
+
+    // A6: a v1 page id is not trusted as a path.
+    @Test fun v1MigrationIgnoresPageIdsThatLeaveTheBundle() {
+        val bundle = tmp.newFolder("bundle")
+        File(bundle, "ink").mkdirs()
+        val outside = File(bundle, "escape.ink")
+        outside.writeText("not a page file")
+        val v1 = org.samesame.notes.core.document.legacy.NoteDocumentV1(
+            id = "n1", pageMode = PageMode.Pages,
+            pages = listOf(org.samesame.notes.core.document.legacy.PageSpecV1("../escape")),
+        )
+        NoteDocumentMigrations.migrateBundleV1(bundle, v1, "T")
+        assertThat(outside.readText()).isEqualTo("not a page file")
+        assertThat(File(bundle, "document.json").exists()).isTrue()
+    }
 }
