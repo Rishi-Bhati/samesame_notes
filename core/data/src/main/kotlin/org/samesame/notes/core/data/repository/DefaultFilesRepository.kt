@@ -495,7 +495,7 @@ class DefaultFilesRepository @Inject internal constructor(
         suspend fun target(): FileFolderId {
             folderId?.let { return it }
             val root = folderNamed(IMPORTED_FOLDER, null)
-            val sub = folderNamed(FileNames.sanitizeFolderName(noteTitle.ifBlank { "Note" }), root)
+            val sub = folderNamed(runCatching { FileNames.sanitizeFolderName(noteTitle.ifBlank { "Note" }) }.getOrDefault("Note"), root)
             return sub.also { folderId = it }
         }
         for (e in files) {
