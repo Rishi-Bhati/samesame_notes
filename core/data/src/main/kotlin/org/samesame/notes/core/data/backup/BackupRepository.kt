@@ -635,14 +635,12 @@ class BackupRepository @Inject constructor(
 
     private suspend fun restoreLibraryFile(folder: BackupFolder, blobPath: String, entry: BackupLibraryFileEntry, folderPathIds: RestoredFolders): Pair<Boolean, String?> {
         try {
-            val existingSame = libraryDao.allFiles().firstOrNull { it.sha256.equals(entry.sha256, ignoreCase = true) }
-            if (existingSame != null && libraryDao.file(existingSame.id) != null) {
+            // A copy waiting in the Recycle bin does not count as present: the backup's live file is restored next to it.
+            // A trashed backup entry is only a duplicate of any local copy, trashed or not.
+            val sameContent = libraryDao.allFiles().filter { it.sha256.equals(entry.sha256, ignoreCase = true) }
+            val duplicate = sameContent.any { it.trashedAt == null } || (entry.trashedAt != null && sameContent.isNotEmpty())
+            if (duplicate) {
                 // Identical content exists; skip file (and ensure blob present).
-                ensureBlob(folder, blobPath, entry.sha256)
-                return false to null
-            }
-            // Also if any file with same sha exists by query count logic? spec: "skip identical (sha256) ones"
-            if (libraryDao.countBySha(entry.sha256) > 0) {
                 ensureBlob(folder, blobPath, entry.sha256)
                 return false to null
             }

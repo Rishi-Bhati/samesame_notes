@@ -331,6 +331,28 @@ class BackupRepositoryTest {
     }
 
     @Test
+    fun `restore brings back a library file whose only local copy is in the recycle bin`() = runBlocking<Unit> {
+        val t = clock.now()
+        val sha = writeBlob("bin-lib")
+        val fileId = UUID.randomUUID().toString()
+        db.libraryDao().insertFile(
+            LibraryFileEntity(
+                id = fileId, folderId = null, displayName = "bin", ext = "txt", mimeType = "text/plain",
+                category = FileCategory.Document, sizeBytes = 7L, sha256 = sha, width = null, height = null, durationMs = null,
+                pageCount = null, sourceApp = null, createdAt = t, modifiedAt = t, sortIndex = 1L, isFavorite = false,
+                trashedAt = null, description = "",
+            ),
+        )
+        val backup = (repo.runBackup(folder) as BackupRunResult.Success).folderName
+        db.openHelper.writableDatabase.execSQL("UPDATE library_files SET trashed_at = 5 WHERE id = ?", arrayOf(fileId))
+
+        val result = repo.restoreFromFolder(folder, backup)
+
+        assertThat(result.restoredLibraryFiles).isEqualTo(1)
+        assertThat(db.libraryDao().allFiles().count { it.sha256 == sha && it.trashedAt == null }).isEqualTo(1)
+    }
+
+    @Test
     fun `backup and restore creates notes when absent`() = runBlocking<Unit> {
         val rootId = insertFolder(null, "Root", 1)
         val childId = insertFolder(rootId, "Child", 2)
