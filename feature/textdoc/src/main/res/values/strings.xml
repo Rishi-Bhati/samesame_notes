@@ -47,5 +47,5 @@
     <string name="feature_textdoc_link_cant_open">Can\'t open this link</string>
     <string name="feature_textdoc_locked_read_only">Locked note \u00b7 Read-only</string>
     <string name="feature_textdoc_preview_failed">The preview stopped working. Close the file and open it again.</string>
-    <string name="feature_textdoc_locked_placeholder">This note is locked. Open it from your notes to unlock it.</string>
+    <string name="feature_textdoc_locked_placeholder">Locked Markdown notes can\'t be opened yet. To read this note, select it in your notes and choose Unlock.</string>
 </resources>
