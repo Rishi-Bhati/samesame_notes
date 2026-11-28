@@ -69,3 +69,6 @@ kotlin {
     }
 }
 
+
+// AGP looks for baseline profiles next to each Kotlin source dir, i.e. inside the generator's output.
+tasks.matching { it.name.endsWith("ArtProfile") }.configureEach { dependsOn(generateOuiIcons) }
