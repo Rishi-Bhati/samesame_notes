@@ -23,6 +23,7 @@ dependencies {
     compileOnly(libs.compose.gradlePlugin)
     compileOnly(libs.ksp.gradlePlugin)
     compileOnly(libs.room.gradlePlugin)
+    compileOnly(libs.compose.multiplatform.gradlePlugin)
 }
 
 gradlePlugin {
@@ -54,6 +55,14 @@ gradlePlugin {
         register("jvmLibrary") {
             id = libs.plugins.samesame.jvm.library.get().pluginId
             implementationClass = "JvmLibraryConventionPlugin"
+        }
+        register("kmpLibrary") {
+            id = libs.plugins.samesame.kmp.library.get().pluginId
+            implementationClass = "KmpLibraryConventionPlugin"
+        }
+        register("desktopApplication") {
+            id = libs.plugins.samesame.desktop.application.get().pluginId
+            implementationClass = "DesktopApplicationConventionPlugin"
         }
     }
 }

@@ -1,23 +1,23 @@
 plugins {
-    alias(libs.plugins.samesame.android.library)
-    alias(libs.plugins.samesame.android.compose)
+    alias(libs.plugins.samesame.kmp.library)
 }
 
-android {
-    namespace = "org.samesame.notes.core.ink"
-}
-
-dependencies {
-    api(projects.core.model)
-    api(libs.androidx.ink.authoring.compose)
-    api(libs.androidx.ink.brush)
-    api(libs.androidx.ink.brush.compose)
-    api(libs.androidx.ink.geometry)
-    api(libs.androidx.ink.rendering)
-    api(libs.androidx.ink.strokes)
-    implementation(libs.androidx.ink.storage)
-    implementation(libs.androidx.compose.foundation)
-    implementation(libs.androidx.compose.ui)
-
-    androidTestImplementation(libs.truth)
+// Shared by the Android app and the desktop app. jvmSharedMain: codec, pen families, page model and ink tools
+// (androidx.ink strokes/brush/geometry/storage, which publish JVM variants). androidMain: android.graphics helpers;
+// the Android-only ink-rendering / ink-authoring / *-compose artifacts are exported to Android consumers from here.
+kotlin {
+    sourceSets {
+        getByName("jvmSharedMain").dependencies {
+            api(projects.core.model)
+            api(libs.androidx.ink.brush)
+            api(libs.androidx.ink.geometry)
+            api(libs.androidx.ink.strokes)
+            implementation(libs.androidx.ink.storage)
+        }
+        androidMain.dependencies {
+            api(libs.androidx.ink.authoring.compose)
+            api(libs.androidx.ink.brush.compose)
+            api(libs.androidx.ink.rendering)
+        }
+    }
 }
