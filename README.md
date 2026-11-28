@@ -300,9 +300,9 @@ name to that file and use `OuiIcon.<Name>`.
 ./gradlew :desktop:app:run --args="--smoke-note /abs/path/note.ssnote"   # note + catalog DB + repositories (temp dir)
 ./gradlew :desktop:app:run --args="--gallery"                    # design-system gallery window (light/dark switch)
 ./gradlew :desktop:app:run --args="--gallery-png /abs/out/dir"   # gallery pages as PNGs, light and dark, no window
-./gradlew :desktop:app:createDistributable                       # self-contained app image with its own runtime
+./gradlew :desktop:app:createDistributable                       # self-contained app image with bundled JBR 21
 ./gradlew :desktop:app:packageDeb :desktop:app:packageRpm        # needs dpkg-deb / rpmbuild (built in CI)
-desktop/packaging/linux/build-appimage.sh <appimagetool> <version>   # AppImage from the app image
+./gradlew :desktop:app:packageAppImage                           # Linux x86_64 AppImage (downloads pinned appimagetool)
 ```
 
 ### Dependencies

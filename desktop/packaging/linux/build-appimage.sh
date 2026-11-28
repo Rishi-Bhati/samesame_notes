@@ -31,6 +31,7 @@ Comment=Open-source notes with handwriting
 Exec=samesame-notes %F
 Icon=samesame-notes
 Categories=Office;
+MimeType=application/x-ssnote;application/x-sdocx;
 Terminal=false
 X-AppImage-Version=$version
 DESKTOP

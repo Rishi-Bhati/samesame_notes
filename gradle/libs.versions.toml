@@ -10,6 +10,11 @@ targetSdk = "37"
 composeMultiplatform = "1.12.2"
 # The Material 3 version Compose Multiplatform 1.12.2 pins (ComposeBuildConfig.composeMaterial3Version).
 composeMultiplatformMaterial3 = "1.9.0"
+# Pinned JCEF-free JetBrains Runtime 21 SDK for desktop jlink + jpackage.
+jbrVersion = "21.0.11"
+jbrBuild = "b1163.125"
+# Pinned appimagetool release for Linux AppImage packaging.
+appimagetool = "1.9.1"
 
 # AndroidX
 activity = "1.13.0"
