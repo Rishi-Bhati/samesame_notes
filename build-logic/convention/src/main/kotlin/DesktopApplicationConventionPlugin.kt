@@ -11,7 +11,6 @@ import org.samesame.buildlogic.composeDesktopRuntime
 import org.samesame.buildlogic.configureKotlinJvm
 import org.samesame.buildlogic.library
 import org.samesame.buildlogic.libs
-import org.samesame.buildlogic.version
 
 /**
  * Compose Desktop application (`desktop:app`): Kotlin/JVM + JetBrains Compose, `main()` in
