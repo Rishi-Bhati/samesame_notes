@@ -70,3 +70,9 @@ include(":feature:camera")
 include(":feature:files")
 include(":feature:textdoc")
 include(":feature:widgets")
+
+// Platform services: interfaces in platform:api, one implementation module per platform (desktop-app.md 3a).
+include(":platform:api")
+include(":platform:desktop")
+
+include(":desktop:app")
