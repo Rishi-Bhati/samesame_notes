@@ -42,6 +42,8 @@ android {
 dependencies {
     implementation(projects.core.designsystem)
     implementation(projects.core.data)
+    // Hilt bindings of the data layer (core:data is KMP; its Android composition root lives there).
+    implementation(projects.core.dataAndroid)
     implementation(projects.feature.notes)
     implementation(projects.feature.composer)
     implementation(projects.feature.settings)
