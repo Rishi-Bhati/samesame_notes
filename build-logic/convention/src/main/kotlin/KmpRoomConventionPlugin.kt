@@ -23,7 +23,8 @@ class KmpRoomConventionPlugin : Plugin<Project> {
 
         extensions.configure<KotlinMultiplatformExtension> {
             sourceSets.getByName("jvmSharedMain").dependencies {
-                implementation(libs.library("androidx-room-runtime"))
+                // SameSameDatabase extends RoomDatabase: consumers that bind it (core:data) need the type.
+                api(libs.library("androidx-room-runtime"))
                 implementation(libs.library("androidx-sqlite-bundled"))
             }
             sourceSets.getByName("androidMain").dependencies {

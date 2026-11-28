@@ -1,7 +1,5 @@
 package org.samesame.notes.core.document
 
-import android.content.Context
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -53,8 +51,6 @@ import org.samesame.notes.core.model.io.readBytesLimited
 import org.samesame.notes.core.sdocx.SdocxArchive
 import org.samesame.notes.core.sdocx.SdocxReader
 import org.samesame.notes.core.sdocx.SdocxSideChannel
-import javax.inject.Inject
-import javax.inject.Singleton
 
 internal const val DOCUMENT_FILE = "document.json"
 internal const val MANIFEST_FILE = "manifest.json"
@@ -107,17 +103,17 @@ class LockedNoteSaveException(val noteId: String, cause: Throwable? = null) :
  * Legacy v1 directory bundles at `<notesRoot>/<noteId>/` are adopted as the working copy, migrated
  * to v2 and packed on first open.
  *
- * Callers serialize access per note (the repository holds a per-note mutex).
+ * Callers serialize access per note (the repository holds a per-note mutex). Platform-neutral: the app picks the
+ * directories ([NoteStoreDirs]: `NoteStoreDirs.android(context)` on Android, [NoteStoreDirs.forAppDirs] on the desktop).
  */
-@Singleton
 class NoteDocumentStore(
     private val notesRoot: File,
     private val workingRoot: File,
     /** Version history; null (the default, used by tests) keeps none. The app's store lives in `filesDir/versions`. */
     private val versions: NoteVersionStore? = null,
 ) {
-    @Inject constructor(@ApplicationContext context: Context) :
-        this(File(context.filesDir, "notes"), File(context.noBackupFilesDir, "working"), NoteVersionStore(File(context.filesDir, "versions")))
+    /** The app's store over [dirs] (see [NoteStoreDirs]); one per process (the composition root keeps it). */
+    constructor(dirs: NoteStoreDirs) : this(dirs.notes, dirs.working, NoteVersionStore(dirs.versions))
 
     /** Notes packed since their newest version was taken: closing one takes a version (see [flush]). */
     private val versionDirty = ConcurrentHashMap.newKeySet<String>()
