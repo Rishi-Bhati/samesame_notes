@@ -60,6 +60,10 @@ gradlePlugin {
             id = libs.plugins.samesame.kmp.library.get().pluginId
             implementationClass = "KmpLibraryConventionPlugin"
         }
+        register("kmpRoom") {
+            id = libs.plugins.samesame.kmp.room.get().pluginId
+            implementationClass = "KmpRoomConventionPlugin"
+        }
         register("desktopApplication") {
             id = libs.plugins.samesame.desktop.application.get().pluginId
             implementationClass = "DesktopApplicationConventionPlugin"

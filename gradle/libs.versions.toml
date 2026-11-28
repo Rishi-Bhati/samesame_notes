@@ -125,6 +125,8 @@ androidx-sqlite-bundled = { module = "androidx.sqlite:sqlite-bundled", version.r
 hilt-android = { module = "com.google.dagger:hilt-android", version.ref = "hilt" }
 hilt-compiler = { module = "com.google.dagger:hilt-android-compiler", version.ref = "hilt" }
 hilt-android-testing = { module = "com.google.dagger:hilt-android-testing", version.ref = "hilt" }
+# Plain-JVM @Inject/@Singleton for shared (KMP) code; Hilt reads them on Android, the desktop graph ignores them.
+javax-inject = { module = "javax.inject:javax.inject", version = "1" }
 androidx-hilt-lifecycle-viewmodel-compose = { module = "androidx.hilt:hilt-lifecycle-viewmodel-compose", version.ref = "hiltAndroidx" }
 androidx-hilt-work = { module = "androidx.hilt:hilt-work", version.ref = "hiltAndroidx" }
 androidx-hilt-compiler = { module = "androidx.hilt:hilt-compiler", version.ref = "hiltAndroidx" }
@@ -188,4 +190,5 @@ samesame-android-room = { id = "samesame.android.room" }
 samesame-hilt = { id = "samesame.hilt" }
 samesame-jvm-library = { id = "samesame.jvm.library" }
 samesame-kmp-library = { id = "samesame.kmp.library" }
+samesame-kmp-room = { id = "samesame.kmp.room" }
 samesame-desktop-application = { id = "samesame.desktop.application" }
