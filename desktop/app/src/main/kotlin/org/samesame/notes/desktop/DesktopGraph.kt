@@ -1,32 +1,140 @@
 package org.samesame.notes.desktop
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import org.samesame.notes.core.data.Clock
+import org.samesame.notes.core.data.DesktopData
+import org.samesame.notes.core.data.lock.LockVaults
+import org.samesame.notes.core.data.repository.AppSettingsRepository
+import org.samesame.notes.core.data.repository.DataStoreAppSettingsRepository
+import org.samesame.notes.core.data.repository.DataStoreEditorPreferencesRepository
+import org.samesame.notes.core.data.repository.DataStoreSearchHistoryRepository
+import org.samesame.notes.core.data.repository.DataStoreUserPreferencesRepository
+import org.samesame.notes.core.data.repository.DefaultFolderRepository
+import org.samesame.notes.core.data.repository.DefaultLockRepository
+import org.samesame.notes.core.data.repository.DefaultNoteRepository
+import org.samesame.notes.core.data.repository.EditorPreferencesRepository
+import org.samesame.notes.core.data.repository.FolderRepository
+import org.samesame.notes.core.data.repository.LockRepository
+import org.samesame.notes.core.data.repository.NoteRepository
+import org.samesame.notes.core.data.repository.PreviewDiskCache
+import org.samesame.notes.core.data.repository.PreviewFailureStore
+import org.samesame.notes.core.data.repository.SdocxFormatExporter
+import org.samesame.notes.core.data.repository.SearchHistoryRepository
+import org.samesame.notes.core.data.repository.UserPreferencesRepository
+import org.samesame.notes.core.data.transfer.NoteImportService
+import org.samesame.notes.core.data.transfer.NoteTransferService
+import org.samesame.notes.core.data.transfer.ShareCache
+import org.samesame.notes.core.database.DatabaseMaintenance
 import org.samesame.notes.core.database.SameSameDatabase
 import org.samesame.notes.core.database.SameSameDatabases
 import org.samesame.notes.core.database.desktopDatabase
 import org.samesame.notes.core.document.NoteDocumentStore
 import org.samesame.notes.core.document.NoteStoreDirs
+import org.samesame.notes.core.export.ExportFormat
+import org.samesame.notes.core.export.ExportOptions
+import org.samesame.notes.core.export.ExportSource
+import org.samesame.notes.core.export.ExportTarget
+import org.samesame.notes.core.export.NoteExportEngine
 import org.samesame.notes.platform.api.AppDirs
+import org.samesame.notes.platform.api.DeviceClock
 import org.samesame.notes.platform.api.FileAccess
+import org.samesame.notes.platform.api.KeyVault
 import org.samesame.notes.platform.desktop.DesktopAppDirs
+import org.samesame.notes.platform.desktop.DesktopDeviceClock
+import org.samesame.notes.platform.desktop.FileKeyVault
 import org.samesame.notes.platform.desktop.NioFileAccess
+import java.io.File
+import java.io.OutputStream
 
 /**
- * The desktop composition root: the one place that picks implementations (no Hilt on the desktop).
- * Callers see only the `platform:api` interfaces and the shared core types; swapping an implementation is one line
- * here plus its Gradle dependency. The note store and the database open lazily, on first use.
+ * The desktop composition root: the one place that picks implementations (no Hilt on the desktop; the Android twin is
+ * :core:data-android). Callers see only the `platform:api` interfaces and the shared repository interfaces; swapping
+ * an implementation is one line here plus its Gradle dependency. Everything opens lazily, on first use.
  */
 class DesktopGraph(
     val appDirs: AppDirs,
     val files: FileAccess,
+    /** PLACEHOLDER until the OS keychains: a key file in the data dir (see [FileKeyVault]). */
+    val keyVault: KeyVault = FileKeyVault(appDirs),
+    val deviceClock: DeviceClock = DesktopDeviceClock,
+    val clock: Clock = Clock.System,
 ) {
+    /** Outlives windows, for work that must finish (the Android graph's `@ApplicationScope`). */
+    val applicationScope: CoroutineScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
+
     /** The shared note store over `notes/`, `working/`, `versions/` in the data dir (same layout as Android). */
     val notes: NoteDocumentStore by lazy {
         appDirs.ensureCreated()
         NoteDocumentStore(NoteStoreDirs.forAppDirs(appDirs))
     }
 
+    private val databaseLazy = lazy { SameSameDatabases.desktopDatabase(appDirs) }
+
     /** The shared catalog database, `samesame.db` in the data dir (Room KMP, bundled SQLite). */
-    val database: SameSameDatabase by lazy { SameSameDatabases.desktopDatabase(appDirs) }
+    val database: SameSameDatabase by databaseLazy
+
+    val appSettings: AppSettingsRepository by lazy {
+        DataStoreAppSettingsRepository(DesktopData.preferences(appDirs, "app_settings"))
+    }
+    val editorPreferences: EditorPreferencesRepository by lazy {
+        DataStoreEditorPreferencesRepository(DesktopData.preferences(appDirs, "editor_preferences"))
+    }
+    val searchHistory: SearchHistoryRepository by lazy {
+        DataStoreSearchHistoryRepository(DesktopData.preferences(appDirs, "search_history"), clock)
+    }
+    val userPreferences: UserPreferencesRepository by lazy {
+        DataStoreUserPreferencesRepository(DesktopData.preferences(appDirs, "user_preferences"))
+    }
+
+    val shareCache: ShareCache by lazy { ShareCache(appDirs) }
+
+    /**
+     * Exports: `.ssnote` is written by the repository itself and `.sdocx` by the shared writer; the other formats need
+     * the page renderer (ink:render-skia, PDFBox) and fail until it is bound here.
+     */
+    val exportEngine: NoteExportEngine by lazy {
+        object : NoteExportEngine {
+            override suspend fun export(source: ExportSource, format: ExportFormat, options: ExportOptions, out: OutputStream): ExportTarget =
+                when (format) {
+                    ExportFormat.SDOCX -> SdocxFormatExporter.export(source, options, out)
+                    else -> throw UnsupportedOperationException("$format export is not available on the desktop yet")
+                }
+        }
+    }
+
+    val noteRepository: NoteRepository by lazy {
+        DefaultNoteRepository(
+            noteDao = database.noteDao(),
+            searchDao = database.searchDao(),
+            viewStateDao = database.viewStateDao(),
+            documents = notes,
+            clock = clock,
+            exporter = exportEngine,
+            appSettings = appSettings,
+            previewFailures = PreviewFailureStore(File(appDirs.noBackupDir, "preview-failures")),
+            maintenance = DatabaseMaintenance(database),
+            shareCache = shareCache,
+            previewCache = PreviewDiskCache(File(appDirs.cacheDir)),
+            // Files library, widgets: not on the desktop yet. Preview renderer and PDF pages: the platform defaults.
+        )
+    }
+
+    val folderRepository: FolderRepository by lazy { DefaultFolderRepository(database.folderDao(), noteRepository, clock) }
+
+    val lockRepository: LockRepository by lazy {
+        DefaultLockRepository(LockVaults.create(appDirs, keyVault, deviceClock), DesktopData.noBiometrics)
+    }
+
+    val importService: NoteImportService by lazy { NoteImportService(noteRepository, appDirs) }
+
+    val transferService: NoteTransferService by lazy { NoteTransferService(noteRepository, appDirs) }
+
+    /** Closes what the graph opened (the database), for smoke runs and tests. */
+    fun close() {
+        if (databaseLazy.isInitialized()) database.close()
+    }
 
     companion object {
         fun create(): DesktopGraph = DesktopGraph(

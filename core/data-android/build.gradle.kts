@@ -19,4 +19,6 @@ dependencies {
     implementation(projects.core.security)
     implementation(projects.platform.android)
     implementation(libs.kotlinx.coroutines.android)
+    // BackupWorkerEntryPoint extends BackupWorker.Deps, nested in a CoroutineWorker.
+    implementation(libs.androidx.work.runtime)
 }
