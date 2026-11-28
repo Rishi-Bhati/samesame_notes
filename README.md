@@ -280,18 +280,18 @@ In Android Studio, open the project folder; the wrapper and `local.properties` a
 ./gradlew lint                                 # Android lint
 ```
 
-Ink strokes and brushes use a native library. `core:ink`, `core:document` and `core:database` are Kotlin
-Multiplatform modules (Android + desktop JVM). Their tests run on the desktop JVM, where androidx.ink bundles the
-library for Linux x86-64 and Apple silicon macOS, and the database tests use the bundled SQLite driver
-(`./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest`; `testDebugUnitTest`
-includes them, plus the Robolectric database tests). Tests that need Android itself stay instrumented.
+Ink strokes and brushes use a native library. `core:ink`, `core:document`, `core:database`, `core:export-api` and
+`core:data` are Kotlin Multiplatform modules (Android + desktop JVM). Their tests run on the desktop JVM, where
+androidx.ink bundles the library for Linux x86-64 and Apple silicon macOS, and the database tests use the bundled
+SQLite driver (`./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest
+:core:data:desktopTest`; `testDebugUnitTest` includes them, plus the Robolectric database and repository tests). Tests that need Android itself stay instrumented.
 
 ### Desktop (preview, Linux first)
 
 ```bash
 ./gradlew :desktop:app:run                                       # open the desktop window
 ./gradlew :desktop:app:run --args="--smoke /abs/path/page.ink"   # decode an ink page with the shared core and exit
-./gradlew :desktop:app:run --args="--smoke-note /abs/path/note.ssnote"   # open a note + temp catalog DB, then exit
+./gradlew :desktop:app:run --args="--smoke-note /abs/path/note.ssnote"   # note + catalog DB + repositories (temp dir)
 ./gradlew :desktop:app:createDistributable                       # self-contained app image with its own runtime
 ./gradlew :desktop:app:packageDeb :desktop:app:packageRpm        # needs dpkg-deb / rpmbuild (built in CI)
 desktop/packaging/linux/build-appimage.sh <appimagetool> <version>   # AppImage from the app image
@@ -329,9 +329,11 @@ core/document        Note bundle format (.ssnote) and the atomic file store
 core/ink             Pen catalog, brushes, stroke codec, erasers, lasso and transforms
 core/richtext        Rich text engine: lists, checklists, pagination, selection, IME, Markdown parser and live formatting
 core/export          Export to PDF, images, text, Markdown, HTML, DOCX and PPTX
+core/export-api      Export formats, options and the engine/preview interfaces (shared with the desktop)
 core/sdocx           Samsung Notes .sdocx reader, writer and mapper
 core/security        Lock vault and cryptography
-core/data            Repositories, import and export services, preferences
+core/data            Repositories, import and export services, preferences (shared; Android-only parts in androidMain)
+core/data-android    Android composition root of the data layer: Hilt modules and entry points
 feature/notes        Home screens: notes list and grid, drawer, folders, trash, search
 feature/composer     Note editor: canvas, toolbars, panels, undo and redo, autosave
 feature/settings     Settings screens, including bulk import and export
@@ -340,7 +342,8 @@ feature/share        Share sheet, save-as-file dialog and transfer progress
 feature/textdoc      Text and Markdown editor for files from other apps, with its Save dialog
 feature/camera       In-app camera sheet for inserting photos
 feature/widgets      Home screen widgets: note creator, note, notes, and quick capture
-platform/api         Platform service interfaces (app directories, file access) in plain Kotlin types
+platform/api         Platform service interfaces (app dirs, file access, FileRef, KeyVault, DeviceClock) in plain types
+platform/android     Android implementations of platform/api (Keystore, content Uris, app dirs)
 platform/desktop     Desktop implementations of platform/api
 desktop/app          Desktop app (Compose Multiplatform): window, wiring, --smoke and --smoke-note checks
 ```
