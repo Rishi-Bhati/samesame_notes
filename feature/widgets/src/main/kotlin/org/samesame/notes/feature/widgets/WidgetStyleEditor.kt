@@ -1,5 +1,6 @@
 package org.samesame.notes.feature.widgets
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
@@ -31,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -39,8 +42,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +68,8 @@ internal fun WidgetSettingsBody(
     style: WidgetStyle,
     onStyle: (WidgetStyle) -> Unit,
     widgetSize: DpSize,
+    /** The heading of the [content] card; null = "Shows". */
+    contentHeading: String? = null,
     content: (@Composable ColumnScope.() -> Unit)? = null,
     preview: @Composable (roles: WidgetColorRoles, night: Boolean, size: DpSize) -> Unit,
 ) {
@@ -74,7 +81,7 @@ internal fun WidgetSettingsBody(
             preview(WidgetTheme.roles(style, wallpaperDarkText = !night), night, size)
         }
         DayNightSwitch(night) { night = it }
-        if (content != null) SectionCard(stringResource(R.string.widget_section_content), content = content)
+        if (content != null) SectionCard(contentHeading ?: stringResource(R.string.widget_section_content), content = content)
         SectionCard(stringResource(R.string.widget_section_background)) {
             Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                 Swatch(WidgetBackground.White, R.string.widget_style_white, style.background) { onStyle(style.copy(background = it)) }
@@ -414,55 +421,111 @@ private fun ColumnScope.ReplicaEmpty(roles: WidgetColorRoles, night: Boolean) {
     }
 }
 
-private val replicaCaptureIcons = listOf(
-    Oui.drawable.ic_oui_checkbox_checked_outline, Oui.drawable.ic_oui_voice, Oui.drawable.ic_oui_pen_fountain, Oui.drawable.ic_oui_image_outline,
-)
-private val replicaCaptureLabels = listOf(
-    R.string.widget_capture_label_checklist, R.string.widget_capture_label_voice, R.string.widget_creator_label_pen, R.string.widget_creator_label_image,
-)
-
 @Composable
-internal fun QuickCaptureReplica(roles: WidgetColorRoles, night: Boolean, size: DpSize) {
-    @Composable
-    fun bar(modifier: Modifier) {
-        Row(modifier.clip(RoundedCornerShape(28.dp)).background(roles.tile.pick(night)).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(36.dp).clip(CircleShape).background(roles.accent.pick(night)), contentAlignment = Alignment.Center) {
-                Icon(painterResource(Oui.drawable.ic_oui_edit_outline), contentDescription = null, tint = roles.onAccent.pick(night), modifier = Modifier.size(20.dp))
+internal fun QuickCaptureReplica(roles: WidgetColorRoles, night: Boolean, size: DpSize, buttons: CaptureButtons) {
+    // The same spec and paths as the widget ([QuickCaptureContent]), drawn with Compose.
+    val context = LocalContext.current
+    val outer = remember { launcherRadius(context) }
+    val spec = remember(size, buttons, outer) { QuickCaptureLayout.spec(size, buttons, outer) }
+    val onAccent = roles.onAccent.pick(night)
+    Box(Modifier.size(size)) {
+        Canvas(Modifier.fillMaxSize()) {
+            CaptureMasks.surfacePath(spec, density)?.let { drawPath(it.asComposePath(), roles.surface.pick(night)) }
+            CaptureMasks.washPath(spec, density)?.let {
+                val wash = CaptureMasks.washOver(roles).pick(night)
+                drawPath(it.asComposePath(), wash.copy(alpha = roles.surface.pick(night).alpha))
             }
-            Spacer(Modifier.width(10.dp))
-            Text(stringResource(R.string.widget_capture_bar), color = roles.textSecondary.pick(night), fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            CaptureMasks.accentPath(spec, density)?.let { drawPath(it.asComposePath(), roles.accent.pick(night)) }
         }
-    }
-    if (QuickCaptureLayout.tiles(size)) {
-        ReplicaFrame(roles, night) {
-            Column(Modifier.fillMaxSize()) {
-                bar(Modifier.fillMaxWidth().height(56.dp))
-                Spacer(Modifier.height(WidgetDims.Gap))
-                Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(WidgetDims.Gap)) {
-                    replicaCaptureIcons.forEachIndexed { i, icon ->
-                        Column(
-                            Modifier.weight(1f).fillMaxHeight().clip(InnerShape).background(roles.tile.pick(night)),
-                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(painterResource(icon), contentDescription = null, tint = roles.icon.pick(night), modifier = Modifier.size(24.dp))
-                            Spacer(Modifier.height(4.dp))
-                            Text(stringResource(replicaCaptureLabels[i]), color = roles.textSecondary.pick(night), fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                        }
+        spec.slices.forEach { slice ->
+            val action = if (slice.main) buttons.centre else buttons.corners[slice.slot]
+            val g = slice.glyph
+            Box(Modifier.offset(slice.x.dp, slice.y.dp).size(slice.w.dp, slice.h.dp)) {
+                Icon(
+                    painterResource(if (slice.main) QuickCaptureLayout.mainIcon(action) else action.icon), contentDescription = null,
+                    tint = if (slice.main) onAccent else roles.icon.pick(night),
+                    modifier = Modifier.offset((g.cx - g.size / 2).dp, (g.cy - g.size / 2).dp).size(g.size.dp),
+                )
+                slice.label?.let { box ->
+                    val text = stringResource(
+                        when {
+                            !slice.main -> action.label
+                            action == CaptureButton.NewNote -> R.string.widget_capture_bar
+                            else -> action.title
+                        },
+                    )
+                    val color = when {
+                        slice.main && spec.mainFill == MainFill.Wash -> roles.accent.pick(night)
+                        slice.main -> onAccent
+                        else -> roles.icon.pick(night)
+                    }
+                    val fontSize = when {
+                        spec.shape == CaptureShape.Row -> 16.sp
+                        slice.main -> 15.sp
+                        else -> 12.sp
+                    }
+                    Box(
+                        Modifier.offset(box.x.dp, box.y.dp).size(box.w.dp, box.h.dp),
+                        contentAlignment = if (box.start) Alignment.CenterStart else Alignment.Center,
+                    ) {
+                        Text(text, color = color, fontSize = fontSize, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
         }
-    } else {
-        ReplicaFrame(roles, night, 8.dp) {
-            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                bar(Modifier.weight(1f).fillMaxHeight())
-                replicaCaptureIcons.take(QuickCaptureLayout.sideButtons(size.width)).forEach { icon ->
-                    Spacer(Modifier.width(QuickCaptureLayout.BUTTON_GAP))
-                    Box(Modifier.size(QuickCaptureLayout.BUTTON).clip(CircleShape).background(roles.tile.pick(night)), contentAlignment = Alignment.Center) {
-                        Icon(painterResource(icon), contentDescription = null, tint = roles.icon.pick(night), modifier = Modifier.size(24.dp))
-                    }
-                }
+        val coin = spec.coin
+        if (coin != null && spec.coinIsButton) {
+            Icon(
+                painterResource(QuickCaptureLayout.mainIcon(buttons.centre)), contentDescription = null, tint = onAccent,
+                modifier = Modifier.offset((coin.cx - coin.glyph / 2).dp, (coin.cy - coin.glyph / 2).dp).size(coin.glyph.dp),
+            )
+        }
+    }
+}
+
+/**
+ * The quick-capture "Buttons" card: one row per slot (main button, then the corners in reading order) showing its action;
+ * tapping a row opens the list of actions under it. Corners can be left empty.
+ */
+@Composable
+internal fun ColumnScope.CaptureButtonsEditor(buttons: CaptureButtons, onChange: (CaptureButtons) -> Unit) {
+    // -1 = the main button, 0..3 = the corners; null = all closed.
+    var open by rememberSaveable { mutableStateOf<Int?>(null) }
+    val slots = listOf(
+        -1 to R.string.widget_slot_centre,
+        CaptureButtons.TOP_LEFT to R.string.widget_slot_top_left,
+        CaptureButtons.TOP_RIGHT to R.string.widget_slot_top_right,
+        CaptureButtons.BOTTOM_LEFT to R.string.widget_slot_bottom_left,
+        CaptureButtons.BOTTOM_RIGHT to R.string.widget_slot_bottom_right,
+    )
+    slots.forEachIndexed { i, (slot, name) ->
+        if (i > 0) CardDivider()
+        val current = if (slot < 0) buttons.centre else buttons.corners[slot]
+        ChoiceRow(
+            title = stringResource(name),
+            subtitle = stringResource(current.title),
+            icon = current.icon.takeIf { it != 0 } ?: Oui.drawable.ic_oui_close,
+            iconTint = if (slot < 0) SameSameTheme.colors.accent else null,
+            onClick = { open = if (open == slot) null else slot },
+        )
+        if (open == slot) {
+            val choices = if (slot < 0) CaptureButton.centreChoices else CaptureButton.cornerChoices
+            choices.forEach { b ->
+                ChoiceRow(
+                    title = stringResource(b.title),
+                    icon = b.icon.takeIf { it != 0 } ?: Oui.drawable.ic_oui_close,
+                    selected = b == current,
+                    indent = 24.dp,
+                    onClick = {
+                        onChange(if (slot < 0) buttons.withCentre(b) else buttons.withCorner(slot, b))
+                        open = null
+                    },
+                )
             }
         }
     }
+    Text(
+        stringResource(R.string.widget_buttons_hint), color = SameSameTheme.colors.textSecondary, fontSize = 13.sp,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp),
+    )
 }

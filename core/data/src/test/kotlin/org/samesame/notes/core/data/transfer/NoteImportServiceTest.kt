@@ -117,6 +117,14 @@ class NoteImportServiceTest {
         assertThat(calls.made).containsExactly("importSdocx:OK")
     }
 
+    @Test fun aPdfOverTheEntryLimitIsReportedAsTooLarge() = runBlocking<Unit> {
+        val calls = Calls()
+        val service = NoteImportService(repo(calls), tmp.newFolder("import"), maxPdfBytes = 4)
+        val summary = service.importAll(listOf(src("big.pdf", "12345"), src("ok.pdf", "1234")))
+        assertThat(summary.failures).containsExactly(ImportFailure.TOO_LARGE, 1)
+        assertThat(calls.made).containsExactly("importPdf:1234")
+    }
+
     @Test fun failureMapping() {
         fun of(kind: ImportKind, e: Throwable) = NoteImportService.failureOf(kind, e)
         assertThat(of(ImportKind.SDOCX, SdocxImportException(SdocxImportError.LEGACY_UNSUPPORTED))).isEqualTo(ImportFailure.LEGACY)

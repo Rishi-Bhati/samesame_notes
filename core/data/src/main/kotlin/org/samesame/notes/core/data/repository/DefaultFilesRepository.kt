@@ -495,7 +495,7 @@ class DefaultFilesRepository @Inject internal constructor(
         suspend fun target(): FileFolderId {
             folderId?.let { return it }
             val root = folderNamed(IMPORTED_FOLDER, null)
-            val sub = folderNamed(FileNames.sanitizeFolderName(noteTitle.ifBlank { "Note" }), root)
+            val sub = folderNamed(runCatching { FileNames.sanitizeFolderName(noteTitle.ifBlank { "Note" }) }.getOrDefault("Note"), root)
             return sub.also { folderId = it }
         }
         for (e in files) {
@@ -505,7 +505,10 @@ class DefaultFilesRepository @Inject internal constructor(
                 val id = e.id.lowercase()
                 val existing = dao.file(id)
                 if (existing != null && existing.sha256 == e.sha256 && blobs.exists(e.sha256)) continue
-                val staged = blobs.stage(open(e), e.size)
+                // Content already in the store (an earlier id of this import, or from before) is copied from there:
+                // the container entry is not inflated again for every id that points at it.
+                val source = if (blobs.exists(e.sha256)) blobs.file(e.sha256).inputStream() else open(e)
+                val staged = blobs.stage(source, e.size.takeIf { it > 0 })
                 try {
                     if (staged.sha256 != e.sha256) { blobs.discard(staged); continue }
                     val rawName = FileNames.sanitize(e.name)

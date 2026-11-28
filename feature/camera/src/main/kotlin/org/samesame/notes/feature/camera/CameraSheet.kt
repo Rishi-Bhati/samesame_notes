@@ -140,24 +140,24 @@ fun CameraSheet(
         // Bind the use cases to the screen's lifecycle; rebinding follows the lens.
         DisposableEffect(front, lifecycleOwner) {
             val future = ProcessCameraProvider.getInstance(context)
-            var provider: ProcessCameraProvider? = null
+            val guard = LateBindGuard<ProcessCameraProvider> { it.unbindAll() }
             future.addListener({
                 try {
-                    val p = future.get()
-                    provider = p
-                    val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-                    if (!p.hasCamera(selector)) {
-                        if (front) { front = false; return@addListener }
-                        unavailable(); return@addListener
+                    guard.onReady(future.get()) { p ->
+                        val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                        if (!p.hasCamera(selector)) {
+                            if (front) front = false else unavailable()
+                            return@onReady
+                        }
+                        p.unbindAll()
+                        preview.surfaceProvider = previewView.surfaceProvider
+                        p.bindToLifecycle(lifecycleOwner, selector, preview, capture)
                     }
-                    p.unbindAll()
-                    preview.surfaceProvider = previewView.surfaceProvider
-                    p.bindToLifecycle(lifecycleOwner, selector, preview, capture)
                 } catch (_: Exception) {
                     unavailable()
                 }
             }, ContextCompat.getMainExecutor(context))
-            onDispose { runCatching { provider?.unbindAll() } }
+            onDispose { guard.dispose() }
         }
 
         Box(

@@ -81,6 +81,14 @@ class BundledFilesTest {
         assertThat(path).containsExactly("Imported", "Trip").inOrder()
     }
 
+    @Test fun `a note titled with only dots still gets its bundled files`() = runBlocking<Unit> {
+        val f = fileOnA(pdf, "plan.pdf")
+        val remap = restore(a.linkedFileSources(listOf(f.id)), title = "...")
+        assertThat(remap).isEmpty()
+        val restored = b.getFile(f.id)!!
+        assertThat(b.folderPath(restored.folderId!!).map { it.name }).containsExactly("Imported", "Note").inOrder()
+    }
+
     @Test fun `same id and same content changes nothing, a lost blob is stored again`() = runBlocking<Unit> {
         val f = fileOnA(pdf, "plan.pdf")
         val sources = a.linkedFileSources(listOf(f.id))
@@ -130,5 +138,16 @@ class BundledFilesTest {
         val bad = LinkedFileSource(real.entry.copy(id = "../../etc")) { pdf.inputStream() }
         restore(listOf(bad))
         assertThat(b.observeAllFiles(FileSort()).first()).isEmpty()
+    }
+
+    @Test fun `many ids sharing one content open the container entry only once`() = runBlocking<Unit> {
+        val f = fileOnA(pdf, "plan.pdf")
+        val real = a.linkedFileSources(listOf(f.id)).single()
+        var opens = 0
+        val ids = (0 until 5).map { "0b6f6c1e-2a43-4c35-9a3e-1d2c3b4a5f6$it" }
+        val entries = ids.map { real.entry.copy(id = it, size = 0) }
+        b.restoreBundled("Trip", entries) { opens++; pdf.inputStream() }
+        assertThat(opens).isEqualTo(1)
+        for (id in ids) assertThat(b.getFile(FileId(id))!!.sha256).isEqualTo(sha(pdf))
     }
 }

@@ -80,7 +80,12 @@ data class FloatingObject(
     fun toJson(): String = NoteJson.encodeToString(serializer(), this)
 
     companion object {
-        fun fromJson(json: String): FloatingObject = NoteJson.decodeFromString(serializer(), json)
+        /** Decodes a floating object; a text box's rich text that breaks its invariants is normalised. */
+        fun fromJson(json: String): FloatingObject = NoteJson.decodeFromString(serializer(), json).let { f ->
+            val box = f.obj as? TextBoxObject ?: return@let f
+            val text = org.samesame.notes.core.model.richtext.RichTextOps.sanitise(box.text)
+            if (text === box.text) f else f.copy(obj = box.copy(text = text))
+        }
     }
 }
 

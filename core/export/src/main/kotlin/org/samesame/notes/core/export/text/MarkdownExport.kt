@@ -1,6 +1,7 @@
 package org.samesame.notes.core.export.text
 
 import org.samesame.notes.core.export.ExportAssets
+import org.samesame.notes.core.model.Limits
 import org.samesame.notes.core.model.document.ImageObject
 import org.samesame.notes.core.model.document.NoteDocument
 import org.samesame.notes.core.model.document.VoiceObject
@@ -56,7 +57,7 @@ object MarkdownExport {
 
             // Only indent nested list items; plain indented paragraphs do not get 4-space markdown indent (prevents unintended code blocks).
             if (isList) {
-                out.append("    ".repeat(p.style.indent))
+                out.append("    ".repeat(p.style.indent.coerceIn(0, Limits.MAX_INDENT_LEVEL)))
             }
             out.append(prefix)
 

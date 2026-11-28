@@ -298,4 +298,46 @@ class VersionHistoryTest {
         assertThat(text.title).isEqualTo("My note")
         assertThat(text.body).isEqualTo("hello version")
     }
+
+    // A13: restoring the oldest of a full history: the undo snapshot prunes it, so it is copied aside first.
+    @Test fun restoringTheOldestOfAFullHistoryWorks() = runBlocking<Unit> {
+        val v = versions()
+        val s = store(v)
+        for (i in 0 until Limits.MAX_VERSIONS_PER_NOTE) {
+            edit(s, "text $i")
+            now += 6 * minute
+        }
+        val list = v.list("n1")
+        assertThat(list).hasSize(Limits.MAX_VERSIONS_PER_NOTE)
+        s.commit("n1", NoteSnapshot(s.readDocument("n1").copy(body = RichText.of("unsaved current")))) // not flushed yet
+        s.restoreVersion("n1", list.last().id)
+        assertThat(textOf(s)).isEqualTo("text 0")
+        assertThat(notes.list()!!.filter { it.endsWith(".tmp") }).isEmpty()
+    }
+
+    // A14: a purge that can't delete every file leaves a marker; leftovers are hidden and removed on the retry.
+    @Test fun aFailedPurgeIsHiddenAndRetried() = runBlocking<Unit> {
+        val v = versions()
+        val s = store(v)
+        edit(s, "secret")
+        val dir = File(versionsRoot, "n1")
+        assertThat(v.list("n1")).hasSize(1)
+        check(dir.setWritable(false))
+        try {
+            assertThrows(IOException::class.java) { v.deleteAll("n1") }
+            assertThat(dir.list()!!.any { it.endsWith(".ssnote") }).isTrue() // still on disk
+            assertThat(v.list("n1")).isEmpty()
+            assertThat(v.retryPendingPurges()).isEqualTo(1)
+        } finally {
+            dir.setWritable(true)
+        }
+        now += minute
+        assertThat(v.retryPendingPurges()).isEqualTo(0)
+        assertThat(dir.exists()).isFalse()
+        assertThat(File(versionsRoot, ".pending-purge").list()!!.toList()).isEmpty()
+        // History continues afterwards.
+        now += 6 * minute
+        edit(s, "later")
+        assertThat(v.list("n1")).hasSize(1)
+    }
 }

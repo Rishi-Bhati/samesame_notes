@@ -50,6 +50,7 @@ import org.samesame.notes.core.model.Limits
 import org.samesame.notes.core.model.io.InputTooLargeException
 import org.samesame.notes.core.model.io.LimitedInputStream
 import org.samesame.notes.core.model.io.readBytesLimited
+import org.samesame.notes.core.sdocx.SdocxArchive
 import org.samesame.notes.core.sdocx.SdocxReader
 import org.samesame.notes.core.sdocx.SdocxSideChannel
 import javax.inject.Inject
@@ -63,6 +64,8 @@ const val EXTRAS_DIR = "sdocx"
 const val NOTE_CONTAINER_EXTENSION = "ssnote"
 private const val FORMAT_NAME = "samesame-note"
 private const val TMP_SUFFIX = ".tmp"
+private const val UNPACK_SUFFIX = ".unpack"
+private const val MAX_FILE_NAME_BYTES = 255
 
 /**
  * Container version (manifest `containerVersion`; absent = 1). v1: plain ZIP. v2: adds the optional
@@ -122,12 +125,14 @@ class NoteDocumentStore(
     /** Data keys of locked notes that are currently open (decrypted working copy exists). Memory only. */
     private val openKeys = ConcurrentHashMap<String, ByteArray>()
 
+    /** Temp containers being written right now: [cleanTempContainers] must not delete them under a running pack. */
+    private val activeTemps = ConcurrentHashMap.newKeySet<String>()
+
+    /** One monitor per note: serialises [ensureWorking] / [unpack] so concurrent first opens can't undo each other. */
+    private val workingLocks = ConcurrentHashMap<String, Any>()
+
     /** Cached "is this container locked" per note id; absent = unknown. */
     private val lockedCache = ConcurrentHashMap<String, Boolean>()
-
-    init {
-        wipeStaleLockedWorkingCopies()
-    }
 
     /**
      * A working copy left by a previous process is deleted only when it cannot hold newer edits. For a locked note that
@@ -136,20 +141,29 @@ class NoteDocumentStore(
      */
     private fun wipeStaleLockedWorkingCopies() {
         workingRoot.listFiles()?.forEach { dir ->
-            val id = dir.name.removeSuffix(".unpack")
+            if (dir.name.endsWith(UNPACK_SUFFIX)) {
+                if (isSafeId(dir.name.substringBefore('.'))) dir.deleteRecursively()
+                return@forEach
+            }
+            val id = dir.name
             if (!isSafeId(id)) return@forEach
             when {
-                dir.name.endsWith(".unpack") -> dir.deleteRecursively()
-                isLockedContainer(id) && !hasNewerWorkingCopy(id, dir) -> dir.deleteRecursively()
+                // Only a container known to be locked: an unreadable one may be damaged, and its working copy the good one.
+                lockState(id) == true && !hasNewerWorkingCopy(id, dir) -> dir.deleteRecursively()
             }
         }
     }
 
-    /** The working copy holds edits the container does not: its document is newer than the container. */
+    /**
+     * The working copy may hold edits the container does not. [pack] and [unpack] give `document.json` the container's
+     * exact timestamp, so any other timestamp means a write since then. Older counts too: the wall clock can move back
+     * (a write then gets an earlier time than the container), and every other path that replaces a container drops the
+     * working copy first, so an older working copy is never a stale one.
+     */
     private fun hasNewerWorkingCopy(noteId: String, dir: File = workingDir(noteId)): Boolean {
         val doc = File(dir, DOCUMENT_FILE)
         val container = containerFile(noteId)
-        return doc.exists() && (!container.exists() || doc.lastModified() > container.lastModified())
+        return doc.exists() && (noteId in unpacked || !container.exists() || doc.lastModified() != container.lastModified())
     }
 
     /** Whether the note's container is locked (reads the plaintext manifest; false when there is none). */
@@ -182,9 +196,23 @@ class NoteDocumentStore(
         }
     }
 
-    private fun isLockedContainer(noteId: String): Boolean = lockedCache.getOrPut(checkId(noteId)) {
+    /**
+     * Fails closed: a container whose manifest cannot be read right now counts as locked (and is not cached), so a
+     * transient read error can never make [pack] write a plain container over a locked one.
+     */
+    private fun isLockedContainer(noteId: String): Boolean = lockState(noteId) ?: true
+
+    /** The container's lock flag; false when there is none, null (not cached) when its manifest could not be read. */
+    private fun lockState(noteId: String): Boolean? {
+        lockedCache[checkId(noteId)]?.let { return it }
         val c = containerFile(noteId)
-        if (!c.exists()) false else runCatching { ZipFile(c).use { readManifestInfo(it).locked } }.getOrDefault(false)
+        val locked = if (!c.exists()) false else try {
+            ZipFile(c).use { readManifestInfo(it).locked }
+        } catch (e: Exception) {
+            log.log(Level.WARNING, "Could not read the manifest of note $noteId", e)
+            return null
+        }
+        return lockedCache.putIfAbsent(noteId, locked) ?: locked
     }
 
     /** Test seam: invoked after the page files are written and before `document.json` is replaced. */
@@ -200,6 +228,10 @@ class NoteDocumentStore(
      * rewrites and fsyncs the whole container, and a locked one is not re-encrypted).
      */
     private val unpacked = ConcurrentHashMap.newKeySet<String>()
+
+    init {
+        wipeStaleLockedWorkingCopies() // after every property it reads (unpacked) is initialised
+    }
 
 
     suspend fun create(
@@ -253,12 +285,15 @@ class NoteDocumentStore(
         when {
             version > NOTE_DOCUMENT_FORMAT_VERSION ->
                 throw IOException("Note format version $version is newer than this app supports")
-            version == 1 -> NoteDocumentMigrations.migrateBundleV1(dir, NoteDocumentV1.fromJson(text), titleFromDb)
+            version == 1 -> NoteDocumentMigrations.migrateBundleV1(dir, NoteDocumentV1.fromJson(text), titleFromDb).boundTo(noteId)
                 .also { pack(noteId) } to null
-            else -> parseDocument(text, version) to
+            else -> parseDocument(text, version).boundTo(noteId) to
                 if (version < NOTE_DOCUMENT_FORMAT_VERSION) NoteDocumentMigrations.legacyViewState(text) else null
         }
     }
+
+    /** The document of note [noteId] always carries that id, whatever its JSON says (callers write it back by its id). */
+    private fun NoteDocument.boundTo(noteId: String): NoteDocument = if (id == noteId) this else copy(id = noteId)
 
     private fun documentVersion(text: String): Int =
         (Json.parseToJsonElement(text) as JsonObject)["formatVersion"]?.jsonPrimitive?.int ?: 1
@@ -346,9 +381,24 @@ class NoteDocumentStore(
     private fun sdocxPageElements(dir: File, pageId: String): List<PageElement> {
         val origin = File(dir, SdocxSideChannel.RAW_ARCHIVE_PATH)
         if (!origin.isFile) return emptyList()
-        val archive = runCatching { SdocxReader().read(origin) }.getOrNull() ?: return emptyList()
+        val archive = originArchive(origin) ?: return emptyList()
         val page = archive.pages.firstOrNull { it.pageId == pageId } ?: return emptyList()
         return runCatching { SdocxInkBridge.pageElements(archive, page) }.getOrDefault(emptyList())
+    }
+
+    /** The newest parsed `origin.sdocx`, keyed by file and its size and time, so a note's pages do not each parse the whole file again. */
+    private class ParsedOrigin(val path: String, val length: Long, val modified: Long, val archive: java.lang.ref.SoftReference<SdocxArchive>)
+
+    @Volatile private var parsedOrigin: ParsedOrigin? = null
+
+    private fun originArchive(origin: File): SdocxArchive? {
+        val path = origin.absolutePath
+        val length = origin.length()
+        val modified = origin.lastModified()
+        parsedOrigin?.takeIf { it.path == path && it.length == length && it.modified == modified }?.archive?.get()?.let { return it }
+        val archive = runCatching { SdocxReader().read(origin) }.getOrNull() ?: return null
+        parsedOrigin = ParsedOrigin(path, length, modified, java.lang.ref.SoftReference(archive))
+        return archive
     }
 
     /** Read-only view of one note for [read]. */
@@ -370,7 +420,8 @@ class NoteDocumentStore(
         if (isLockedContainer(noteId)) throw NoteLockedException(noteId)
         val container = containerFile(noteId)
         val workingDoc = File(workingDir(noteId), DOCUMENT_FILE)
-        val useWorking = workingDoc.exists() && (!container.exists() || workingDoc.lastModified() >= container.lastModified())
+        // A working copy is either in sync with the container or holds newer edits (see hasNewerWorkingCopy).
+        val useWorking = workingDoc.exists()
         val zip = if (useWorking || !container.exists()) null else ZipFile(container)
         try {
             val docText = zip?.let { zf ->
@@ -392,7 +443,7 @@ class NoteDocumentStore(
                     }
                 })
             }
-            val doc = parseDocument(docText, version)
+            val doc = parseDocument(docText, version).boundTo(noteId)
             block(object : NoteReader {
                 override fun document() = doc
                 override fun page(pageId: String): PageContent {
@@ -645,7 +696,7 @@ class NoteDocumentStore(
         val container = containerFile(noteId)
         if (!container.exists()) return false
         val workingDoc = File(workingDir(noteId), DOCUMENT_FILE)
-        if (workingDoc.exists() && (noteId in unpacked || workingDoc.lastModified() > container.lastModified())) return false
+        if (hasNewerWorkingCopy(noteId)) return false
         val sealed = ZipFile(container).use { zf ->
             if (readManifestInfo(zf).locked) return false
             val docEntry = zf.getEntry(DOCUMENT_FILE) ?: return false
@@ -685,7 +736,7 @@ class NoteDocumentStore(
     /** Writes [container] through a temp file + fsync + atomic rename. */
     private inline fun writeContainer(container: File, write: (ZipOutputStream) -> Unit) {
         notesRoot.mkdirs()
-        val tmp = File(notesRoot, "${container.name}.${UUID.randomUUID()}$TMP_SUFFIX")
+        val tmp = newTempContainer(notesRoot, container)
         try {
             FileOutputStream(tmp).use { fos ->
                 val bos = BufferedOutputStream(fos)
@@ -700,6 +751,8 @@ class NoteDocumentStore(
         } catch (e: Throwable) {
             tmp.delete()
             throw e
+        } finally {
+            activeTemps -= tmp.name
         }
     }
 
@@ -909,24 +962,24 @@ class NoteDocumentStore(
     suspend fun installBackupContainer(file: File, noteId: String, rewriteNoteId: Boolean): Pair<Boolean, NoteDocument?> =
         withContext(Dispatchers.IO) {
             checkId(noteId)
+            var documentId: String? = null
             val info = ZipFile(file).use { zf ->
                 val info = readManifestInfo(zf)
                 checkEntrySizes(zf, file.length())
                 // Ensure document is readable and supported when we need to rewrite/unpack later.
                 if (!info.locked || rewriteNoteId) {
                     val text = readEntryLimited(zf, zf.getEntry(DOCUMENT_FILE) ?: throw IOException("No document.json")).decodeToString()
-                    parseDocument(text, documentVersion(text))
+                    documentId = parseDocument(text, documentVersion(text)).id
                 }
                 info
             }
             if (info.locked && rewriteNoteId) throw IOException("Locked notes can't be copied to a new id")
-            workingDir(noteId).deleteRecursively()
-            openKeys.remove(noteId)?.fill(0)
-            lockedCache.remove(noteId)
             val dest = containerFile(noteId)
-            if (!rewriteNoteId && info.noteId == noteId) {
+            // A locked payload is bound to its note id by the AEAD; a plain one is installed as-is only when its document
+            // agrees too (writeDocument keys its path on document.id, so a mismatch would later write into another note).
+            if (!rewriteNoteId && info.noteId == noteId && (info.locked || documentId == noteId)) {
                 notesRoot.mkdirs()
-                val tmp = File(notesRoot, "${dest.name}.${UUID.randomUUID()}$TMP_SUFFIX")
+                val tmp = newTempContainer(notesRoot, dest)
                 try {
                     file.copyTo(tmp, overwrite = true)
                     Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
@@ -934,14 +987,29 @@ class NoteDocumentStore(
                 } catch (e: Throwable) {
                     tmp.delete()
                     throw e
+                } finally {
+                    activeTemps -= tmp.name
                 }
+                dropWorkingState(noteId)
                 return@withContext if (info.locked) true to null else false to readDocument(noteId)
             }
             if (info.locked) throw IOException("Locked container id does not match")
             rewriteContainer(file, dest, noteId)
+            dropWorkingState(noteId)
             val doc = readDocument(noteId)
             info.locked to doc
         }
+
+    /**
+     * Forgets the working copy and cached state of a note whose container was just replaced. Runs only after the new
+     * container is in place: a failed install (storage full) keeps the working copy with its unflushed edits.
+     */
+    private fun dropWorkingState(noteId: String) {
+        workingDir(noteId).deleteRecursively()
+        openKeys.remove(noteId)?.fill(0)
+        lockedCache.remove(noteId)
+        unpacked -= noteId
+    }
 
     /**
      * Streams the packed container as a v3 container that also bundles [files] (`files/files.json` + `files/<sha256>`,
@@ -958,7 +1026,7 @@ class NoteDocumentStore(
                 writeEntry(zos, MANIFEST_FILE, manifestBytes(noteId, null, EXPORT_CONTAINER_VERSION), stored = false)
                 for (entry in zf.entries()) {
                     if (entry.isDirectory || entry.name == MANIFEST_FILE) continue
-                    writeEntry(zos, entry.name, readEntryLimited(zf, entry), stored = entry.method == ZipEntry.STORED)
+                    copyEntry(zos, zf, entry)
                 }
                 writeEntry(zos, LINKED_FILES_INDEX, LinkedFilesJson.encode(files.map { it.entry }), stored = false)
                 val written = HashSet<String>()
@@ -1038,16 +1106,21 @@ class NoteDocumentStore(
                 val info = readManifestInfo(zf)
                 if (info.containerVersion < EXPORT_CONTAINER_VERSION) return 0 to emptyMap()
                 val index = zf.getEntry(LINKED_FILES_INDEX) ?: return 0 to emptyMap()
-                val entries = LinkedFilesJson.decode(
+                var entries = LinkedFilesJson.decode(
                     zf.getInputStream(index).use { it.readBytesLimited(Limits.MAX_DOCUMENT_JSON_BYTES.toLong(), LINKED_FILES_INDEX) },
                 ).filter { zf.getEntry("$LINKED_FILES_DIR/${it.sha256}") != null }
                 if (entries.isEmpty()) return 0 to emptyMap()
-                // One shared budget keeps a crafted container from inflating to more than the usual ratio allows.
+                if (entries.size > Limits.MAX_BUNDLED_FILES) {
+                    log.warning("Imported note bundles ${entries.size} files; restoring the first ${Limits.MAX_BUNDLED_FILES}")
+                    entries = entries.take(Limits.MAX_BUNDLED_FILES)
+                }
+                // One shared budget keeps a crafted container from inflating to more than the usual ratio allows. It is
+                // charged with the bytes actually inflated (the declared size in files.json is not trusted), so opening
+                // the same entry again for another id costs again.
                 val budget = InflateBudget(staged.length())
                 val remap = restorer.restore(title, entries) { e ->
                     val zin = zf.getInputStream(zf.getEntry("$LINKED_FILES_DIR/${e.sha256}"))
-                    LimitedInputStream(zin, minOf(Limits.MAX_LIBRARY_FILE_BYTES, budget.remaining()), e.sha256, closeInput = true)
-                        .also { budget.consume(e.size.coerceAtMost(Limits.MAX_LIBRARY_FILE_BYTES)) }
+                    BudgetedInputStream(LimitedInputStream(zin, Limits.MAX_LIBRARY_FILE_BYTES, e.sha256, closeInput = true), budget)
                 }
                 return entries.size to remap
             }
@@ -1092,9 +1165,13 @@ class NoteDocumentStore(
     private fun cleanTempContainers(noteId: String) {
         val prefix = "$noteId.$NOTE_CONTAINER_EXTENSION"
         notesRoot.listFiles { file ->
-            file.name.startsWith(prefix) && file.name.endsWith(TMP_SUFFIX)
+            file.name.startsWith(prefix) && file.name.endsWith(TMP_SUFFIX) && file.name !in activeTemps
         }?.forEach { it.delete() }
     }
+
+    /** A fresh temp file next to [target], registered as in use until its writer removes it from [activeTemps]. */
+    private fun newTempContainer(dir: File, target: File): File =
+        File(dir, "${target.name}.${UUID.randomUUID()}$TMP_SUFFIX").also { activeTemps += it.name }
 
     // ---- version history -------------------------------------------------------------------
 
@@ -1134,6 +1211,19 @@ class NoteDocumentStore(
             versions?.deleteAll(noteId)
         } catch (e: Exception) {
             log.log(Level.WARNING, "Could not delete the versions of note $noteId", e)
+        }
+    }
+
+    /**
+     * Finishes version purges that failed earlier (a note locked or deleted while its versions could not all be removed):
+     * plain copies of a locked note must not stay on disk. Called once at startup.
+     */
+    fun retryPendingVersionPurges() {
+        try {
+            val left = versions?.retryPendingPurges() ?: 0
+            if (left > 0) log.warning("Versions of $left notes could not be purged yet")
+        } catch (e: Exception) {
+            log.log(Level.WARNING, "Could not retry the pending version purges", e)
         }
     }
 
@@ -1216,6 +1306,21 @@ class NoteDocumentStore(
                 if (current == null || !current.contentEquals(vi.wrappedKey)) throw IOException("Version was sealed with another key")
             }
         }
+        // Copied aside first: the pack and the undo snapshot below prune old versions, and that may be this one.
+        val tmp = newTempContainer(notesRoot, container)
+        try {
+            Files.copy(source.toPath(), tmp.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            FileOutputStream(tmp, true).use { it.fd.sync() }
+            restoreFromCopy(noteId, tmp, container, locked, store)
+        } catch (e: Throwable) {
+            tmp.delete()
+            throw e
+        } finally {
+            activeTemps -= tmp.name
+        }
+    }
+
+    private fun restoreFromCopy(noteId: String, tmp: File, container: File, locked: Boolean, store: NoteVersionStore) {
         if (File(workingDir(noteId), DOCUMENT_FILE).exists() && !isInSync(noteId)) pack(noteId)
         // Undo point: a failure here aborts the restore (unlike the quiet snapshots).
         store.snapshot(
@@ -1233,16 +1338,8 @@ class NoteDocumentStore(
             },
             force = true,
         )
-        val tmp = File(notesRoot, "${container.name}.${UUID.randomUUID()}$TMP_SUFFIX")
-        try {
-            Files.copy(source.toPath(), tmp.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            FileOutputStream(tmp, true).use { it.fd.sync() }
-            Files.move(tmp.toPath(), container.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            syncDirectory(notesRoot)
-        } catch (e: Throwable) {
-            tmp.delete()
-            throw e
-        }
+        Files.move(tmp.toPath(), container.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        syncDirectory(notesRoot)
         versionDirty -= noteId
         workingDir(noteId).deleteRecursively()
         unpacked -= noteId
@@ -1251,7 +1348,7 @@ class NoteDocumentStore(
 
     // ---- working copy lifecycle ------------------------------------------------------------
 
-    private fun ensureWorking(noteId: String): File {
+    private fun ensureWorking(noteId: String): File = synchronized(workingLock(noteId)) {
         val working = workingDir(noteId)
         val workingDoc = File(working, DOCUMENT_FILE)
         val container = containerFile(noteId)
@@ -1261,9 +1358,9 @@ class NoteDocumentStore(
             if (!openKeys.containsKey(noteId) || !workingDoc.exists()) throw NoteLockedException(noteId)
             return working
         }
-        if (workingDoc.exists() && (!container.exists() || workingDoc.lastModified() >= container.lastModified())) {
-            return working
-        }
+        // Never unpacked over: a working copy is in sync or holds newer edits, whatever the wall clock says (see
+        // hasNewerWorkingCopy; comparing timestamps lost edits after the clock moved back).
+        if (workingDoc.exists()) return working
         if (container.exists()) {
             unpack(container, noteId)
             return working
@@ -1278,9 +1375,11 @@ class NoteDocumentStore(
         throw FileNotFoundException("Note $noteId not found")
     }
 
-    private fun unpack(container: File, noteId: String) {
-        val tmpDir = File(workingRoot, "${checkId(noteId)}.unpack")
-        tmpDir.deleteRecursively()
+    private fun workingLock(noteId: String): Any = workingLocks.computeIfAbsent(noteId) { Any() }
+
+    private fun unpack(container: File, noteId: String): Unit = synchronized(workingLock(checkId(noteId))) {
+        // Own staging per call (swept at startup when a kill leaves one behind).
+        val tmpDir = File(workingRoot, "$noteId.${UUID.randomUUID()}$UNPACK_SUFFIX")
         tmpDir.mkdirs()
         var upgrade = false
         try {
@@ -1351,6 +1450,29 @@ class NoteDocumentStore(
         }
 
         fun remaining(): Long = left.coerceAtLeast(0)
+
+        /** Charges [bytes] that were already read and fails once the budget is spent. */
+        fun charge(bytes: Long) {
+            left -= bytes
+            if (left < 0) throw InputTooLargeException("Note container inflates to too much data")
+        }
+    }
+
+    /** Charges every byte read from [input] to [budget] (failing when it is spent). */
+    private class BudgetedInputStream(input: InputStream, private val budget: InflateBudget) : java.io.FilterInputStream(input) {
+        override fun read(): Int = super.read().also { if (it >= 0) budget.charge(1) }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            // Never read more than the budget allows plus one byte, so a spent budget fails without inflating further.
+            val n = super.read(b, off, (budget.remaining() + 1).coerceAtMost(len.toLong()).toInt())
+            if (n > 0) budget.charge(n.toLong())
+            return n
+        }
+
+        override fun skip(n: Long): Long = super.skip(n.coerceAtMost(budget.remaining() + 1)).also { if (it > 0) budget.charge(it) }
+
+        override fun markSupported(): Boolean = false
     }
 
     /**
@@ -1363,7 +1485,7 @@ class NoteDocumentStore(
         if (!docFile.exists()) throw FileNotFoundException("No working copy for $noteId")
         notesRoot.mkdirs()
         val container = containerFile(noteId)
-        val tmp = File(notesRoot, "${container.name}.${UUID.randomUUID()}$TMP_SUFFIX")
+        val tmp = newTempContainer(notesRoot, container)
 
         var lockKey: ByteArray? = null
         var wrappedKey: ByteArray? = null
@@ -1399,6 +1521,8 @@ class NoteDocumentStore(
             unpacked += noteId
             tmp.delete()
             throw e
+        } finally {
+            activeTemps -= tmp.name
         }
         // Equal timestamps mean "in sync": a later autosave makes the working copy strictly newer.
         docFile.setLastModified(container.lastModified())
@@ -1414,16 +1538,16 @@ class NoteDocumentStore(
         dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }.coerceAtMost(Int.MAX_VALUE - 1L).toInt() + 64 * 1024
 
     private fun writeContent(zos: ZipOutputStream, dir: File, docFile: File) {
-        writeEntry(zos, DOCUMENT_FILE, docFile.readBytes(), stored = false)
+        writeFileEntry(zos, DOCUMENT_FILE, docFile, stored = false)
         for (sub in listOf("ink", "media")) {
             File(dir, sub).listFiles()?.filter { it.isFile && !it.name.endsWith(TMP_SUFFIX) }
-                ?.sortedBy { it.name }?.forEach { writeEntry(zos, "$sub/${it.name}", it.readBytes(), stored = true) }
+                ?.sortedBy { it.name }?.forEach { writeFileEntry(zos, "$sub/${it.name}", it, stored = true) }
         }
         // The sdocx/ side-channel is small JSON + one deflated archive blob; deflate it.
         File(dir, EXTRAS_DIR).walkTopDown().filter { it.isFile && !it.name.endsWith(TMP_SUFFIX) }
             .sortedBy { it.path }.forEach {
                 val rel = it.relativeTo(dir).invariantSeparatorsPath
-                writeEntry(zos, rel, it.readBytes(), stored = false)
+                writeFileEntry(zos, rel, it, stored = false)
             }
     }
 
@@ -1434,7 +1558,7 @@ class NoteDocumentStore(
         transform: (NoteDocument) -> NoteDocument = { it },
     ) {
         dst.parentFile?.mkdirs()
-        val tmp = File(dst.parentFile, "${dst.name}.${UUID.randomUUID()}$TMP_SUFFIX")
+        val tmp = newTempContainer(dst.parentFile, dst)
         try {
             ZipFile(src).use { zf ->
                 FileOutputStream(tmp).use { fos ->
@@ -1443,12 +1567,17 @@ class NoteDocumentStore(
                     writeEntry(zos, MANIFEST_FILE, manifestBytes(newId, null), stored = false)
                     for (entry in zf.entries()) {
                         if (entry.isDirectory || entry.name == MANIFEST_FILE || !isAllowedEntry(entry.name)) continue
+                        val rewritesPage = pageObjects != null && entry.name.startsWith("ink/") && entry.name.endsWith(".ink")
+                        if (entry.name != DOCUMENT_FILE && !rewritesPage) {
+                            copyEntry(zos, zf, entry) // media can be hundreds of MiB: streamed, never held in memory
+                            continue
+                        }
                         var bytes = readEntryLimited(zf, entry)
                         if (entry.name == DOCUMENT_FILE) {
                             bytes = transform(NoteDocument.fromJson(bytes.decodeToString()).copy(id = newId)).toJson().encodeToByteArray()
                         }
-                        if (pageObjects != null && entry.name.startsWith("ink/") && entry.name.endsWith(".ink")) {
-                            bytes = PageLayerCodec.rewriteObjects(bytes, pageObjects)
+                        if (rewritesPage) {
+                            bytes = PageLayerCodec.rewriteObjects(bytes, pageObjects!!)
                         }
                         writeEntry(zos, entry.name, bytes, stored = entry.method == ZipEntry.STORED)
                     }
@@ -1462,6 +1591,8 @@ class NoteDocumentStore(
         } catch (e: Throwable) {
             tmp.delete()
             throw e
+        } finally {
+            activeTemps -= tmp.name
         }
     }
 
@@ -1519,6 +1650,58 @@ class NoteDocumentStore(
         zos.closeEntry()
     }
 
+    /**
+     * Streams [file] into a new entry with a fixed buffer. A STORED entry needs its CRC and size up front, so the file
+     * is read twice rather than held in memory (voice recordings can be hundreds of MiB).
+     */
+    private fun writeFileEntry(zos: ZipOutputStream, name: String, file: File, stored: Boolean) {
+        val entry = ZipEntry(name)
+        if (stored) {
+            val crc = CRC32()
+            var size = 0L
+            val buf = ByteArray(STREAM_BUFFER_BYTES)
+            file.inputStream().use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    crc.update(buf, 0, n)
+                    size += n
+                }
+            }
+            entry.method = ZipEntry.STORED
+            entry.size = size
+            entry.compressedSize = size
+            entry.crc = crc.value
+        }
+        zos.putNextEntry(entry)
+        file.inputStream().use { it.copyTo(zos, STREAM_BUFFER_BYTES) }
+        zos.closeEntry()
+    }
+
+    /**
+     * Copies one entry of [zf] (same name and method) by streaming, capped at the usual entry limit. A STORED entry
+     * reuses the CRC and size from the central directory; [ZipOutputStream] fails the entry if the bytes disagree.
+     */
+    private fun copyEntry(zos: ZipOutputStream, zf: ZipFile, entry: ZipEntry) {
+        val stored = entry.method == ZipEntry.STORED
+        if (stored && (entry.size < 0 || entry.crc < 0)) {
+            writeEntry(zos, entry.name, readEntryLimited(zf, entry), stored = true)
+            return
+        }
+        val out = ZipEntry(entry.name)
+        if (stored) {
+            out.method = ZipEntry.STORED
+            out.size = entry.size
+            out.compressedSize = entry.size
+            out.crc = entry.crc
+        }
+        zos.putNextEntry(out)
+        zf.getInputStream(entry).use { src ->
+            LimitedInputStream(src, entryLimit(entry.name), entry.name, closeInput = false).copyTo(zos, STREAM_BUFFER_BYTES)
+        }
+        zos.closeEntry()
+    }
+
     private fun moveDirectory(from: File, to: File) {
         try {
             Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE)
@@ -1545,11 +1728,15 @@ class NoteDocumentStore(
             return rel.isNotBlank() && !rel.endsWith(TMP_SUFFIX) && isSafeRelativePath(rel)
         }
         val parts = name.split('/')
-        return parts.size == 2 && (parts[0] == "ink" || parts[0] == "media") && isSafeId(parts[1]) && !parts[1].endsWith(TMP_SUFFIX)
+        return parts.size == 2 && (parts[0] == "ink" || parts[0] == "media") && isSafeId(parts[1]) &&
+            !parts[1].endsWith(TMP_SUFFIX) && fitsFileName(parts[1])
     }
 
     private fun isSafeRelativePath(rel: String): Boolean =
-        rel.none { it == '\\' || it == '\u0000' } && rel.split('/').none { it.isEmpty() || it == "." || it == ".." }
+        rel.none { it == '\\' || it == '\u0000' } && rel.split('/').none { it.isEmpty() || it == "." || it == ".." || !fitsFileName(it) }
+
+    /** A path segment the filesystem can create (255 bytes): a longer one would import but never unpack. */
+    private fun fitsFileName(segment: String): Boolean = segment.encodeToByteArray().size <= MAX_FILE_NAME_BYTES
 
     private fun containerFile(noteId: String) = File(notesRoot, "${checkId(noteId)}.$NOTE_CONTAINER_EXTENSION")
 
@@ -1571,6 +1758,8 @@ internal class ExposedByteArrayOutputStream(initial: Int) : java.io.ByteArrayOut
 }
 
 /** Uncompressed size allowed for one container entry. */
+private const val STREAM_BUFFER_BYTES = 64 * 1024
+
 private fun entryLimit(name: String): Long =
     if (name == DOCUMENT_FILE) Limits.MAX_DOCUMENT_JSON_BYTES.toLong() else Limits.MAX_ARCHIVE_ENTRY_BYTES
 

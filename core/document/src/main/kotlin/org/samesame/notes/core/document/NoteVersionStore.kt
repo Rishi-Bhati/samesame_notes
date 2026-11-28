@@ -54,9 +54,10 @@ class NoteVersionStore(
     fun list(noteId: String): List<NoteVersion> {
         val dir = dirOf(noteId)
         val files = dir.listFiles() ?: return emptyList()
+        val purgedUpTo = pendingPurge(noteId) // versions a failed purge left behind are never shown or restored
         return files.asSequence()
             .filter { it.name.endsWith(CONTAINER_SUFFIX) }
-            .mapNotNull { f -> f.name.removeSuffix(CONTAINER_SUFFIX).toLongOrNull()?.let { id -> read(noteId, id, f) } }
+            .mapNotNull { f -> f.name.removeSuffix(CONTAINER_SUFFIX).toLongOrNull()?.takeIf { it > purgedUpTo }?.let { id -> read(noteId, id, f) } }
             .sortedByDescending { it.id }
             .toList()
     }
@@ -66,7 +67,8 @@ class NoteVersionStore(
 
     /** The container copy of version [id], or null when it does not exist. */
     @Synchronized
-    fun file(noteId: String, id: Long): File? = File(dirOf(noteId), "$id$CONTAINER_SUFFIX").takeIf { it.isFile }
+    fun file(noteId: String, id: Long): File? =
+        File(dirOf(noteId), "$id$CONTAINER_SUFFIX").takeIf { it.isFile && id > pendingPurge(noteId) }
 
     /**
      * Copies [container] as a new version when [force] is set (close, restore) or the newest version is older than the
@@ -84,7 +86,8 @@ class NoteVersionStore(
         val dir = dirOf(noteId)
         val info = meta()
         dir.mkdirs()
-        var id = now
+        var id = maxOf(now, pendingPurge(noteId).let { if (it == Long.MIN_VALUE || it == Long.MAX_VALUE) it else it + 1 })
+        if (id == Long.MAX_VALUE) throw IOException("Versions of this note are still being purged")
         while (File(dir, "$id$CONTAINER_SUFFIX").exists()) id++
         val target = File(dir, "$id$CONTAINER_SUFFIX")
         val tmp = File(dir, "$id$CONTAINER_SUFFIX$TMP_SUFFIX")
@@ -133,7 +136,7 @@ class NoteVersionStore(
     /** Beyond [Limits.MAX_VERSION_BYTES_TOTAL] the oldest versions of all notes go first; each note keeps its newest one. */
     @Synchronized
     fun pruneTotal(maxBytes: Long = Limits.MAX_VERSION_BYTES_TOTAL) {
-        val noteDirs = root.listFiles { f -> f.isDirectory } ?: return
+        val noteDirs = root.listFiles { f -> f.isDirectory && f.name != PENDING_DIR } ?: return
         val versionsByNote = noteDirs.map { d -> list(d.name) }
         val all = versionsByNote.flatMap { it.drop(1) }.sortedBy { it.id }
         var total = versionsByNote.sumOf { list -> list.sumOf { it.sizeBytes } }
@@ -144,10 +147,64 @@ class NoteVersionStore(
         }
     }
 
-    /** Removes every version of the note (permanent delete, lock, unlock). */
+    /**
+     * Removes every version of the note (permanent delete, lock, unlock). When the files can't all be deleted (twice), a
+     * pending-purge marker records the cut-off: the leftovers are hidden from [list] / [file] and [retryPendingPurges]
+     * deletes them later (at startup). Throws [IOException] in that case so the caller can log it.
+     */
     @Synchronized
     fun deleteAll(noteId: String) {
-        dirOf(noteId).deleteRecursively()
+        val dir = dirOf(noteId)
+        val cutoff = maxOf(clock(), newestIdOnDisk(dir))
+        if (deleteVersionFiles(dir, cutoff) || deleteVersionFiles(dir, cutoff)) {
+            pendingMarker(noteId).delete()
+            return
+        }
+        pendingMarker(noteId).let { marker ->
+            marker.parentFile?.mkdirs()
+            writeFileAtomically(marker) { it.write(maxOf(cutoff, pendingPurge(noteId)).toString().encodeToByteArray()) }
+        }
+        throw IOException("Could not delete every version of a note; the rest is purged later")
+    }
+
+    /** Retries the purges [deleteAll] could not finish. Returns how many notes are still pending. */
+    @Synchronized
+    fun retryPendingPurges(): Int {
+        val markers = File(root, PENDING_DIR).listFiles() ?: return 0
+        var pending = 0
+        for (marker in markers) {
+            val noteId = marker.name
+            val cutoff = runCatching { dirOf(noteId) }.getOrNull()?.let { pendingPurge(noteId) } ?: run { marker.delete(); continue }
+            if (deleteVersionFiles(dirOf(noteId), cutoff)) marker.delete() else pending++
+        }
+        return pending
+    }
+
+    /** Deletes versions up to [cutoff] (and temp leftovers), then the directory when it is empty. True when none remain. */
+    private fun deleteVersionFiles(dir: File, cutoff: Long): Boolean {
+        val files = dir.listFiles() ?: return !dir.exists()
+        var ok = true
+        for (f in files) {
+            val id = f.name.substringBefore('.').toLongOrNull()
+            if (f.isDirectory || id == null || id <= cutoff || f.name.endsWith(TMP_SUFFIX)) {
+                if (!f.deleteRecursively() && f.exists()) ok = false
+            }
+        }
+        if (dir.listFiles()?.isEmpty() == true) dir.delete()
+        return ok
+    }
+
+    private fun newestIdOnDisk(dir: File): Long =
+        dir.listFiles()?.mapNotNull { it.name.substringBefore('.').toLongOrNull() }?.maxOrNull() ?: Long.MIN_VALUE
+
+    private fun pendingMarker(noteId: String) = File(File(root, PENDING_DIR), noteId)
+
+    /** The cut-off of an unfinished purge of the note, or [Long.MIN_VALUE] when there is none. */
+    private fun pendingPurge(noteId: String): Long {
+        val marker = pendingMarker(noteId)
+        if (!marker.isFile) return Long.MIN_VALUE
+        // An unreadable marker hides everything rather than showing what should be gone.
+        return runCatching { marker.readText().trim().toLong() }.getOrDefault(Long.MAX_VALUE)
     }
 
     @Synchronized
@@ -197,5 +254,7 @@ class NoteVersionStore(
         const val SIDECAR_SUFFIX = ".json"
         const val TMP_SUFFIX = ".tmp"
         const val PREVIEW_CHARS = 200
+        /** Pending-purge markers (not a note id: note ids never start with a dot). */
+        const val PENDING_DIR = ".pending-purge"
     }
 }

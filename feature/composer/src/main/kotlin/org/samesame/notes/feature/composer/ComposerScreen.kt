@@ -276,7 +276,7 @@ private data class PendingExport(
 fun ComposerRoute(
     noteId: String,
     onBack: () -> Unit,
-    /** A home-screen widget button: "keypad", "pen", "brush", "image" or "voice" runs once when the editor is ready. */
+    /** A home-screen widget button: "keypad", "pen", "brush", "image", "camera" or "voice" runs once when the editor is ready. */
     startAction: String? = null,
     viewModel: ComposerViewModel = hiltViewModel<ComposerViewModel, ComposerViewModel.Factory>(
         key = noteId,
@@ -307,6 +307,18 @@ fun ComposerRoute(
         derivedStateOf { session == null || (!ready && !forceReady) }
     }
     androidx.compose.runtime.LaunchedEffect(lockedOut) { if (lockedOut) onBack() }
+    val routeContext = LocalContext.current
+    val openFailed by viewModel.openFailed.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(openFailed) {
+        if (!openFailed) return@LaunchedEffect
+        android.widget.Toast.makeText(routeContext, R.string.feature_composer_open_failed, android.widget.Toast.LENGTH_LONG).show()
+        onBack()
+    }
+    androidx.compose.runtime.LaunchedEffect(viewModel) {
+        viewModel.lockFailed.collect {
+            android.widget.Toast.makeText(routeContext, R.string.feature_composer_lock_failed, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
     LockedNoteWindowGuard(locked)
     LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.onStart() }
     if (relocked) {
@@ -358,6 +370,12 @@ fun ComposerRoute(
 
 /** The editor's placeholder may not outlive this (see `ComposerRoute`). */
 private const val READY_FAILSAFE_MS = 300L
+
+/**
+ * Decoded pictures kept by the editor (least recently drawn dropped first). Generous enough that one screen of a
+ * picture-heavy page never evicts what it is drawing (that would decode in a loop), small enough to bound memory.
+ */
+private const val OBJECT_IMAGE_CACHE_ENTRIES = 64
 
 /**
  * The top bar and the note metadata it shows, one composable lower than the editor: the metadata changes with every save
@@ -521,6 +539,15 @@ internal fun ComposerEditor(
     val textState = rememberRichTextEditorState(body, layout, preparedText)
     textState.sensitive = locked
 
+    // Deleting pages takes the typed text laid out on them too (one undo step, as the reference does): body text flows
+    // across pages, so leaving it would make the text need as many pages as before and a page would be appended again.
+    suspend fun deletePagesWithText(ids: Set<String>) {
+        val pages = session.holder.current.pages
+        val ranges = if (doc.layout.mode == PageMode.Infinite || body.length == 0) emptyList()
+        else pages.indices.filter { pages[it].id in ids }.mapNotNull { textState.engine.pageTextRange(it) }
+        session.deletePages(ids, ranges)
+    }
+
     fun requestDeletePage(pageId: String) {
         scope.launch {
             val pages = session.holder.current.pages
@@ -539,7 +566,7 @@ internal fun ComposerEditor(
                 bookmarked = page.isBookmarked,
             )
             if (facts.isEmpty && index > lastTextPage) {
-                session.deletePages(setOf(pageId))
+                deletePagesWithText(setOf(pageId))
             } else {
                 deletePageConfirmId = pageId
             }
@@ -855,7 +882,9 @@ internal fun ComposerEditor(
         }
     }
     SideEffect {
-        textState.onLinkClick = { link, tap ->
+        textState.onLinkClick = click@{ link, tap ->
+            // An imported link with a scheme we don't open (intent:, file:, an app's own scheme...) does nothing.
+            if (!org.samesame.notes.feature.composer.text.canOpenLink(link)) return@click
             val s = link.start.coerceIn(0, body.editable.length)
             val e = link.end.coerceIn(s, body.editable.length)
             val linkText = if (e > s) body.editable.subSequence(s, e).toString() else ""
@@ -933,9 +962,10 @@ internal fun ComposerEditor(
                                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
                         }
+                        // Stored link targets come from imported notes too: only what a browser may open (BROWSABLE).
                         TextLink.Kind.Url -> android.content.Intent(
                             android.content.Intent.ACTION_VIEW, android.net.Uri.parse(link.target),
-                        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        ).addCategory(android.content.Intent.CATEGORY_BROWSABLE).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                         // A library file: resolved and opened (or explained) by the Files controller.
                         TextLink.Kind.FileLink -> {
                             fileLinkController?.open(link)
@@ -1112,6 +1142,7 @@ internal fun ComposerEditor(
     val lockedSaveFailed = stringResource(R.string.feature_composer_locked_save_failed)
     val pdfFailed = stringResource(R.string.feature_composer_pdf_failed)
     val cameraFailed = stringResource(R.string.feature_composer_camera_failed)
+    val copyPagesTooLarge = stringResource(R.string.feature_composer_copy_pages_too_large)
     LaunchedEffect(session) {
         session.saveErrors.collect { e ->
             // A locked note that could not be sealed keeps its plaintext working copy; retrying silently is not enough.
@@ -1345,7 +1376,7 @@ internal fun ComposerEditor(
     var pageFileAction by remember { mutableStateOf<Pair<PageFileAction, Set<String>>?>(null) }
     val context = LocalContext.current
     val images = remember(session) {
-        ObjectImageCache(scope, session::loadMediaBytes) { bytes ->
+        ObjectImageCache(scope, session::loadMediaBytes, maxEntries = OBJECT_IMAGE_CACHE_ENTRIES) { bytes ->
             withContext(Dispatchers.IO) { org.samesame.notes.core.ink.media.BoundedBitmaps.decode(bytes)?.asImageBitmap() }
         }
     }
@@ -1434,15 +1465,26 @@ internal fun ComposerEditor(
         val center = viewport.visibleDoc.center - latestLayout.pageOrigin(pageIndex) + Offset(nth * 48f, nth * 48f)
         return session.insertImage(pageId, bytes, ext, widthPu, widthPu / aspect, center, libraryFileId)
     }
+    val imageInsertFailed = stringResource(R.string.feature_composer_image_insert_failed)
     fun insertImageFrom(uri: Uri, afterInsert: () -> Unit = {}) {
         scope.launch {
             try {
-                val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
-                if (bytes != null) {
-                    val ext = context.contentResolver.getType(uri)?.substringAfterLast('/')
-                        ?.let { if (it == "jpeg") "jpg" else it } ?: "png"
-                    insertImageBytes(bytes, ext)
+                // Another app's picture: it may be gone, unreadable or huge (capped like Files' "Show in note").
+                val picked = try {
+                    withContext(Dispatchers.IO) {
+                        val bytes = readPicture(Limits.MAX_SHOW_IN_NOTE_BYTES) { context.contentResolver.openInputStream(uri) }
+                        bytes?.let {
+                            it to (context.contentResolver.getType(uri)?.substringAfterLast('/')
+                                ?.let { t -> if (t == "jpeg") "jpg" else t } ?: "png")
+                        }
+                    }
+                } catch (_: IOException) {
+                    null
+                } catch (_: SecurityException) {
+                    null
                 }
+                if (picked != null) insertImageBytes(picked.first, picked.second)
+                else snackbar.showSnackbar(imageInsertFailed)
             } finally {
                 afterInsert()
             }
@@ -1514,11 +1556,10 @@ internal fun ComposerEditor(
         val afterPageId = doc.pages.getOrNull(currentPage)?.id ?: return
         scope.launch {
             try {
+                // Capped like a PDF import (the PDF itself is kept in the note's bundle, one entry).
                 val file = withContext(Dispatchers.IO) {
-                    val dir = File(context.cacheDir, "pdf-insert").apply { deleteRecursively(); mkdirs() }
-                    File(dir, "insert.pdf").also { target ->
-                        val input = context.contentResolver.openInputStream(uri) ?: throw IOException("no stream")
-                        input.use { source -> target.outputStream().use { source.copyTo(it) } }
+                    copyPdfForInsert(File(context.cacheDir, "pdf-insert"), Limits.MAX_ARCHIVE_ENTRY_BYTES) {
+                        context.contentResolver.openInputStream(uri)
                     }
                 }
                 try {
@@ -1529,6 +1570,8 @@ internal fun ComposerEditor(
             } catch (e: PdfImportException) {
                 snackbar.showSnackbar(pdfFailed)
             } catch (e: IOException) {
+                snackbar.showSnackbar(pdfFailed)
+            } catch (e: SecurityException) {
                 snackbar.showSnackbar(pdfFailed)
             }
         }
@@ -1576,6 +1619,14 @@ internal fun ComposerEditor(
 
     fun undo() { val e = editor; if (e != null) e.undo() else scope.launch { session.undo() } }
     fun redo() { val e = editor; if (e != null) e.redo() else scope.launch { session.redo() } }
+    // Hardware keyboard Ctrl+Z / Ctrl+Y and Ctrl+B/I/U reach the body and the edited box through their editor states.
+    SideEffect {
+        for (st in listOfNotNull(textState, editor?.state)) {
+            st.onUndo = { undo(); true }
+            st.onRedo = { redo(); true }
+            st.onBeforeFormat = { editor?.breakTypingBurst() ?: session.breakTypingBurst() }
+        }
+    }
     // Insert > Text box: an empty box at the 16 dp margin of the current page, edited at once (the reference switches to text mode too).
     // The Insert menu has no paste position, so the box takes the margin corner (the reference ContextMenuAddTextBox fallback).
     fun insertTextBox() {
@@ -1735,6 +1786,9 @@ internal fun ComposerEditor(
                 if (session.chrome.value.toolbar.tool != PenModeTool.Pen) session.dispatch(ToolbarIntent.TapTool(PenModeTool.Pen))
             }
             "image" -> photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            // Same path as Insert > Camera: the in-app camera sheet, or the system camera when the permission is denied
+            // or there is no usable camera (and a snackbar if even that can't run). The note stays open either way.
+            "camera" -> openCamera()
             "voice" -> micPermission.begin()
         }
     }
@@ -2003,7 +2057,7 @@ internal fun ComposerEditor(
                             stream.readBytesLimited(Limits.MAX_SHOW_IN_NOTE_BYTES, "Edited image")
                         }
                     }.getOrNull()
-                } ?: p.file.takeIf { it.length() > 0 }?.readBytes()
+                } ?: runCatching { readPictureFile(p.file, Limits.MAX_SHOW_IN_NOTE_BYTES) }.getOrNull()
                 p.file.delete()
                 bytes?.takeIf { !it.contentEquals(p.original) }?.let { b ->
                     val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -2026,7 +2080,7 @@ internal fun ComposerEditor(
             val ext = img.media.substringAfterLast('.', "png")
             val file = withContext(Dispatchers.IO) {
                 val dir = File(context.cacheDir, "share/edit").apply { deleteRecursively(); mkdirs() }
-                File(dir, "Image.$ext").also { it.writeBytes(bytes) }
+                File(dir, imageEditCopyName(ext)).also { it.writeBytes(bytes) }
             }
             val uri = ShareFiles.uriFor(context, file)
             val flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
@@ -2837,13 +2891,19 @@ internal fun ComposerEditor(
                 searchPages = { q ->
                     SearchNavigator.pagesWithHits(org.samesame.notes.core.richtext.TextSearch.find(body.editable, q)) { o -> textState.engine.caret(o).pageIndex }
                 },
-                onDeleteSelected = { ids -> scope.launch { session.deletePages(ids) } },
+                onDeleteSelected = { ids -> scope.launch { deletePagesWithText(ids) } },
                 // Copy / Paste use the app clipboard; the locked-note notice covers Share / Save / Copy like the editor's.
                 canPaste = { !locked && session.clipboard.hasPages },
                 onPaste = { afterIndex -> session.clipboard.pages?.let { clip -> scope.launch { session.pastePages(afterIndex, clip) } } },
                 onCopySelected = { ids ->
                     if (locked) lockedSaveNotice = true
-                    else scope.launch { session.copyPages(ids)?.let { session.clipboard.setPages(it) } }
+                    else scope.launch {
+                        try {
+                            session.copyPages(ids)?.let { session.clipboard.setPages(it) }
+                        } catch (_: org.samesame.notes.feature.composer.session.PageClipTooLargeException) {
+                            android.widget.Toast.makeText(appContext, copyPagesTooLarge, android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 },
                 onShareSelected = { ids -> if (locked) lockedSaveNotice = true else pageFileAction = PageFileAction.Share to ids },
                 onSaveSelected = { ids -> if (locked) lockedSaveNotice = true else pageFileAction = PageFileAction.Save to ids },
@@ -2919,7 +2979,7 @@ internal fun ComposerEditor(
                     val id = deletePageConfirmId
                     deletePageConfirmId = null
                     if (id != null) {
-                        scope.launch { session.deletePages(setOf(id)) }
+                        scope.launch { deletePagesWithText(setOf(id)) }
                     }
                 },
                 atBottom = true,

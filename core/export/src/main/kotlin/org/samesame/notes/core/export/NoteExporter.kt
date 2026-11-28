@@ -25,6 +25,9 @@ import org.samesame.notes.core.model.document.PageSpec
 import org.samesame.notes.core.model.files.ZipEntryNames
 import java.io.OutputStream
 
+/** The note could not be exported because rendering it ran out of memory. */
+class ExportTooLargeException(cause: Throwable) : java.io.IOException("Note is too large to export", cause)
+
 /** A format implemented outside this module (SSNOTE by the repository, SDOCX by the importer/exporter agent). */
 fun interface FormatExporter {
     suspend fun export(source: ExportSource, options: ExportOptions, out: OutputStream): ExportTarget
@@ -44,8 +47,19 @@ class NoteExporter(private val context: Context? = null) {
      */
     fun register(format: ExportFormat, exporter: FormatExporter) { external[format] = exporter }
 
-    /** Writes [format] to [out] and returns what was actually written (name extension / MIME type). */
-    suspend fun export(source: ExportSource, format: ExportFormat, options: ExportOptions, out: OutputStream): ExportTarget {
+    /**
+     * Writes [format] to [out] and returns what was actually written (name extension / MIME type). A note too big to
+     * render in memory fails with [ExportTooLargeException] (an IOException, which callers report like any failed export)
+     * instead of an OutOfMemoryError that nothing catches.
+     */
+    suspend fun export(source: ExportSource, format: ExportFormat, options: ExportOptions, out: OutputStream): ExportTarget =
+        try {
+            exportUnchecked(source, format, options, out)
+        } catch (e: OutOfMemoryError) {
+            throw ExportTooLargeException(e)
+        }
+
+    private suspend fun exportUnchecked(source: ExportSource, format: ExportFormat, options: ExportOptions, out: OutputStream): ExportTarget {
         // A page subset narrows the source once, so every format below sees only those pages.
         val scoped = options.pageIds?.let { PageSubsetSource(source, it) } ?: source
         external[format]?.let { return it.export(scoped, options, out) }

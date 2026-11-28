@@ -94,9 +94,15 @@ object NoteDocumentMigrations {
      * element ids on decode, so this is what makes ids stable), then `document.json` is replaced last
      * as the commit point. Safe to re-run after a crash: pages already in v2 decode to the same ids.
      */
+    private fun isSafePageId(id: String): Boolean =
+        id.isNotEmpty() && id != "." && id != ".." && id.none { it == '/' || it == '\\' || it == '\u0000' } &&
+            id.encodeToByteArray().size <= 250
+
     fun migrateBundleV1(bundleDir: File, v1: NoteDocumentV1, titleFromDb: String): NoteDocument {
         val doc = v1ToV2(v1, titleFromDb)
         for (page in doc.pages) {
+            // The id comes from the file: only a plain name may become a path (no "../" out of the bundle).
+            if (!isSafePageId(page.id)) continue
             val file = File(bundleDir, "ink/${page.id}.ink")
             if (!file.exists()) continue
             val elements = file.inputStream().buffered().use { PageLayerCodec.decode(it) }

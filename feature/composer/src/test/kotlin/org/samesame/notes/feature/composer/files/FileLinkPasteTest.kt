@@ -73,4 +73,16 @@ class FileLinkPasteTest {
         assertThat(FileLinkPaste.looksLikePicture("A.HEIC")).isTrue()
         assertThat(FileLinkPaste.looksLikePicture("a.pdf")).isFalse()
     }
+
+    @Test fun picturesArePlacedOneAtATime() = kotlinx.coroutines.test.runTest {
+        val events = ArrayList<String>()
+        val (placed, failed) = FileLinkPaste.placeOneAtATime(
+            listOf("a", "gone", "b"),
+            read = { name -> events += "read $name"; if (name == "gone") null else name.toByteArray() },
+            place = { bytes, nth -> events += "place ${String(bytes)} $nth"; true },
+        )
+        assertThat(events).containsExactly("read a", "place a 0", "read gone", "read b", "place b 1").inOrder()
+        assertThat(placed).isEqualTo(2)
+        assertThat(failed).isTrue()
+    }
 }

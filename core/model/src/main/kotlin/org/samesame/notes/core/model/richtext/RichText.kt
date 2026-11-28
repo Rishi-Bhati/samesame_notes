@@ -122,5 +122,5 @@ fun listMarkerPrefix(style: ParagraphStyle, number: Int?): String {
         ListKind.Bullet -> "• "
         ListKind.Numbered -> "${number ?: 1}. "
     }
-    return "  ".repeat(style.indent.coerceAtLeast(0)) + box + marker
+    return "  ".repeat(style.indent.coerceIn(0, org.samesame.notes.core.model.Limits.MAX_INDENT_LEVEL)) + box + marker
 }

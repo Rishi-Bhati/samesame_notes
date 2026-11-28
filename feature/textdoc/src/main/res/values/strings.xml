@@ -18,6 +18,8 @@
     <string name="feature_textdoc_toggle_rendered">Rendered</string>
     <string name="feature_textdoc_toggle_source">Source</string>
     <string name="feature_textdoc_read_only_notice">Showing first 5 MB \u00b7 Read-only</string>
+    <string name="feature_textdoc_read_only">Read-only</string>
+    <string name="feature_textdoc_edit_as_note">Edit as note</string>
     <string name="feature_textdoc_toast_saved">Saved</string>
     <string name="feature_textdoc_toast_save_failed">Couldn\'t save file</string>
     <string name="feature_textdoc_toast_cant_save_here">Can\'t save here, use Save as</string>
@@ -36,5 +38,14 @@
     <string name="feature_textdoc_back">Back</string>
     <string name="feature_textdoc_action_preview">Preview</string>
     <string name="feature_textdoc_action_edit">Edit</string>
+    <string name="feature_textdoc_markdown_view">Markdown view</string>
+    <string name="feature_textdoc_markdown_live">Live</string>
+    <string name="feature_textdoc_markdown_source">Source</string>
+    <string name="feature_textdoc_link_title">Open link?</string>
+    <string name="feature_textdoc_link_open">Open</string>
+    <string name="feature_textdoc_link_empty">This link has no address</string>
+    <string name="feature_textdoc_link_cant_open">Can\'t open this link</string>
     <string name="feature_textdoc_locked_read_only">Locked note \u00b7 Read-only</string>
+    <string name="feature_textdoc_preview_failed">The preview stopped working. Close the file and open it again.</string>
+    <string name="feature_textdoc_locked_placeholder">Locked Markdown notes can\'t be opened yet. To read this note, select it in your notes and choose Unlock.</string>
 </resources>

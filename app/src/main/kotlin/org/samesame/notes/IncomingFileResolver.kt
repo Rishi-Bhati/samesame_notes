@@ -1,6 +1,7 @@
 package org.samesame.notes
 
 import android.content.ContentResolver
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import org.samesame.notes.core.data.transfer.NoteFileDetector
@@ -16,14 +17,14 @@ data class IncomingFile(val uri: Uri, val displayName: String?, val mimeType: St
  */
 class IncomingFileResolver(private val contentResolver: ContentResolver) {
 
-    fun resolve(uri: Uri, intentMimeType: String?): IncomingFile {
+    fun resolve(uri: Uri, intentMimeType: String?, extraTitle: String? = null): IncomingFile {
         val providerMimeType = runCatching { contentResolver.getType(uri) }.getOrNull()
         val mimeType = when {
             intentMimeType.isNullOrBlank() -> providerMimeType
             isGeneric(intentMimeType) -> providerMimeType ?: intentMimeType
             else -> intentMimeType
         }
-        val name = queryDisplayName(uri)
+        val name = IncomingNames.pick(queryDisplayName(uri), extraTitle, uri.lastPathSegment)
         return IncomingFile(uri, name, mimeType, NoteFileDetector.classify(name, mimeType, uri.lastPathSegment))
     }
 
@@ -31,6 +32,18 @@ class IncomingFileResolver(private val contentResolver: ContentResolver) {
         /** Only `content://` URIs of other apps' providers are imported (no `file://`, nothing served by this app). */
         fun isForeignContent(uri: Uri, ownPackage: String): Boolean =
             ShareFiles.isForeignContent(uri, ownPackage)
+
+        /**
+         * [isForeignContent], and not a URI this app could only read through one of its own persisted folder grants unless the
+         * intent really handed it over (see [ShareFiles.readableOnlyThroughOwnGrant]). [persisted] from [persistedGrants].
+         */
+        fun isAcceptable(uri: Uri, ownPackage: String, intentFlags: Int, persisted: List<Uri>): Boolean =
+            isForeignContent(uri, ownPackage) &&
+                !ShareFiles.readableOnlyThroughOwnGrant(uri, intentFlags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0, persisted)
+
+        /** The URIs of the folders this app holds a persisted grant for (the backup folder...). Provider IPC: off the main thread. */
+        fun persistedGrants(contentResolver: ContentResolver): List<Uri> =
+            runCatching { contentResolver.persistedUriPermissions.map { it.uri } }.getOrDefault(emptyList())
     }
 
     private fun isGeneric(mimeType: String): Boolean = mimeType.substringBefore(';').trim().lowercase().let {

@@ -253,8 +253,21 @@ internal fun NotesScreen(
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     fun message(text: String) { scope.launch { snackbar.currentSnackbarData?.dismiss(); snackbar.showSnackbar(text) } }
-    val context = androidx.compose.ui.platform.LocalContext.current
     val resources = androidx.compose.ui.platform.LocalResources.current
+    LaunchedEffect(viewModel) {
+        viewModel.lockFailures.collect { failure ->
+            message(
+                resources.getString(
+                    when (failure) {
+                        LockFailure.Lock -> R.string.feature_notes_lock_failed
+                        LockFailure.Unlock -> R.string.feature_notes_unlock_failed
+                        LockFailure.Open -> R.string.feature_notes_open_locked_failed
+                    },
+                ),
+            )
+        }
+    }
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     // Whether the notes list can scroll; when it cannot, the collapsing title stays/returns expanded.
     var contentScrollable by remember { mutableStateOf(true) }

@@ -10,6 +10,7 @@ import org.samesame.notes.core.model.Limits
 import org.samesame.notes.core.model.document.ImageObject
 import org.samesame.notes.core.model.document.NoteDocument
 import org.samesame.notes.core.model.document.VoiceObject
+import org.samesame.notes.core.model.richtext.LinkSchemes
 import org.samesame.notes.core.model.richtext.ListKind
 import org.samesame.notes.core.model.richtext.RichText
 import org.samesame.notes.core.model.richtext.TextAlign
@@ -100,11 +101,11 @@ object DocxExport {
                     }
                     val numId = if (st.list == ListKind.Bullet) 1 else numIds.last()
                     ppr.append("<w:pStyle w:val=\"ListParagraph\"/>")
-                        .append("<w:numPr><w:ilvl w:val=\"${min(st.indent, 8)}\"/><w:numId w:val=\"$numId\"/></w:numPr>")
+                        .append("<w:numPr><w:ilvl w:val=\"${st.indent.coerceIn(0, 8)}\"/><w:numId w:val=\"$numId\"/></w:numPr>")
                 }
                 ListKind.None ->
-                    if (st.checkbox) ppr.append("<w:ind w:left=\"${st.indent * 720 + 360}\" w:hanging=\"360\"/>")
-                    else if (st.indent > 0) ppr.append("<w:ind w:left=\"${st.indent * 720}\"/>")
+                    if (st.checkbox) ppr.append("<w:ind w:left=\"${st.indent.coerceIn(0, Limits.MAX_INDENT_LEVEL) * 720 + 360}\" w:hanging=\"360\"/>")
+                    else if (st.indent > 0) ppr.append("<w:ind w:left=\"${st.indent.coerceAtMost(Limits.MAX_INDENT_LEVEL) * 720}\"/>")
             }
             // The checkbox is a leading glyph run in front of the list's own number or bullet (which Word draws before the run).
             if (st.checkbox) prefix = if (st.checked) "☑ " else "☐ "
@@ -136,7 +137,7 @@ object DocxExport {
                         else -> Unit
                     }
                 } else if (span.text.isNotEmpty()) {
-                    val uri = span.style.link?.takeIf { it.isNotEmpty() }
+                    val uri = span.style.link?.takeIf { it.isNotEmpty() && LinkSchemes.isExportable(it, allowRelative = false) }
                     if (uri == null) sb.append(run(span.text, span))
                     else {
                         val rid = hyperlinks.getOrPut(uri) { "rIdLink${hyperlinks.size + 1}" }

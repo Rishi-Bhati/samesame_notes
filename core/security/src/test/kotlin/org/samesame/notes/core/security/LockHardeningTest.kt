@@ -90,9 +90,10 @@ class LockHardeningTest {
 
     @Test fun wrongPasswordsAreThrottledAcrossRestarts() {
         var now = 1_000_000L
+        var tick = 50_000L // monotonic: only real time moves it, never a wall-clock change
         val config = MemoryStorage()
         val attemptsFile = MemoryStorage()
-        fun vault() = LockVault(config, iterations = 1_000, attempts = AttemptLimiter(attemptsFile) { now })
+        fun vault() = LockVault(config, iterations = 1_000, attempts = AttemptLimiter(attemptsFile, elapsed = { tick }) { now })
         vault().createPassword("secret1".toCharArray()).close()
         repeat(AttemptLimiter.FREE_ATTEMPTS) {
             assertThrows(WrongPasswordException::class.java) { vault().verifyPassword("nope".toCharArray()) }
@@ -103,11 +104,14 @@ class LockHardeningTest {
         // Turning the clock back does not shorten it.
         now -= 10 * 60_000L
         assertThrows(LockedOutException::class.java) { vault().verifyPassword("secret1".toCharArray()) }
+        now += 10 * 60_000L
         now += AttemptLimiter.FIRST_LOCKOUT_MS
+        tick += AttemptLimiter.FIRST_LOCKOUT_MS
         // One more wrong password doubles the wait.
         assertThrows(WrongPasswordException::class.java) { vault().verifyPassword("nope".toCharArray()) }
         assertThat(vault().lockoutRemainingMs()).isEqualTo(2 * AttemptLimiter.FIRST_LOCKOUT_MS)
         now += 2 * AttemptLimiter.FIRST_LOCKOUT_MS
+        tick += 2 * AttemptLimiter.FIRST_LOCKOUT_MS
         vault().verifyPassword("secret1".toCharArray()).close()
         assertThat(vault().lockoutRemainingMs()).isEqualTo(0)
         // The count was reset by the correct password.

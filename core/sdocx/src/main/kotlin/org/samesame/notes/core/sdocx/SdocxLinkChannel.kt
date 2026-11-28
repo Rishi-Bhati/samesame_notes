@@ -8,6 +8,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import org.samesame.notes.core.model.Limits
 import org.samesame.notes.core.model.document.ImageObject
 import org.samesame.notes.core.model.document.NoteDocument
 import org.samesame.notes.core.model.richtext.CharStyle
@@ -69,7 +70,7 @@ object SdocxLinkChannel {
         return try {
             val obj = Json.parseToJsonElement(entry.decodeToString()) as? JsonObject ?: return doc
             var body = doc.body
-            val marks = (obj["links"] as? JsonArray).orEmpty()
+            val marks = (obj["links"] as? JsonArray).orEmpty().take(Limits.MAX_SDOCX_CHANNEL_MARKS)
             if (marks.isNotEmpty()) {
                 val styles = styleAt(body)
                 var changed = false
@@ -85,7 +86,7 @@ object SdocxLinkChannel {
                 }
                 if (changed) body = body.copy(runs = regroup(styles))
             }
-            val listMarks = (obj["lists"] as? JsonArray).orEmpty()
+            val listMarks = (obj["lists"] as? JsonArray).orEmpty().take(Limits.MAX_SDOCX_CHANNEL_MARKS)
             if (listMarks.isNotEmpty()) body = restoreLists(body, listMarks)
             val ids = (obj["images"] as? JsonArray).orEmpty().mapNotNull { el ->
                 val o = el as? JsonObject ?: return@mapNotNull null

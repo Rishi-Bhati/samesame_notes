@@ -50,6 +50,7 @@ class NotesActionsTest {
         val folderDelete = ArrayList<List<FolderId>>()
         val createdMarkdownNotes = ArrayList<FolderId?>()
         var failPdf: Throwable? = null
+        var failLock: Throwable? = null
         /** Notes the fake repository treats as locked: deletes without a token are refused for them. */
         val locked = HashSet<NoteId>()
         val lockedInFolders = HashMap<FolderId, List<NoteId>>()
@@ -70,6 +71,7 @@ class NotesActionsTest {
                         ),
                     )
                     "purgeExpiredTrash" -> Unit
+                    "lockNotes" -> { calls.failLock?.let { throw it }; Unit }
                     "moveToFolder" -> { calls.moves += (args[0] as List<NoteId>) to (args[1]?.let { FolderId(it.toString()) }); Unit }
                     "moveToTrash" -> { calls.tokens += args[1] as org.samesame.notes.core.security.LockToken?; calls.noteTrash += args[0] as List<NoteId>; Unit }
                     "restoreFromTrash" -> { calls.noteRestore += args[0] as List<NoteId>; Unit }
@@ -400,6 +402,24 @@ class NotesActionsTest {
 
         assertThat(calls.createdMarkdownNotes).containsExactly(FolderId("work"))
         assertThat(id).isEqualTo(NoteId("md-note-1"))
+        job.cancel()
+    }
+
+    @Test
+    fun aFailedLockIsReportedInsteadOfSilentlyDropped() = runTest(dispatcher) {
+        val calls = Calls().apply { failLock = java.io.IOException("disk full") }
+        val vm = viewModel(calls, listOf(note("a")))
+        val job = backgroundScope.launch(dispatcher) { vm.uiState.collect {} }
+        advanceUntilIdle()
+        vm.startSelecting(note("a"))
+        advanceUntilIdle()
+        val seen = ArrayList<LockFailure>()
+        backgroundScope.launch(dispatcher) { vm.lockFailures.collect { seen += it } }
+
+        vm.lockSelection(org.samesame.notes.core.security.LockToken(org.samesame.notes.core.security.LockCrypto.newKey()))
+        advanceUntilIdle()
+
+        assertThat(seen).containsExactly(LockFailure.Lock)
         job.cancel()
     }
 }

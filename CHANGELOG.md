@@ -5,6 +5,108 @@ All notable user-facing changes to SameSame notes are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 pre-release alpha versions.
 
+## 0.4.1-alpha (2026-11-29)
+
+Security and data-safety fixes from a full audit of the app. Nothing new to learn: everything works as before, with
+fewer ways to lose a note. It installs over 0.4.0-alpha with the same signing key and keeps your notes.
+
+### Security
+
+- Files and text that another app sends straight to SameSame now go to the "Save to SameSame" sheet, which asks
+  before saving.
+- A read error can no longer make SameSame save a locked note without its encryption.
+- Restoring a folder backup that another app changed can no longer overwrite a different note.
+- Moving the device clock forward no longer ends the wait after wrong passwords.
+- Opening a locked Markdown note no longer leaves a decrypted copy on the device. Objects copied from a locked note
+  are removed from the clipboard when the note locks again.
+- Links in notes open only web and e-mail links.
+- Note, `.sdocx` and backup files from other apps are checked for size, count and depth, so a damaged or hostile file
+  can't fill storage, hang an import or crash the app.
+- The update check no longer follows redirects and accepts only the project's release page.
+
+### Data safety
+
+- Edits are no longer lost when the device clock moves back, or when a note is opened twice at the same moment.
+- Saving, duplicating and exporting notes with long voice recordings no longer runs out of memory.
+- Restoring the oldest version in the history now works.
+- Purging a folder from the Recycle bin no longer deletes notes that were moved out of it, and restoring a folder
+  brings back only what was deleted with it.
+- Backups keep the Recycle-bin state of notes, keep the newest backup when old ones are removed, and don't put
+  restored notes into folders that are in the Recycle bin.
+- Android 9 to 11 phone-to-phone transfer now carries your notes.
+
+### Fixes
+
+- Markdown notes keep their preview and search text after restoring a version or unlocking. A duplicated note can be
+  found by all of its text.
+- Locking, unlocking or opening a locked note now says so when it fails.
+- Saving a picture stored as HEIC no longer closes the app, and neither does inserting a picture that can't be read.
+- Quick capture keeps what you typed if you leave it while dictating.
+- "Save a copy" onto the file that is open no longer empties it.
+
+## 0.4.0-alpha (2026-11-23)
+
+A text and Markdown editor for files from other apps, live Markdown formatting, Markdown notes, save options for files you open, automatic version history and folder backups. It includes 0.3.2, which was never released on its own. It installs over 0.3.1-alpha with the same signing key and keeps your notes.
+
+### Open any file
+
+- Text, Markdown, CSV, JSON, XML, YAML, code and HTML files open in a text editor when another app sends them to SameSame, from "Open with" or a file manager. Save writes back to the file when the other app allows it.
+- Find and replace, undo and redo, line wrap and monospace.
+- HTML files can be shown rendered. Links in rendered HTML don't open other apps.
+- A complete read-only file from another app shows "Read-only". "Edit as note" saves a copy as a note and opens it. A file over 5 MB opens read-only and shows its first 5 MB.
+- Files that aren't text, such as a PDF or a picture, go to the "Save to SameSame" sheet instead of showing raw bytes.
+
+### Markdown
+
+- Live formatting as you type: headings, bold, italic, ~~strikethrough~~, code, quotes, lists, task boxes, links and rules. The marks hide when you leave the line and come back when you edit it. A heading needs a space: '# hello'. '#hello' stays as text.
+- Tap a task box to tick it. Tap a link to open or edit it. Read-only Markdown never shows its marks on the caret line, and its task boxes can't be ticked.
+- Choose Live, Source or Preview from the toolbar or ⋮. Each document remembers its view. Settings > Advanced > Markdown editing sets the default.
+- Preview opens only web and email links.
+- Markdown notes: ⋮ > New Markdown note on the home screen. They are listed, searched, locked and trashed like other notes. Locked Markdown notes open read-only.
+- Export Markdown as HTML, PDF or Word.
+
+### Save options for files you open
+
+- Save in the text editor offers: save changes, save as a note (Markdown files become Markdown notes), save to Files, save a copy, and export as PDF, HTML or Word.
+- Files shared to SameSame can be saved to Files, as a new note, as a copy, or (text and pictures) as a PDF. Several pictures become one PDF.
+
+### Editing
+
+- Hardware keyboards work in notes: typing, Enter, Backspace, Delete, Tab, arrows (hold Shift to select), Home and End, Ctrl+arrows by word, and Ctrl+Z, Y, A, C, X, V, B, I and U.
+- Arrows (→ ← ↔ ⇒ ⇔ and the rest) are drawn a little bigger and bolder in notes. The saved text doesn't change.
+
+### Widgets
+
+- Quick capture has a new look: no card, the widget is one rounded shape cut into big buttons, with New note as an orange button. It is added at 2 x 2, a pad of Checklist, Voice, Handwriting and Camera around a round New note button, and changes shape as you resize it, from 1 x 1 up: a tile with the New note button, a connected bar (with Take a note when there is room) one row high, a stack of buttons one cell wide, and a large Take a note tile beside labelled buttons when big and oblong.
+- Choose the buttons in the widget's settings: the main button and each corner, from New note, Checklist, Voice note, Handwriting, Drawing, Camera, Picture, Markdown note and Open the app. A corner can be left empty. The wide layouts use the same buttons.
+- Camera takes a photo straight into a new note.
+
+### Safety
+
+- Automatic version history: earlier versions of a note can be viewed and restored.
+- Backup to a folder you choose, daily or weekly, with restore. You choose how many backups to keep, from 1 to 10. Restore adds notes and never overwrites or deletes existing ones. Locked notes stay encrypted in backups and history.
+
+### Fixes
+
+- Delete page now really removes the page. The typed text on that page is removed with it, and Undo brings both back.
+- Calculations work after a label: 'Udupi -> Mangalore: 100*7 =' shows 700. The currency in front ('Rent: ₹1,000 * 12 =') is kept. Times, dates and phone numbers are still ignored.
+
+### Security
+
+- A security review of this version found no critical or high issues. Two medium and five low issues were fixed: links in the HTML preview, very deeply nested Markdown, unsafe link types in Markdown and exports, edit access for files from other apps, and restore file names.
+
+### Known limits
+
+- Live view shows Markdown tables as plain text with pipes. Preview draws them as a table.
+- Markdown PDF export loses table and code styling. Tables become plain lines and code blocks become plain text.
+- Folder backups keep unlocked copies of a note made before the note was locked, until those backups are deleted. Locking a note does not change them.
+- The bigger arrows show only in the editor. PDF and image exports and note previews use the normal size.
+
+### Upgrading
+
+- Installs over 0.3.1-alpha with the same signing key and keeps your notes.
+- The database gets a note-type column, added automatically. The note format moves to version 10, and older notes are still read.
+
 ## 0.3.1-alpha (2026-11-18)
 
 Typing shortcuts for arrows and files, smarter totals, checklist progress, tap-to-act for addresses, deleting pages, and a font size and style page. It installs over 0.3.0-alpha with the same signing key and keeps your notes.

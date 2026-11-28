@@ -3,9 +3,15 @@
   Android 8-11 (Auto Backup ignores data_extraction_rules there): the same set as data_extraction_rules.xml, and only
   into an end-to-end encrypted backup (requireFlags, honoured from Android 9). Settings, search history and every
   other file stay out, the Files library (files/library/) included: it would exceed the 25 MB Auto Backup quota.
+  Device-to-device transfer (requireFlags="deviceToDeviceTransfer", Android 9+) takes the same set plus the Files
+  library's stored copies (library/blobs/), like data_extraction_rules.xml; without these includes a transfer on
+  Android 9-11 carried nothing, because every include above also needs clientSideEncryption.
   The automatic version history (files/versions/) is deliberately outside the included notes/ tree and never backed up.
 -->
 <full-backup-content>
     <include domain="database" path="." requireFlags="clientSideEncryption" />
     <include domain="file" path="notes/" requireFlags="clientSideEncryption" />
+    <include domain="database" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="file" path="notes/" requireFlags="deviceToDeviceTransfer" />
+    <include domain="file" path="library/blobs/" requireFlags="deviceToDeviceTransfer" />
 </full-backup-content>

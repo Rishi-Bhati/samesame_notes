@@ -50,7 +50,8 @@ class NotePickerActivity : ComponentActivity() {
         val widgetId = requestedWidgetId()
         setConfigureResult(widgetId, ok = false)
         WidgetLog.i("note configure #$widgetId opened")
-        if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) { finish(); return }
+        // Only the launcher-started configure of one of this activity's own widgets; a forged id from another app is cancelled.
+        if (!ownsWidget(widgetId, SingleNoteWidgetReceiver::class.java)) { finish(); return }
         val ep = WidgetEntryPoint.get(this)
         val styles = WidgetStyleStore(this)
         val size = widgetSize(widgetId, DpSize(320.dp, 180.dp))

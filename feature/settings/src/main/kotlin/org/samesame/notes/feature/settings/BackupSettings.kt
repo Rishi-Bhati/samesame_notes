@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -132,8 +133,13 @@ internal class BackupViewModel @Inject constructor(
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
         viewModelScope.launch {
+            val previous = settingsRepo.settings.first().backupFolderUri
             settingsRepo.update { it.copy(backupFolderUri = uri.toString(), backupLastError = null) }
             BackupScheduler.reschedule(context, settingsRepo)
+            // The old tree is no longer used: give its grant back instead of piling up persisted grants (the system caps them).
+            if (!previous.isNullOrBlank() && previous != uri.toString()) {
+                runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(previous), flags) }
+            }
         }
     }
 
@@ -181,8 +187,12 @@ internal class BackupViewModel @Inject constructor(
                     }
                 }
                 _restore.value = RestoreRunUi(result = result)
-            } catch (e: Exception) {
-                _restore.value = RestoreRunUi(error = e.message ?: e.javaClass.simpleName)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _restore.value = RestoreRunUi()
+                throw e
+            } catch (t: Throwable) {
+                // Out of memory, a corrupt backup throwing an Error, ...: the dialog must still end with a message.
+                _restore.value = RestoreRunUi(error = t.message ?: t.javaClass.simpleName)
             }
         }
     }

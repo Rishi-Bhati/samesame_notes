@@ -55,6 +55,7 @@ import org.samesame.notes.core.model.document.SizePu
 import org.samesame.notes.core.model.document.ViewState
 import org.samesame.notes.core.model.richtext.ParagraphStyle
 import org.samesame.notes.core.model.richtext.RichText
+import org.samesame.notes.core.model.richtext.RichTextOps
 import org.samesame.notes.feature.composer.history.AddElements
 import org.samesame.notes.feature.composer.voice.VoiceRecording
 import org.samesame.notes.feature.composer.history.BodyTextTarget
@@ -73,6 +74,7 @@ import org.samesame.notes.feature.composer.history.ReplaceElements
 import org.samesame.notes.feature.composer.history.Reorder
 import org.samesame.notes.feature.composer.history.RecordingsChange
 import org.samesame.notes.feature.composer.history.TextEdit
+import org.samesame.notes.feature.composer.pages.PageTextRanges
 import org.samesame.notes.feature.composer.history.TextSel
 import org.samesame.notes.feature.composer.history.UndoManager
 import org.samesame.notes.feature.composer.history.PagePasteChange
@@ -713,7 +715,7 @@ class EditorSession(
     fun copySelection() {
         val (page, sel) = selectedElements() ?: return
         val b = selection.current.bounds ?: return
-        if (sel.isNotEmpty()) clipboard.set(ClipboardContent(sel, page, Offset(b.left, b.top), b.width, b.height))
+        if (sel.isNotEmpty()) clipboard.set(ClipboardContent(sel, page, Offset(b.left, b.top), b.width, b.height, sourceNoteId = noteId))
     }
 
     fun cutSelection() {
@@ -844,12 +846,44 @@ class EditorSession(
         return true
     }
 
-    /** Removes pages (their layers are kept in the command for undo). Suspends to load layers not resident. */
-    suspend fun deletePages(ids: Set<String>) {
+    /**
+     * Removes pages (their layers are kept in the command for undo). Suspends to load layers not resident.
+     *
+     * [textRanges] are the body offsets (`[start, end)`) laid out on those pages: the reference deletes a page's typed
+     * text together with the page. Without that the text would still need as many pages and the editor would append a
+     * page right back, so a page holding text could never be deleted. Text and pages go in one undo step.
+     */
+    suspend fun deletePages(ids: Set<String>, textRanges: List<IntRange> = emptyList()) {
         val before = holder.current.pages
         if (before.none { it.id in ids } || before.all { it.id in ids }) return // a note keeps at least one page
         val detached = ids.mapNotNull { pages.await(it) }
-        applyPageList(before, before.filter { it.id !in ids }, detached)
+        history.breakBurst()
+        history.group {
+            removeBodyRanges(textRanges)
+            applyPageList(before, before.filter { it.id !in ids }, detached)
+        }
+    }
+
+    /** Deletes the body ranges (last first, so earlier offsets stay valid), each recorded as a [TextEdit]. */
+    private fun removeBodyRanges(ranges: List<IntRange>) {
+        if (ranges.isEmpty()) return
+        val target = boundBody
+        var text = target.toRichText()
+        for (r in PageTextRanges.normalise(ranges, text.text)) {
+            val removed = RichTextOps.slice(text, r.first, r.last + 1)
+            val inserted = RichTextOps.slice(text, r.first, r.first)
+            val sel = TextSel(r.first)
+            val cmd = TextEdit(r.first, removed, inserted, sel, sel)
+            applyingHistory = true
+            try {
+                cmd.redo(this)
+            } finally {
+                applyingHistory = false
+            }
+            history.record(cmd)
+            text = target.toRichText()
+        }
+        bodyChanged()
     }
 
     /** Reorders pages (page sorter). */
@@ -901,8 +935,9 @@ class EditorSession(
     /**
      * Copies the pages [ids] (in note order) with their layers and the media they use (page sorter Copy). Null when
      * none of them is a page of this note or a layer cannot be loaded. Body text is not copied: it flows across pages.
+     * Throws [PageClipTooLargeException] when the media of the pages is more than [maxMediaBytes].
      */
-    suspend fun copyPages(ids: Set<String>): PageClip? {
+    suspend fun copyPages(ids: Set<String>, maxMediaBytes: Long = Limits.MAX_PAGE_CLIP_BYTES): PageClip? {
         val specs = holder.current.pages.filter { it.id in ids }
         if (specs.isEmpty()) return null
         val entries = ArrayList<PageClipEntry>(specs.size)
@@ -919,8 +954,14 @@ class EditorSession(
             (el as? ObjectElement)?.floating()?.obj?.mediaPaths()?.let { paths += it }
         }
         val media = HashMap<String, ByteArray>()
-        for (p in paths) mediaLoader(p)?.let { media[p] = it }
-        return PageClip(entries, media)
+        var total = 0L
+        for (p in paths) mediaLoader(p)?.let {
+            total += it.size
+            // The clip lives on the app-wide clipboard until replaced: refuse a selection with too much media.
+            if (total > maxMediaBytes) throw PageClipTooLargeException(maxMediaBytes)
+            media[p] = it
+        }
+        return PageClip(entries, media, sourceNoteId = noteId)
     }
 
     /**

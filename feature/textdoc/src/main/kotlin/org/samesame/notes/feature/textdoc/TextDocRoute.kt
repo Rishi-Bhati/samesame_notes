@@ -7,7 +7,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -49,10 +47,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
@@ -93,6 +87,8 @@ fun TextDocRoute(
     onBack: () -> Unit = {},
     noteId: String? = null,
     mimeType: String? = null,
+    /** Opens the note that Save as note made (markdown = a Markdown note); null leaves the user in the editor. */
+    onOpenNote: ((noteId: String, markdown: Boolean) -> Unit)? = null,
     viewModel: TextDocViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -100,6 +96,11 @@ fun TextDocRoute(
     val scope = rememberCoroutineScope()
     var finding by rememberSaveable { mutableStateOf(false) }
     var discard by rememberSaveable { mutableStateOf(false) }
+    // A document from another app: Save offers every way of keeping it (TextDocSaveHost).
+    val foreign = uri != null && noteId == null && libraryFileId == null
+    var saveOptions by rememberSaveable { mutableStateOf(false) }
+    // "Edit as note" in the read-only line: runs Save as note once (cleared when it starts, so a rotation can't repeat it).
+    var editAsNote by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(uri, libraryFileId, writable, noteId) {
         viewModel.load(uri, libraryFileId, writable, displayName, noteId, mimeType)
@@ -127,7 +128,7 @@ fun TextDocRoute(
         }
     }
     val saveAsName = state.title ?: stringResource(R.string.feature_textdoc_untitled)
-    fun save() {
+    fun saveInPlace() {
         if (state.isReadOnly) {
             saveAs.launch(saveAsName)
             return
@@ -140,6 +141,10 @@ fun TextDocRoute(
                 saveAs.launch(saveAsName)
             }
         }
+    }
+    fun save() {
+        if (!foreign) saveInPlace()
+        else if (!state.isLoading && !state.loadFailed) saveOptions = true
     }
 
     fun handleBack() {
@@ -182,7 +187,7 @@ fun TextDocRoute(
                 onMonospace = { viewModel.setMonospace(!state.isMonospace) },
                 onWrap = { viewModel.setWrap(!state.isWrap) },
                 onPreview = { viewModel.setHtmlPreview(!state.isHtmlPreview) },
-                onMarkdownPreview = { viewModel.setMarkdownPreview(!state.isMarkdownPreview) },
+                onMarkdownMode = viewModel::setMarkdownMode,
             )
         } else {
             ActionRow(
@@ -195,17 +200,20 @@ fun TextDocRoute(
                 onMonospace = { viewModel.setMonospace(!state.isMonospace) },
                 onWrap = { viewModel.setWrap(!state.isWrap) },
                 onPreview = { viewModel.setHtmlPreview(!state.isHtmlPreview) },
-                onMarkdownPreview = { viewModel.setMarkdownPreview(!state.isMarkdownPreview) },
+                onMarkdownMode = viewModel::setMarkdownMode,
             )
         }
-        if (state.isReadOnly) {
-            Text(
-                stringResource(if (state.isLockedNote) R.string.feature_textdoc_locked_read_only else R.string.feature_textdoc_read_only_notice),
-                style = SameSameText.Caption,
-                color = SameSameTheme.colors.textSecondary,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
-            )
-        }
+        ReadOnlyBanner(
+            notice = state.readOnlyNotice,
+            // A complete document from another app that may not be written: one tap makes an editable note of it.
+            onEditAsNote = if (foreign && onOpenNote != null && !state.isLoading && !state.loadFailed &&
+                state.readOnlyNotice == ReadOnlyNotice.ReadOnly
+            ) {
+                { editAsNote = true }
+            } else {
+                null
+            },
+        )
         if (finding) {
             FindBar(
                 state = state,
@@ -226,14 +234,18 @@ fun TextDocRoute(
                 state.loadFailed -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(stringResource(R.string.feature_textdoc_open_failed), color = SameSameTheme.colors.textSecondary)
                 }
-                state.isHtmlPreview -> HtmlPreview(state.text, Modifier.fillMaxSize())
+                // Its content is never read here (it stays encrypted): say why the page is empty instead of an editor.
+                state.isLockedNote -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Text(stringResource(R.string.feature_textdoc_locked_placeholder), color = SameSameTheme.colors.textSecondary)
+                }
+                state.isHtmlPreview && state.canShowRendered -> HtmlPreview(state.text, Modifier.fillMaxSize())
                 state.isMarkdownPreview && !isWideLandscape -> {
                     Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 10.dp)) {
                         MarkdownPreview(
                             markdown = state.text,
                             modifier = Modifier.fillMaxWidth(),
                             onTaskCheckedChange = if (state.isReadOnly) null else { offset, checked ->
-                                viewModel.updateText(MarkdownParser.withTaskChecked(state.text, offset, checked))
+                                viewModel.replaceText(MarkdownParser.withTaskChecked(state.text, offset, checked))
                             },
                         )
                     }
@@ -250,7 +262,12 @@ fun TextDocRoute(
                     }
                     Row(Modifier.fillMaxSize()) {
                         Box(Modifier.weight(1f).fillMaxHeight()) {
-                            Editor(state, onText = viewModel::updateText, modifier = Modifier.fillMaxSize())
+                            TextDocEditor(
+                                state,
+                                live = state.markdownEditMode == MarkdownViewMode.Live,
+                                onText = viewModel::updateText,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
                         Box(Modifier.width(1.dp).fillMaxHeight().background(SameSameTheme.colors.divider))
                         Box(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 10.dp)) {
@@ -258,15 +275,30 @@ fun TextDocRoute(
                                 markdown = previewText,
                                 modifier = Modifier.fillMaxWidth(),
                                 onTaskCheckedChange = if (state.isReadOnly) null else { offset, checked ->
-                                    viewModel.updateText(MarkdownParser.withTaskChecked(state.text, offset, checked))
+                                    viewModel.replaceText(MarkdownParser.withTaskChecked(state.text, offset, checked))
                                 },
                             )
                         }
                     }
                 }
-                else -> Editor(state, onText = viewModel::updateText, modifier = Modifier.fillMaxSize())
+                else -> TextDocEditor(state, live = state.isLiveMarkdown, onText = viewModel::updateText, modifier = Modifier.fillMaxSize())
             }
         }
+    }
+
+    if (foreign) {
+        TextDocSaveSupport(
+            visible = saveOptions,
+            onDismiss = { saveOptions = false },
+            state = state,
+            displayName = displayName,
+            mimeType = mimeType,
+            uri = uri,
+            onSaveInPlace = ::saveInPlace,
+            onOpenNote = onOpenNote,
+            saveAsNoteNow = editAsNote,
+            onSaveAsNoteStarted = { editAsNote = false },
+        )
     }
 
     if (discard) {
@@ -278,6 +310,38 @@ fun TextDocRoute(
             title = stringResource(R.string.feature_textdoc_discard_title),
         ) {
             Text(stringResource(R.string.feature_textdoc_discard_message), color = SameSameTheme.colors.textPrimary)
+        }
+    }
+}
+
+/** The line under the toolbar of a read-only document, with "Edit as note" when [onEditAsNote] is given. */
+@Composable
+internal fun ReadOnlyBanner(notice: ReadOnlyNotice, onEditAsNote: (() -> Unit)?) {
+    val label = when (notice) {
+        ReadOnlyNotice.None -> return
+        ReadOnlyNotice.ReadOnly -> R.string.feature_textdoc_read_only
+        ReadOnlyNotice.Truncated -> R.string.feature_textdoc_read_only_notice
+        ReadOnlyNotice.LockedNote -> R.string.feature_textdoc_locked_read_only
+    }
+    val colors = SameSameTheme.colors
+    Row(
+        Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp).heightIn(min = 28.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(label),
+            style = SameSameText.Caption,
+            color = colors.textSecondary,
+            modifier = Modifier.weight(1f).padding(vertical = 6.dp),
+        )
+        if (onEditAsNote != null) {
+            androidx.compose.material3.TextButton(
+                onClick = onEditAsNote,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                modifier = Modifier.heightIn(min = 36.dp),
+            ) {
+                Text(stringResource(R.string.feature_textdoc_edit_as_note), style = SameSameText.Caption, color = colors.accent)
+            }
         }
     }
 }
@@ -295,7 +359,7 @@ private fun TopBar(
     onMonospace: () -> Unit,
     onWrap: () -> Unit,
     onPreview: () -> Unit,
-    onMarkdownPreview: () -> Unit,
+    onMarkdownMode: (MarkdownViewMode) -> Unit,
 ) {
     val colors = SameSameTheme.colors
     Row(
@@ -313,7 +377,7 @@ private fun TopBar(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
         )
-        ActionButtons(state, onSave, onSaveAs, onUndo, onRedo, onFind, onMonospace, onWrap, onPreview, onMarkdownPreview)
+        ActionButtons(state, onSave, onSaveAs, onUndo, onRedo, onFind, onMonospace, onWrap, onPreview, onMarkdownMode)
     }
 }
 
@@ -328,14 +392,14 @@ private fun ActionRow(
     onMonospace: () -> Unit,
     onWrap: () -> Unit,
     onPreview: () -> Unit,
-    onMarkdownPreview: () -> Unit,
+    onMarkdownMode: (MarkdownViewMode) -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ActionButtons(state, onSave, onSaveAs, onUndo, onRedo, onFind, onMonospace, onWrap, onPreview, onMarkdownPreview)
+        ActionButtons(state, onSave, onSaveAs, onUndo, onRedo, onFind, onMonospace, onWrap, onPreview, onMarkdownMode)
     }
 }
 
@@ -350,7 +414,7 @@ private fun ActionButtons(
     onMonospace: () -> Unit,
     onWrap: () -> Unit,
     onPreview: () -> Unit,
-    onMarkdownPreview: () -> Unit,
+    onMarkdownMode: (MarkdownViewMode) -> Unit,
 ) {
     val colors = SameSameTheme.colors
     var menu by remember { mutableStateOf(false) }
@@ -364,11 +428,18 @@ private fun ActionButtons(
         Icon(AppIcons.Search, stringResource(R.string.feature_textdoc_action_find_replace), tint = colors.textPrimary)
     }
     if (state.isMarkdown) {
-        IconButton(onClick = onMarkdownPreview, modifier = Modifier.size(40.dp)) {
-            if (state.isMarkdownPreview) {
-                Icon(AppIcons.Pencil, stringResource(R.string.feature_textdoc_action_edit), tint = colors.textPrimary)
-            } else {
-                Icon(AppIcons.Eye, stringResource(R.string.feature_textdoc_action_preview), tint = colors.textPrimary)
+        // Live / Source / Preview: the button opens the three-way choice (also in the More menu).
+        var modeMenu by remember { mutableStateOf(false) }
+        Box {
+            IconButton(onClick = { modeMenu = true }, modifier = Modifier.size(40.dp)) {
+                Icon(
+                    if (state.isMarkdownPreview) AppIcons.Eye else AppIcons.Pencil,
+                    stringResource(R.string.feature_textdoc_markdown_view),
+                    tint = colors.textPrimary,
+                )
+            }
+            AppDropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }, offset = DpOffset((-2).dp, (-46).dp)) {
+                MarkdownModeItems(state.markdownMode) { mode -> modeMenu = false; onMarkdownMode(mode) }
             }
         }
     }
@@ -383,47 +454,35 @@ private fun ActionButtons(
             AppMenuItem(stringResource(R.string.feature_textdoc_action_save_as), { menu = false; onSaveAs() })
             AppMenuItem(stringResource(R.string.feature_textdoc_toggle_monospace), { menu = false; onMonospace() }, checked = state.isMonospace)
             AppMenuItem(stringResource(R.string.feature_textdoc_toggle_wrap), { menu = false; onWrap() }, checked = state.isWrap)
-            AppMenuItem(
-                stringResource(if (state.isHtmlPreview) R.string.feature_textdoc_toggle_source else R.string.feature_textdoc_toggle_rendered),
-                { menu = false; onPreview() },
-                checked = state.isHtmlPreview,
-            )
+            if (state.canShowRendered) {
+                AppMenuItem(
+                    stringResource(if (state.isHtmlPreview) R.string.feature_textdoc_toggle_source else R.string.feature_textdoc_toggle_rendered),
+                    { menu = false; onPreview() },
+                    checked = state.isHtmlPreview,
+                )
+            }
+            if (state.isMarkdown) {
+                MarkdownModeItems(state.markdownMode) { mode -> menu = false; onMarkdownMode(mode) }
+            }
         }
     }
 }
 
 @Composable
-private fun Editor(state: TextDocUiState, onText: (String) -> Unit, modifier: Modifier = Modifier) {
-    val colors = SameSameTheme.colors
-    val vertical = rememberScrollState()
-    val horizontal = rememberScrollState()
-    var field by remember { mutableStateOf(TextFieldValue(state.text)) }
-
-    LaunchedEffect(state.text) {
-        if (field.text != state.text) field = field.copy(text = state.text, selection = TextRange(state.text.length))
+private fun MarkdownModeItems(current: MarkdownViewMode, onSelect: (MarkdownViewMode) -> Unit) {
+    MarkdownViewMode.entries.forEach { mode ->
+        AppMenuItem(
+            stringResource(
+                when (mode) {
+                    MarkdownViewMode.Live -> R.string.feature_textdoc_markdown_live
+                    MarkdownViewMode.Source -> R.string.feature_textdoc_markdown_source
+                    MarkdownViewMode.Preview -> R.string.feature_textdoc_action_preview
+                },
+            ),
+            { onSelect(mode) },
+            checked = current == mode,
+        )
     }
-    LaunchedEffect(state.activeMatchIndex, state.findQuery) {
-        val match = FindReplace.matches(field.text, state.findQuery).getOrNull(state.activeMatchIndex)
-        if (match != null) field = field.copy(selection = TextRange(match.first, match.last + 1))
-    }
-
-    val scroll = Modifier.verticalScroll(vertical).then(if (state.isWrap) Modifier else Modifier.horizontalScroll(horizontal))
-    BasicTextField(
-        value = field,
-        onValueChange = { value ->
-            field = value
-            onText(value.text)
-        },
-        modifier = modifier.then(scroll).imePadding().padding(horizontal = 20.dp, vertical = 10.dp),
-        readOnly = state.isReadOnly,
-        textStyle = TextStyle(
-            fontFamily = if (state.isMonospace) FontFamily.Monospace else FontFamily.SansSerif,
-            fontSize = if (state.isMonospace) 13.sp else 16.sp,
-            lineHeight = if (state.isMonospace) 19.sp else 24.sp,
-            color = colors.textPrimary,
-        ),
-        cursorBrush = SolidColor(colors.accent),
-    )
 }
 
 @Composable

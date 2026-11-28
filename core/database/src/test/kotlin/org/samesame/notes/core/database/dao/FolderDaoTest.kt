@@ -175,6 +175,53 @@ class FolderDaoTest {
     }
 
     @Test
+    fun `trashing a folder keeps the timestamp of items trashed earlier`() = runBlocking {
+        seedTree()
+        folders.trashSubtree(listOf("b"), 500L)
+        notes.setTrashed(listOf("n-a"), 600L)
+
+        folders.trashSubtree(listOf("p"), 1000L)
+
+        assertThat(folders.get("b")?.trashedAt).isEqualTo(500L)
+        assertThat(notes.get("n-b")?.trashedAt).isEqualTo(500L)
+        assertThat(notes.get("n-a")?.trashedAt).isEqualTo(600L)
+        assertThat(folders.get("a")?.trashedAt).isEqualTo(1000L)
+        assertThat(notes.get("n-p")?.trashedAt).isEqualTo(1000L)
+    }
+
+    @Test
+    fun `restore leaves separately trashed folders and notes in the trash`() = runBlocking {
+        seedTree()
+        folders.trashSubtree(listOf("b"), 500L)
+        notes.setTrashed(listOf("n-a"), 600L)
+        folders.trashSubtree(listOf("p"), 1000L)
+
+        folders.restoreSubtree(listOf("p"))
+
+        assertThat(folders.get("p")?.trashedAt).isNull()
+        assertThat(folders.get("a")?.trashedAt).isNull()
+        assertThat(notes.get("n-p")?.trashedAt).isNull()
+        // Trashed on their own before: still in the Recycle bin, and still under their (now live) parent.
+        assertThat(folders.get("b")?.trashedAt).isEqualTo(500L)
+        assertThat(folders.get("b")?.parentId).isEqualTo("a")
+        assertThat(notes.get("n-b")?.trashedAt).isEqualTo(500L)
+        assertThat(notes.get("n-a")?.trashedAt).isEqualTo(600L)
+    }
+
+    @Test
+    fun `restoring a parent and its separately trashed child together keeps the nesting`() = runBlocking {
+        seedTree()
+        folders.trashSubtree(listOf("a"), 1000L)
+        folders.trashSubtree(listOf("p"), 2000L)
+
+        folders.restoreSubtree(listOf("a", "p"))
+
+        assertThat(folders.get("a")?.trashedAt).isNull()
+        assertThat(folders.get("a")?.parentId).isEqualTo("p")
+        assertThat(folders.get("p")?.trashedAt).isNull()
+    }
+
+    @Test
     fun `delete removes the rows and the closure links`() = runBlocking {
         seedTree()
 

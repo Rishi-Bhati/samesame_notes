@@ -179,4 +179,48 @@ class FolderRepositoryTest {
         assertThat(folders.observeTrashedFolders().first()).isEmpty()
         assertThat(folders.observeFolders().first().map { it.id }).containsExactly(p)
     }
+
+    @Test
+    fun `purging a trashed folder keeps a live note that was filed in it`() = runBlocking<Unit> {
+        val f = folders.createFolder("F", null)
+        val live = notes.createNote(f)
+        val trashedNote = notes.createNote(f)
+        folders.trash(listOf(f))
+        // Older versions let live notes into trashed folders: make one.
+        db.noteDao().setTrashed(listOf(live.value), null)
+
+        folders.deletePermanently(listOf(f))
+
+        assertThat(hasBundle(trashedNote.value)).isFalse()
+        assertThat(hasBundle(live.value)).isTrue()
+        assertThat(db.noteDao().get(live.value)?.folderId).isNull()
+        assertThat(db.noteDao().get(live.value)?.trashedAt).isNull()
+        assertThat(db.noteDao().get(trashedNote.value)).isNull()
+    }
+
+    @Test
+    fun `notes cannot be created or moved into a trashed folder`() = runBlocking<Unit> {
+        val f = folders.createFolder("F", null)
+        val live = folders.createFolder("Live", null)
+        folders.trash(listOf(f))
+
+        val created = notes.createNote(f)
+        assertThat(db.noteDao().get(created.value)?.folderId).isNull()
+
+        val other = notes.createNote(live)
+        notes.moveToFolder(listOf(other), f)
+        assertThat(db.noteDao().get(other.value)?.folderId).isNull()
+
+        notes.moveToFolder(listOf(other), live)
+        assertThat(db.noteDao().get(other.value)?.folderId).isEqualTo(live.value)
+    }
+
+    @Test
+    fun `a folder cannot be created inside a trashed folder`() = runBlocking<Unit> {
+        val f = folders.createFolder("F", null)
+        folders.trash(listOf(f))
+
+        val ex = runCatching { folders.createFolder("Child", f) }.exceptionOrNull()
+        assertThat(ex).isInstanceOf(IllegalArgumentException::class.java)
+    }
 }

@@ -18,6 +18,10 @@ internal object ObjectFileActions {
         "png" -> "image/png"
         "gif" -> "image/gif"
         "webp" -> "image/webp"
+        "heic" -> "image/heic"
+        "heif" -> "image/heif"
+        "avif" -> "image/avif"
+        "bmp" -> "image/bmp"
         "m4a", "mp4" -> "audio/mp4"
         "3gp", "3gpp" -> "audio/3gpp"
         "amr" -> "audio/amr"
@@ -29,6 +33,10 @@ internal object ObjectFileActions {
         "image/png" -> "png"
         "image/webp" -> "webp"
         "image/gif" -> "gif"
+        "image/heic" -> "heic"
+        "image/heif" -> "heif"
+        "image/avif" -> "avif"
+        "image/bmp" -> "bmp"
         else -> "jpg"
     }
 
@@ -79,13 +87,18 @@ internal object ObjectFileActions {
             put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/SameSame notes")
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+        // MediaStore refuses a MIME type it doesn't take for Pictures (IllegalArgumentException), or a full volume.
+        val uri = try {
+            resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        } catch (_: Exception) {
+            null
+        } ?: return false
         return try {
             resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("no stream")
             resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
             true
         } catch (_: Exception) {
-            resolver.delete(uri, null, null)
+            runCatching { resolver.delete(uri, null, null) }
             false
         }
     }

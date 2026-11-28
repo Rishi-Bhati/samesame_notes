@@ -48,6 +48,20 @@ import dev.oneuiproject.oneui.R as Oui
 internal fun ComponentActivity.requestedWidgetId(): Int =
     intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
 
+/**
+ * Whether [widgetId] really belongs to one of [receivers] of this app. The configure activities are exported (the launcher
+ * starts them), so any app can start one with an arbitrary widget id and change the configuration of another widget.
+ */
+internal fun ComponentActivity.ownsWidget(widgetId: Int, vararg receivers: Class<*>): Boolean {
+    if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return false
+    val provider = runCatching { AppWidgetManager.getInstance(this).getAppWidgetInfo(widgetId)?.provider }.getOrNull()
+    return isOwnProvider(provider?.packageName, provider?.className, packageName, receivers.map { it.name }.toSet())
+}
+
+/** Pure part of [ownsWidget]: the widget's provider must be one of this app's [allowed] receiver classes. */
+internal fun isOwnProvider(providerPackage: String?, providerClass: String?, ownPackage: String, allowed: Set<String>): Boolean =
+    providerPackage == ownPackage && providerClass != null && providerClass in allowed
+
 internal fun configureIntent(context: android.content.Context, cls: Class<*>, widgetId: Int): Intent =
     Intent(context, cls).setAction(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
 
@@ -57,13 +71,14 @@ internal fun ComponentActivity.setConfigureResult(widgetId: Int, ok: Boolean) {
 }
 
 /**
- * The size the launcher shows [widgetId] at in portrait (dp), or [fallback] before it is placed: the settings preview draws
- * the layout the widget really has.
+ * The size the launcher shows [widgetId] at in the current orientation (dp; portrait = min width x max height, landscape =
+ * max width x min height), or [fallback] before it is placed: the settings preview draws the layout the widget really has.
  */
 internal fun ComponentActivity.widgetSize(widgetId: Int, fallback: DpSize): DpSize {
     val options = runCatching { AppWidgetManager.getInstance(this).getAppWidgetOptions(widgetId) }.getOrNull() ?: return fallback
-    val w = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)
-    val h = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
+    val landscape = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    val w = options.getInt(if (landscape) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)
+    val h = options.getInt(if (landscape) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
     return if (w > 0 && h > 0) DpSize(w.dp, h.dp) else fallback
 }
 

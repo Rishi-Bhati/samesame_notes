@@ -43,7 +43,7 @@ class CanvasDebugActivity : ComponentActivity() {
         val i = intent
         val mode = if (i.getStringExtra("mode") == "infinite") PageMode.Infinite else PageMode.Pages
         val ratio = if (i.getStringExtra("ratio") == "long") PageRatio.Long else PageRatio.A4Portrait
-        val pageCount = i.getIntExtra("pages", if (mode == PageMode.Pages) 2 else 1)
+        val pageCount = debugPageCount(i.getIntExtra("pages", if (mode == PageMode.Pages) 2 else 1))
         val source = InMemoryPageSource(
             PageLayout(mode, ratio),
             NoteStyle(adjustForDarkMode = i.getBooleanExtra("adjust", true)),
@@ -51,7 +51,7 @@ class CanvasDebugActivity : ComponentActivity() {
                 org.samesame.notes.core.model.document.PageSpec(
                     "p$it",
                     org.samesame.notes.core.model.document.TemplateRef.Builtin(
-                        org.samesame.notes.core.model.PageTemplate.valueOf(i.getStringExtra("template") ?: "Blank"),
+                        debugTemplate(i.getStringExtra("template")),
                     ),
                 )
             },
@@ -123,3 +123,10 @@ private fun Chip(label: String, onClick: () -> Unit) {
         Text(label, fontSize = 11.sp, color = Color(0xFFBBBBBB))
     }
 }
+
+/** The `template` extra as a template; an unknown name (it is typed by hand over adb) is Blank instead of a crash. */
+internal fun debugTemplate(name: String?): org.samesame.notes.core.model.PageTemplate =
+    org.samesame.notes.core.model.PageTemplate.entries.firstOrNull { it.name == name } ?: org.samesame.notes.core.model.PageTemplate.Blank
+
+/** The `pages` extra kept to a sane page count. */
+internal fun debugPageCount(requested: Int): Int = requested.coerceIn(1, 50)

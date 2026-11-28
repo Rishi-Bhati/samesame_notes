@@ -192,4 +192,24 @@ object Limits {
     const val PDF_SCRATCH_MEMORY_BYTES = 8L * 1024 * 1024
     /** Vector PDF export gives up after this long. */
     const val PDF_VECTOR_EXPORT_TIMEOUT_MS = 60_000L
+
+    // Save options for files opened with the app (0.4.0)
+    /** Pixels one picture keeps when pictures are saved as a PDF (an A4 page at 300 dpi); larger ones are downsampled. */
+    const val MAX_IMAGE_TO_PDF_PIXELS = 2480 * 3508
+
+    // Audit fixes (0.4.1)
+    /** Library files one imported note container may bundle (`files/files.json`); the rest are not restored. */
+    const val MAX_BUNDLED_FILES = 2_000
+    /** Lines longer than this are not searched for street addresses (link detection runs on the main thread). */
+    const val MAX_ADDRESS_DETECT_LINE_CHARS = 4_000
+    /** Characters one live-Markdown inline link (`[text](dest "title")`) may span; longer ones stay plain. */
+    const val MAX_INLINE_LINK_CHARS = 2_048
+    /** Link marks and list marks of an imported `.sdocx` side-channel entry that are looked at; the rest are ignored. */
+    const val MAX_SDOCX_CHANNEL_MARKS = 10_000
+    // Backup restore (0.4.1)
+    /** Characters a note folder name keeps when a backup is restored (the folder dialog has no limit of its own). */
+    const val MAX_FOLDER_NAME_LENGTH = 200
+
+    /** Media bytes one page-sorter Copy may hold on the app clipboard; larger selections are refused. */
+    const val MAX_PAGE_CLIP_BYTES = 256L * 1024 * 1024
 }

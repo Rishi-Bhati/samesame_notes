@@ -178,10 +178,10 @@ object RichTextOps {
     fun normalise(rt: RichText): RichText {
         val len = rt.text.length
         var runs = rt.runs.filter { it.length > 0 }
-        val total = runs.sumOf { it.length }
+        val total = runs.sumOf { it.length.toLong() } // Long: hostile lengths must not wrap around
         runs = when {
             len == 0 -> emptyList()
-            total < len -> runs + TextRun(len - total, runs.lastOrNull()?.style?.copy(objectId = null) ?: CharStyle())
+            total < len -> runs + TextRun((len - total).toInt(), runs.lastOrNull()?.style?.copy(objectId = null) ?: CharStyle())
             total > len -> sliceRuns(runs, 0, len)
             else -> runs
         }
@@ -206,6 +206,26 @@ object RichTextOps {
             else -> rt.paragraphs + List(pCount - rt.paragraphs.size) { ParagraphStyle() }
         }.map { it.copy(indent = it.indent.coerceIn(0, Limits.MAX_INDENT_LEVEL)) }
         return RichText(rt.text, out, paragraphs)
+    }
+
+    /**
+     * [rt] itself when it keeps the invariants that readers index by (run lengths positive and summing to the text,
+     * object runs one [OBJECT_CHAR] each, one paragraph per line, indents in range), else [normalise]d. For text read
+     * from a file: a hostile or damaged document must not make exporters or the editor index past the text.
+     */
+    fun sanitise(rt: RichText): RichText {
+        val len = rt.text.length
+        var pos = 0L
+        for (run in rt.runs) {
+            if (run.length <= 0) return normalise(rt)
+            if (run.style.objectId != null && (run.length != 1 || pos >= len || rt.text[pos.toInt()] != OBJECT_CHAR)) return normalise(rt)
+            pos += run.length
+            if (pos > len) return normalise(rt)
+        }
+        if (pos != len.toLong()) return normalise(rt)
+        if (rt.paragraphs.size != rt.text.count { it == '\n' } + 1) return normalise(rt)
+        if (rt.paragraphs.any { it.indent !in 0..Limits.MAX_INDENT_LEVEL }) return normalise(rt)
+        return rt
     }
 
     // ---- helpers ----
@@ -300,14 +320,14 @@ object RichTextOps {
     private fun sliceRuns(runs: List<TextRun>, start: Int, end: Int): List<TextRun> {
         if (end <= start) return emptyList()
         val out = ArrayList<TextRun>()
-        var pos = 0
+        var pos = 0L // Long: run lengths come from files and may sum past Int.MAX_VALUE
         for (run in runs) {
             val rs = pos
             val re = pos + run.length
             pos = re
-            val s = maxOf(rs, start)
-            val e = minOf(re, end)
-            if (e > s) out.add(TextRun(e - s, run.style))
+            val s = maxOf(rs, start.toLong())
+            val e = minOf(re, end.toLong())
+            if (e > s) out.add(TextRun((e - s).toInt(), run.style))
             if (re >= end) break
         }
         return out
