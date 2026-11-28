@@ -19,17 +19,35 @@ fun CKey.toCommandKey(): Key? = keyMap[this]
  * read from the AWT event; [textInputFocused] and [imeComposing] come from the caller (the focused field knows).
  */
 fun KeyEvent.toKeyStroke(textInputFocused: Boolean = false, imeComposing: Boolean = false): KeyStroke? {
-    val k = key.toCommandKey() ?: return null
     val awt = nativeKeyEvent as? java.awt.event.KeyEvent
-    val codePoint = utf16CodePoint
+    return keyStrokeOf(
+        key, isCtrlPressed, isAltPressed, isShiftPressed, isMetaPressed, awt?.isAltGraphDown == true, utf16CodePoint,
+        textInputFocused, imeComposing,
+    )
+}
+
+/** The mapping behind [toKeyStroke], from the event's parts. */
+fun keyStrokeOf(
+    key: CKey,
+    ctrl: Boolean,
+    alt: Boolean,
+    shift: Boolean,
+    meta: Boolean,
+    altGraph: Boolean,
+    codePoint: Int,
+    textInputFocused: Boolean = false,
+    imeComposing: Boolean = false,
+): KeyStroke? {
+    val k = key.toCommandKey() ?: return null
     return KeyStroke(
         key = k,
-        ctrl = isCtrlPressed,
-        alt = isAltPressed,
-        shift = isShiftPressed,
-        meta = isMetaPressed,
-        altGraph = awt?.isAltGraphDown == true,
-        typedCharacter = codePoint >= 0x20 && codePoint != 0x7F && !Character.isISOControl(codePoint),
+        ctrl = ctrl,
+        alt = alt,
+        shift = shift,
+        meta = meta,
+        altGraph = altGraph,
+        typedCharacter = codePoint >= 0x20 && codePoint != 0x7F && !Character.isISOControl(codePoint) && Character.isDefined(codePoint) &&
+            codePoint != 0xFFFF,
         imeComposing = imeComposing,
         textInputFocused = textInputFocused,
     )
