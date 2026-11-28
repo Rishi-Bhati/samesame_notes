@@ -1,0 +1,11 @@
+plugins {
+    alias(libs.plugins.samesame.desktop.application)
+}
+
+// Windows, menus and wiring only (desktop-app.md 3a rule 5); everything else comes from shared or platform modules.
+dependencies {
+    implementation(projects.core.ink)
+    implementation(projects.platform.desktop)
+    implementation(libs.compose.mp.material3)
+    implementation(libs.kotlinx.coroutines.core)
+}

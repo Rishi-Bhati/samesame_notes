@@ -1,0 +1,30 @@
+package org.samesame.notes.desktop
+
+import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
+import androidx.compose.ui.unit.dp
+import kotlin.system.exitProcess
+
+/**
+ * Desktop entry point.
+ * - no arguments: opens the main window;
+ * - `--smoke <page.ink>`: decodes the ink page through the shared core, prints a summary, exits (0 = ok).
+ */
+fun main(args: Array<String>) {
+    val graph = DesktopGraph.create()
+    if (args.firstOrNull() == SmokeCheck.FLAG) {
+        exitProcess(SmokeCheck(graph.files).run(args.drop(1), System.out, System.err))
+    }
+    application {
+        Window(
+            onCloseRequest = ::exitApplication,
+            title = APP_TITLE,
+            state = rememberWindowState(width = 1100.dp, height = 760.dp),
+        ) {
+            MainWindowContent(graph)
+        }
+    }
+}
+
+const val APP_TITLE = "SameSame notes"
