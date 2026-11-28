@@ -7,10 +7,10 @@ import org.jetbrains.compose.ComposeExtension
 import org.jetbrains.compose.desktop.DesktopExtension
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.compose.compiler.gradle.ComposeCompilerGradlePluginExtension
+import org.samesame.buildlogic.composeDesktopRuntime
 import org.samesame.buildlogic.configureKotlinJvm
 import org.samesame.buildlogic.library
 import org.samesame.buildlogic.libs
-import org.samesame.buildlogic.version
 
 /**
  * Compose Desktop application (`desktop:app`): Kotlin/JVM + JetBrains Compose, `main()` in
@@ -61,22 +61,10 @@ class DesktopApplicationConventionPlugin : Plugin<Project> {
         }
 
         dependencies {
-            add("implementation", "org.jetbrains.compose.desktop:${desktopRuntimeArtifact()}:${libs.version("composeMultiplatform")}")
+            add("implementation", composeDesktopRuntime(libs))
             add("testImplementation", libs.library("junit"))
             add("testImplementation", libs.library("truth"))
         }
-    }
-
-    /** Compose Desktop runtime (Skiko natives) for the OS/CPU building it; jpackage can't cross-build anyway. */
-    private fun desktopRuntimeArtifact(): String {
-        val os = System.getProperty("os.name").lowercase()
-        val arm = System.getProperty("os.arch").lowercase().let { it == "aarch64" || it == "arm64" }
-        val platform = when {
-            os.startsWith("windows") -> "windows"
-            os.startsWith("mac") -> "macos"
-            else -> "linux"
-        }
-        return "desktop-jvm-$platform-${if (arm) "arm64" else "x64"}"
     }
 
     /** `versionName = "…"` of the Android app, so both apps ship the same version. */

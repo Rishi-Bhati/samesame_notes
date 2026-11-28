@@ -113,6 +113,7 @@ androidx-ink-nativeloader = { module = "androidx.ink:ink-nativeloader", version.
 compose-mp-material3 = { module = "org.jetbrains.compose.material3:material3", version.ref = "composeMultiplatformMaterial3" }
 compose-mp-foundation = { module = "org.jetbrains.compose.foundation:foundation", version.ref = "composeMultiplatform" }
 compose-mp-ui = { module = "org.jetbrains.compose.ui:ui", version.ref = "composeMultiplatform" }
+compose-mp-runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "composeMultiplatform" }
 
 # Room + SQLite
 androidx-room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
@@ -191,4 +192,5 @@ samesame-hilt = { id = "samesame.hilt" }
 samesame-jvm-library = { id = "samesame.jvm.library" }
 samesame-kmp-library = { id = "samesame.kmp.library" }
 samesame-kmp-room = { id = "samesame.kmp.room" }
+samesame-kmp-compose = { id = "samesame.kmp.compose" }
 samesame-desktop-application = { id = "samesame.desktop.application" }
