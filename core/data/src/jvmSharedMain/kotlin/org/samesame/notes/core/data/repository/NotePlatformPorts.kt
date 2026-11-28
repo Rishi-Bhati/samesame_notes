@@ -33,3 +33,7 @@ interface NoteFileLinks {
 fun interface NotePins {
     fun isPinned(noteId: NoteId): Boolean
 }
+
+/** A note was asked to be locked while a widget shows it (a pinned note can't be locked). */
+class NotePinnedToWidgetException(val noteIds: List<NoteId>) :
+    IllegalStateException("${noteIds.size} note(s) are shown on a widget and can't be locked")
