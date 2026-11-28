@@ -5,10 +5,10 @@ All notable user-facing changes to SameSame notes are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 pre-release alpha versions.
 
-## Unreleased
+## 0.4.1-alpha (2026-11-29)
 
 Security and data-safety fixes from a full audit of the app. Nothing new to learn: everything works as before, with
-fewer ways to lose a note.
+fewer ways to lose a note. It installs over 0.4.0-alpha with the same signing key and keeps your notes.
 
 ### Security
 

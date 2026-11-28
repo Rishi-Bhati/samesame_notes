@@ -10,8 +10,8 @@ android {
 
     defaultConfig {
         applicationId = "org.samesame.notes"
-        versionCode = 9
-        versionName = "0.4.0-alpha"
+        versionCode = 10
+        versionName = "0.4.1-alpha"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

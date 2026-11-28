@@ -18,7 +18,7 @@ maintain fixes for older releases.
 
 - SameSame notes keeps notes on the device. The app declares the `INTERNET` permission only for the manual
   Check for updates in Settings, which sends one HTTPS request to the GitHub releases API when the user taps it;
-  notes are never sent anywhere. 0.4.0-alpha adds no new permissions: it declares the same set as 0.3.1-alpha.
+  notes are never sent anywhere. 0.4.1-alpha adds no new permissions: it declares the same set as 0.4.0-alpha and 0.3.1-alpha.
 - Note content is stored as files in the app's private storage; the database is a catalog and
   search index, not the note content itself.
 - A locked note is encrypted with AES-GCM, using a key derived from the user's password with
@@ -48,9 +48,9 @@ maintain fixes for older releases.
 - Dependency versions and checksums are pinned; the Gradle wrapper and the dependency
   verification metadata are committed and validated in continuous integration.
 
-## Security and bug audit after 0.4.0-alpha
+## Security and bug audit for 0.4.1-alpha
 
-After 0.4.0-alpha the whole app was audited again, block by block, for security issues and bugs. No critical or high
+For 0.4.1-alpha, the whole app was audited again, block by block, for security issues and bugs. No critical or high
 issues were found. Two medium issues were fixed: a read error could make the app save a locked note without its
 encryption, and a planted folder backup could overwrite a different note when restored. Low issues fixed include:
 
@@ -83,5 +83,5 @@ reviewed. The review found no critical or high issues. Two medium and five low i
 - Restoring a folder backup uses random temporary names and sanitised file names.
 
 Two low-impact recommendations were left for a later release: importing a note file that another app sends directly
-did not ask first, and changing the backup folder kept access to the old folder. Both are fixed after 0.4.0-alpha.
+did not ask first, and changing the backup folder kept access to the old folder. Both are fixed in 0.4.1-alpha.
 
