@@ -4,7 +4,6 @@ import androidx.room.RoomDatabase
 import androidx.room.execSQL
 import androidx.room.useWriterConnection
 import androidx.sqlite.SQLiteConnection
-import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.execSQL
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -38,15 +37,18 @@ class DatabaseMaintenance @Inject constructor(private val db: SameSameDatabase) 
         it.execSQL("PRAGMA wal_checkpoint(TRUNCATE)")
     }
 
-    /** Applies `secure_delete` to every connection the database opens. */
-    object SecureDeleteCallback : RoomDatabase.Callback() {
-        override fun onOpen(connection: SQLiteConnection) = connection.execSQL(SECURE_DELETE)
-        override fun onOpen(db: SupportSQLiteDatabase) {
-            db.query(SECURE_DELETE).close()
-        }
-    }
+    companion object {
+        internal const val SECURE_DELETE = "PRAGMA secure_delete = ON"
 
-    private companion object {
-        const val SECURE_DELETE = "PRAGMA secure_delete = ON"
+        /** Applies `secure_delete` to every connection the database opens. */
+        val SecureDeleteCallback: RoomDatabase.Callback get() = SecureDeleteOnOpen
     }
+}
+
+/**
+ * Runs `PRAGMA secure_delete = ON` on open. With a driver (every real database) Room calls the connection overload;
+ * Android also has the SupportSQLite overload, used when no driver is set (the Robolectric tests).
+ */
+internal expect object SecureDeleteOnOpen : RoomDatabase.Callback {
+    override fun onOpen(connection: SQLiteConnection)
 }

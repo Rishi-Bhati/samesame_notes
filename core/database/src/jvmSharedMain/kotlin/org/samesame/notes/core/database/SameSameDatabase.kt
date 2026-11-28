@@ -1,7 +1,9 @@
 package org.samesame.notes.core.database
 
+import androidx.room.ConstructedBy
 import androidx.room.Database
 import androidx.room.RoomDatabase
+import androidx.room.RoomDatabaseConstructor
 import androidx.room.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
@@ -42,6 +44,7 @@ import org.samesame.notes.core.database.entity.TagEntity
     version = 6,
     exportSchema = true,
 )
+@ConstructedBy(SameSameDatabaseConstructor::class)
 abstract class SameSameDatabase : RoomDatabase() {
     abstract fun noteDao(): NoteDao
     abstract fun folderDao(): FolderDao
@@ -147,4 +150,10 @@ abstract class SameSameDatabase : RoomDatabase() {
             "ALTER TABLE `notes` ADD COLUMN `kind` TEXT NOT NULL DEFAULT 'Text'",
         )
     }
+}
+
+/** Room KMP: the compiler generates the `actual` for each target (Android and desktop). */
+@Suppress("KotlinNoActualForExpect")
+expect object SameSameDatabaseConstructor : RoomDatabaseConstructor<SameSameDatabase> {
+    override fun initialize(): SameSameDatabase
 }
