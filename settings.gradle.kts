@@ -55,6 +55,8 @@ include(":core:database")
 include(":core:ink")
 include(":core:document")
 include(":core:data")
+include(":core:data-android")
+include(":core:export-api")
 include(":core:richtext")
 include(":core:export")
 include(":core:sdocx")
@@ -73,6 +75,7 @@ include(":feature:widgets")
 
 // Platform services: interfaces in platform:api, one implementation module per platform (desktop-app.md 3a).
 include(":platform:api")
+include(":platform:android")
 include(":platform:desktop")
 
 include(":desktop:app")

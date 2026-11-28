@@ -8,6 +8,8 @@ android {
 
 dependencies {
     api(projects.core.model)
+    // Formats, options, ExportSource and the engine interfaces (same package); NoteExporter implements them.
+    api(projects.core.exportApi)
     api(projects.core.ink)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.pdfbox.android)
