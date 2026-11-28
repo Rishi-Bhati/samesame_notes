@@ -105,10 +105,10 @@ fun CollapsingHeaderScaffold(
     val density = LocalDensity.current
     val statusBar = WindowInsets.statusBars.getTop(density)
     val collapsedPx = with(density) { CollapsedExtra.toPx() } + statusBar
-    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val screen = screenSizeDp()
     val expandedDp = expandedHeaderDp(
-        configuration.screenHeightDp.toFloat(),
-        landscape = configuration.screenWidthDp > configuration.screenHeightDp,
+        screen.height.toFloat(),
+        landscape = screen.width > screen.height,
     )
     // Proportion 0 (or a window too short for the big title): toolbar only, the title lives in the toolbar.
     val toolbarOnly = with(density) { expandedDp.dp.toPx() } <= collapsedPx

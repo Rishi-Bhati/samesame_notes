@@ -1,6 +1,5 @@
 package org.samesame.notes.core.designsystem.component
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
@@ -117,7 +116,7 @@ fun AppPushDrawer(
     // A horizontal drag anywhere over the content opens the drawer; vertical scrolling and taps are untouched because the
     // drag only starts after horizontal touch slop. Edge controls (the scroll bar strip) sit above the content and take their own touches.
     val contentSwipe = dragModifier
-    BackHandler(enabled = open) { scope.launch { state.close() } }
+    PlatformBackHandler(enabled = open) { scope.launch { state.close() } }
     Box(modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().then(contentSwipe).graphicsLayer { translationX = state.fraction.value * widthPx }) { content() }
         if (shown) {
