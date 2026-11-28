@@ -24,6 +24,11 @@ class NoteSmokeCheckTest {
         assertThat(text).contains("pages: 3")
         assertThat(text).contains("ink pages: 2")
         assertThat(text).contains("catalog db: OK")
+        assertThat(text).contains("repository import: OK")
+        assertThat(text).contains("repository list: OK (1 note, \"Desktop sample\")")
+        assertThat(text).contains("repository search \"document\": OK")
+        assertThat(text).contains("repository trash: OK")
+        assertThat(text).contains("repository restore: OK")
     }
 
     @Test fun badUsageMissingAndBrokenFilesFail() {

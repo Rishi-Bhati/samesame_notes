@@ -75,6 +75,12 @@ data class ImportSource(
     val open: () -> InputStream,
 ) {
     val label: String get() = displayName ?: path?.substringAfterLast('/').orEmpty()
+
+    companion object {
+        /** A picked document (Android Uri, desktop file) as an import source. */
+        fun of(ref: org.samesame.notes.platform.api.FileRef): ImportSource =
+            ImportSource(ref.displayName, ref.mimeType, ref.path, ref::openInput)
+    }
 }
 
 /** Why one file was not imported. */
