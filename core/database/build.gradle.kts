@@ -19,6 +19,9 @@ kotlin {
         getByName("desktopMain").dependencies {
             api(projects.platform.api)
         }
+        getByName("desktopTest").dependencies {
+            implementation(libs.kotlinx.serialization.json)
+        }
         // The DAO and migration tests run real Room on the JVM against Robolectric's SQLite (no driver set).
         getByName("androidHostTest").dependencies {
             implementation(libs.robolectric)
