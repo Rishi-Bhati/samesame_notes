@@ -17,3 +17,10 @@ internal actual fun screenSizeDp(): IntSize {
     val density = LocalDensity.current.density
     return IntSize((size.width / density).toInt(), (size.height / density).toInt())
 }
+
+internal actual val platformIsMac: Boolean = System.getProperty("os.name").orEmpty().lowercase().startsWith("mac")
+
+internal actual val horizontalResizePointerIcon: androidx.compose.ui.input.pointer.PointerIcon =
+    androidx.compose.ui.input.pointer.PointerIcon(java.awt.Cursor(java.awt.Cursor.E_RESIZE_CURSOR))
+
+internal actual val platformDialogStyle: DialogStyle = DialogStyle.Centred
