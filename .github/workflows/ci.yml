@@ -57,7 +57,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y rpm fakeroot
 
       - name: Desktop tests
-        run: ./gradlew :core:ink:desktopTest :core:designsystem:desktopTest :platform:desktop:test :desktop:app:test
+        run: ./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :platform:desktop:test :desktop:app:test
 
       - name: Build packages
         run: ./gradlew :desktop:app:createDistributable :desktop:app:packageDeb :desktop:app:packageRpm

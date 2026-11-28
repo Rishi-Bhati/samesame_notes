@@ -58,3 +58,9 @@ suspend fun renderFirstPagePreview(source: ExportSource, targetWidthPx: Int, dar
             null
         }
     }
+
+/** [renderFirstPagePreview] as the [org.samesame.notes.core.export.NotePreviewRenderer] the repository is given. */
+object AndroidNotePreviewRenderer : org.samesame.notes.core.export.NotePreviewRenderer {
+    override suspend fun renderFirstPage(source: ExportSource, targetWidthPx: Int, darkTheme: Boolean): ByteArray? =
+        renderFirstPagePreview(source, targetWidthPx, darkTheme)
+}

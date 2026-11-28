@@ -31,11 +31,12 @@ class KmpLibraryConventionPlugin : Plugin<Project> {
 
         extensions.configure<KotlinMultiplatformExtension> {
             (this as ExtensionAware).extensions.configure<KotlinMultiplatformAndroidLibraryTarget>("android") {
-                namespace = "org.samesame.notes." + path.removePrefix(":").replace(':', '.')
+                namespace = "org.samesame.notes." + path.removePrefix(":").replace(':', '.').replace("-", "")
                 compileSdk = libs.version("compileSdk").toInt()
                 minSdk = libs.version("minSdk").toInt()
                 compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
-                withHostTest {}
+                // Same as the Android library convention: host tests see merged assets (e.g. pdfbox-android's).
+                withHostTest { isIncludeAndroidResources = true }
                 withDeviceTest { instrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
             }
             jvm("desktop") {

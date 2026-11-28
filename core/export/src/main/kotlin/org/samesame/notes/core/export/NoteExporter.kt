@@ -25,19 +25,11 @@ import org.samesame.notes.core.model.document.PageSpec
 import org.samesame.notes.core.model.files.ZipEntryNames
 import java.io.OutputStream
 
-/** The note could not be exported because rendering it ran out of memory. */
-class ExportTooLargeException(cause: Throwable) : java.io.IOException("Note is too large to export", cause)
-
-/** A format implemented outside this module (SSNOTE by the repository, SDOCX by the importer/exporter agent). */
-fun interface FormatExporter {
-    suspend fun export(source: ExportSource, options: ExportOptions, out: OutputStream): ExportTarget
-}
-
 /**
  * Renders a note into one of the [ExportFormat]s. Stateless apart from the registry of external
  * formats; safe to share. Rendering runs on `Dispatchers.Default`.
  */
-class NoteExporter(private val context: Context? = null) {
+class NoteExporter(private val context: Context? = null) : NoteExportEngine {
     private val external = HashMap<ExportFormat, FormatExporter>()
 
     /**
@@ -52,7 +44,7 @@ class NoteExporter(private val context: Context? = null) {
      * render in memory fails with [ExportTooLargeException] (an IOException, which callers report like any failed export)
      * instead of an OutOfMemoryError that nothing catches.
      */
-    suspend fun export(source: ExportSource, format: ExportFormat, options: ExportOptions, out: OutputStream): ExportTarget =
+    override suspend fun export(source: ExportSource, format: ExportFormat, options: ExportOptions, out: OutputStream): ExportTarget =
         try {
             exportUnchecked(source, format, options, out)
         } catch (e: OutOfMemoryError) {

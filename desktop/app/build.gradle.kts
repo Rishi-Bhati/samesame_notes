@@ -8,6 +8,7 @@ dependencies {
     implementation(projects.core.ink)
     implementation(projects.core.document)
     implementation(projects.core.database)
+    implementation(projects.core.data)
     implementation(projects.platform.desktop)
     implementation(libs.compose.mp.material3)
     implementation(libs.kotlinx.coroutines.core)
