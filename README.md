@@ -286,12 +286,20 @@ library for Linux x86-64 and Apple silicon macOS, and the database tests use the
 (`./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest`; `testDebugUnitTest`
 includes them, plus the Robolectric database tests). Tests that need Android itself stay instrumented.
 
+`core:designsystem` is Compose Multiplatform too (theme, tokens, type, components; `./gradlew
+:core:designsystem:desktopTest` renders components headlessly). The One UI icons it uses are listed in
+`core/designsystem/oui-icons.txt`: Android loads them from the icon library as before, and the build converts the
+same vector drawables to Compose `ImageVector` code for the desktop. To use another library icon, add its drawable
+name to that file and use `OuiIcon.<Name>`.
+
 ### Desktop (preview, Linux first)
 
 ```bash
 ./gradlew :desktop:app:run                                       # open the desktop window
 ./gradlew :desktop:app:run --args="--smoke /abs/path/page.ink"   # decode an ink page with the shared core and exit
 ./gradlew :desktop:app:run --args="--smoke-note /abs/path/note.ssnote"   # open a note + temp catalog DB, then exit
+./gradlew :desktop:app:run --args="--gallery"                    # design-system gallery window (light/dark switch)
+./gradlew :desktop:app:run --args="--gallery-png /abs/out/dir"   # gallery pages as PNGs, light and dark, no window
 ./gradlew :desktop:app:createDistributable                       # self-contained app image with its own runtime
 ./gradlew :desktop:app:packageDeb :desktop:app:packageRpm        # needs dpkg-deb / rpmbuild (built in CI)
 desktop/packaging/linux/build-appimage.sh <appimagetool> <version>   # AppImage from the app image
@@ -323,7 +331,7 @@ file.
 ```
 app                  Application, activities, navigation graph
 core/model           Domain types and product limits (pure Kotlin, JVM tests)
-core/designsystem    Theme, colours, icons and shared components
+core/designsystem    Theme, colours, icons and shared components (Android + desktop)
 core/database        Room catalog: notes, nested folders, tags, FTS search index
 core/document        Note bundle format (.ssnote) and the atomic file store
 core/ink             Pen catalog, brushes, stroke codec, erasers, lasso and transforms
@@ -342,7 +350,7 @@ feature/camera       In-app camera sheet for inserting photos
 feature/widgets      Home screen widgets: note creator, note, notes, and quick capture
 platform/api         Platform service interfaces (app directories, file access) in plain Kotlin types
 platform/desktop     Desktop implementations of platform/api
-desktop/app          Desktop app (Compose Multiplatform): window, wiring, --smoke and --smoke-note checks
+desktop/app          Desktop app (Compose Multiplatform): window, wiring, --smoke/--smoke-note checks, design-system gallery
 ```
 
 ## Architecture notes
