@@ -280,7 +280,20 @@ In Android Studio, open the project folder; the wrapper and `local.properties` a
 ./gradlew lint                                 # Android lint
 ```
 
-Ink strokes and brushes use a native library, so tests that create them must be instrumented tests.
+Ink strokes and brushes use a native library. `core:ink` is a Kotlin Multiplatform module, and its stroke tests run
+on the desktop JVM, where androidx.ink bundles the library for Linux x86-64 and Apple silicon macOS
+(`./gradlew :core:ink:desktopTest`; `testDebugUnitTest` includes them). Tests that need Android itself stay
+instrumented.
+
+### Desktop (preview, Linux first)
+
+```bash
+./gradlew :desktop:app:run                                       # open the desktop window
+./gradlew :desktop:app:run --args="--smoke /abs/path/page.ink"   # decode an ink page with the shared core and exit
+./gradlew :desktop:app:createDistributable                       # self-contained app image with its own runtime
+./gradlew :desktop:app:packageDeb :desktop:app:packageRpm        # needs dpkg-deb / rpmbuild (built in CI)
+desktop/packaging/linux/build-appimage.sh <appimagetool> <version>   # AppImage from the app image
+```
 
 ### Dependencies
 
@@ -300,6 +313,7 @@ file.
 | Locking | PBKDF2-HMAC-SHA256 key wrapping and AES-GCM, with optional biometrics backed by an Android Keystore key |
 | Dependency injection | Hilt (KSP) |
 | Build | Gradle 9.8.1 wrapper, Android Gradle Plugin 9.4.1 with built-in Kotlin, convention plugins in `build-logic/` |
+| Desktop | Compose Multiplatform 1.12.2 (Compose Desktop, jpackage), shared modules via Kotlin Multiplatform |
 | Platform | minSdk 26 (Android 8.0), compile and target SDK 37 |
 
 ## Project structure
@@ -324,6 +338,9 @@ feature/share        Share sheet, save-as-file dialog and transfer progress
 feature/textdoc      Text and Markdown editor for files from other apps, with its Save dialog
 feature/camera       In-app camera sheet for inserting photos
 feature/widgets      Home screen widgets: note creator, note, notes, and quick capture
+platform/api         Platform service interfaces (app directories, file access) in plain Kotlin types
+platform/desktop     Desktop implementations of platform/api
+desktop/app          Desktop app (Compose Multiplatform): window, wiring, --smoke check
 ```
 
 ## Architecture notes
