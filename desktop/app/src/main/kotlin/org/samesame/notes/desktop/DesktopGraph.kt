@@ -38,6 +38,7 @@ import org.samesame.notes.core.export.ExportSource
 import org.samesame.notes.core.export.ExportTarget
 import org.samesame.notes.core.export.NoteExportEngine
 import org.samesame.notes.nativeprobe.api.ContentHasher
+import org.samesame.notes.nativesearch.api.NoteSearchIndex
 import org.samesame.notes.core.commands.CommandRegistry
 import org.samesame.notes.core.commands.DefaultCommandRegistry
 import org.samesame.notes.core.commands.HostOs
@@ -97,6 +98,14 @@ class DesktopGraph(
 
     /** BLAKE3 content hash: the Rust implementation when it loads, else pure Kotlin (never crashes the app). */
     val contentHasher: ContentHasher by lazy { ContentHasherSelection.select() }
+
+    private val noteSearchIndexLazy = lazy {
+        appDirs.ensureCreated()
+        NoteSearchIndexSelection.select(File(appDirs.cacheDir, "search-index").toPath())
+    }
+
+    /** Full-text search index: Rust/Tantivy when it loads, else pure Kotlin fallback. */
+    val noteSearchIndex: NoteSearchIndex by noteSearchIndexLazy
 
     private val databaseLazy = lazy { SameSameDatabases.desktopDatabase(appDirs) }
 
@@ -199,8 +208,9 @@ class DesktopGraph(
         if (os == HostOs.Linux) UnixSocketSingleInstance(File(appDirs.runtimeDir, "instance.sock").toPath()) else NoSingleInstance
     }
 
-    /** Closes what the graph opened (the database), for smoke runs and tests. */
+    /** Closes what the graph opened (search index and database), for smoke runs and tests. */
     fun close() {
+        if (noteSearchIndexLazy.isInitialized()) noteSearchIndex.close()
         if (databaseLazy.isInitialized()) database.close()
     }
 

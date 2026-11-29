@@ -61,7 +61,7 @@ jobs:
           cargo --version
 
       - name: Desktop tests
-        run: ./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :feature:lock:desktopTest :feature:share:desktopTest :feature:notes:desktopTest :feature:textdoc:desktopTest :feature:files:desktopTest :feature:settings:desktopTest :core:commands:test :platform:desktop:test :desktop:gallery:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test
+        run: ./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :feature:lock:desktopTest :feature:share:desktopTest :feature:notes:desktopTest :feature:textdoc:desktopTest :feature:files:desktopTest :feature:settings:desktopTest :core:commands:test :platform:desktop:test :desktop:gallery:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test :native:search-api:test :native:search-rust:test :native:search-kotlin:test
 
   desktop-linux:
     name: Desktop (Linux x64)
@@ -105,7 +105,7 @@ jobs:
           "$HOME/.cargo/bin/cargo" --version
 
       - name: Native crates tests
-        run: cd native && cargo test --release -j 2
+        run: cd native && cargo test --release -j 2 && cargo test -p ss_search --release -j 2
 
       - name: Build packages (JBR 21, deb, rpm, AppImage)
         run: ./gradlew :desktop:app:createDistributable :desktop:app:packageDeb :desktop:app:packageRpm :desktop:app:packageAppImage
@@ -141,16 +141,23 @@ jobs:
 
           # Rust native libraries (loaded from the jar by our own loader): same glibc floor, and the packaged
           # launcher plus the AppImage must load them (falls back to Kotlin otherwise, which --smoke-native rejects).
-          SO=native/target/release/libss_probe.so
-          echo "libss_probe.so: $(objdump -T "$SO" | grep -oE "GLIBC_[0-9.]+" | sort -uV | tail -n 1)"
-          NMAX=$(objdump -T "$SO" | grep -oE "GLIBC_[0-9.]+" | sort -uV | tail -n 1)
-          [ "$(printf "%s\nGLIBC_2.31\n" "$NMAX" | sort -V | tail -n 1)" = "GLIBC_2.31" ]
+          for SO in native/target/release/libss_probe.so native/target/release/libss_search.so; do
+            echo "$SO: $(objdump -T "$SO" | grep -oE "GLIBC_[0-9.]+" | sort -uV | tail -n 1)"
+            NMAX=$(objdump -T "$SO" | grep -oE "GLIBC_[0-9.]+" | sort -uV | tail -n 1)
+            [ "$(printf "%s\nGLIBC_2.31\n" "$NMAX" | sort -V | tail -n 1)" = "GLIBC_2.31" ]
+          done
           desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes --smoke-native | tee smoke-native.txt
           grep -q "^native: OK$" smoke-native.txt
           grep -q "^bound: rust$" smoke-native.txt
           APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE" --smoke-native | tee smoke-native-appimage.txt
           grep -q "^native: OK$" smoke-native-appimage.txt
           grep -q "^bound: rust$" smoke-native-appimage.txt
+          desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes --smoke-search | tee smoke-search.txt
+          grep -q "^search: OK$" smoke-search.txt
+          grep -q "^bound: rust$" smoke-search.txt
+          APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE" --smoke-search | tee smoke-search-appimage.txt
+          grep -q "^search: OK$" smoke-search-appimage.txt
+          grep -q "^bound: rust$" smoke-search-appimage.txt
           # Main-window shell without a display: layouts, menus from the registry, F6 order, window-state restore.
           desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes --smoke-window | tee smoke-window.txt
           grep -q "^window: OK$" smoke-window.txt
