@@ -84,6 +84,8 @@ include(":feature:files")
 include(":feature:files-android")
 include(":feature:textdoc")
 include(":feature:textdoc-android")
+include(":feature:palette")
+include(":feature:onboarding")
 include(":feature:widgets")
 
 // Platform services: interfaces in platform:api, one implementation module per platform (desktop-app.md 3a).
