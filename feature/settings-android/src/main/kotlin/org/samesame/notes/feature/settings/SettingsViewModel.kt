@@ -18,15 +18,9 @@ import javax.inject.Inject
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
-    private val repository: AppSettingsRepository,
+    repository: AppSettingsRepository,
     private val fonts: CustomFontRepository,
-) : ViewModel() {
-    val settings: StateFlow<AppSettings> =
-        repository.settings.stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
-
-    fun update(transform: (AppSettings) -> AppSettings) {
-        viewModelScope.launch { repository.update(transform) }
-    }
+) : SettingsStateHolder(repository) {
 
     val fontBusy = fonts.busy
     private val _fontErrors = MutableSharedFlow<Int>(extraBufferCapacity = 1)

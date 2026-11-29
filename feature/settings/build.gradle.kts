@@ -1,15 +1,7 @@
 plugins {
-    alias(libs.plugins.samesame.android.feature)
+    alias(libs.plugins.samesame.kmp.feature)
 }
 
-android {
-    namespace = "org.samesame.notes.feature.settings"
-}
-
-dependencies {
-    implementation(projects.feature.lockAndroid)
-    implementation(projects.feature.shareAndroid)
-    implementation(libs.androidx.activity.compose)
-    implementation(libs.androidx.work.runtime)
-    implementation(libs.kotlinx.serialization.json)
-}
+// Shared half of Settings: SettingsStateHolder (the app settings and their update), the update check (GitHub release
+// parsing + version compare), the bulk import/export models. Android-only here: custom-font import (Uri), backup
+// scheduling (WorkManager), bulk import/export through SAF, and all pages (feature:settings-android).

@@ -67,7 +67,7 @@ fun parseLatestRelease(json: String): LatestRelease? {
 }
 
 /** An https link to a page of this repository on github.com: no userinfo, no port, no dot segments, nothing after the path but query. */
-internal fun isRepoReleaseUrl(raw: String): Boolean {
+fun isRepoReleaseUrl(raw: String): Boolean {
     val uri = runCatching { java.net.URI(raw) }.getOrNull() ?: return false
     if (uri.scheme != "https" || uri.host != "github.com") return false
     if (uri.rawUserInfo != null || uri.port != -1) return false
