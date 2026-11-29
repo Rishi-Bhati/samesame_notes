@@ -31,6 +31,8 @@ import kotlin.system.exitProcess
  *   over the desktop repository graph, drives them with the note and prints `features: OK`, exits (0 = ok);
  * - `--smoke-native`: loads the Rust probe and checks the content hasher, exits (0 = ok);
  * - `--smoke-search`: indexes 3 docs via DesktopGraph.noteSearchIndex, queries them, exits (0 = ok);
+ * - `--smoke-hotkey`: prints global-shortcut availability, registers and unregisters the quick-note chord,
+ *   exits (0 = ok, also when the session is unsupported);
  * - `--smoke-window`: renders the window shells headlessly and checks layouts, menus, F6 order and window-state
  *   restore, exits (0 = ok);
  * - `--gallery`: opens the design-system gallery window (tokens, type, components, icons; light/dark switch);
@@ -43,6 +45,7 @@ fun main(args: Array<String>) {
         FeaturesSmokeCheck.FLAG -> exitProcess(FeaturesSmokeCheck(DesktopGraph.create().files).run(args.drop(1), System.out, System.err))
         SmokeNativeCheck.FLAG -> exitProcess(SmokeNativeCheck(DesktopGraph.create()).run(System.out, System.err))
         SmokeSearchCheck.FLAG -> exitProcess(SmokeSearchCheck(DesktopGraph.create().files).run(System.out, System.err))
+        HotkeySmokeCheck.FLAG -> exitProcess(HotkeySmokeCheck(DesktopGraph.create()).run(System.out, System.err))
         WindowSmokeCheck.FLAG -> exitProcess(WindowSmokeCheck.run(System.out, System.err))
         GalleryPng.FLAG -> {
             val code = GalleryPng.run(args.drop(1), System.out, System.err)

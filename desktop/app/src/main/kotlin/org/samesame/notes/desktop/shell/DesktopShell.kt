@@ -65,6 +65,12 @@ class DesktopShell(
 
     private val subscriptions = ArrayList<AutoCloseable>()
 
+    /** The live quick-note shortcut while the desktop setting is on (desktop-ux.md 5.4). */
+    private val quickNoteHotkey = QuickNoteHotkeyController(
+        hotkeys = graph.globalHotkeys,
+        onPressed = { EventQueue.invokeLater { handle(LaunchRequest(quickNote = true)) } },
+    )
+
     val dark: Boolean get() = appSettings.themeMode.isDark(systemDark)
 
     val chromeDensity: ChromeDensity
@@ -79,13 +85,20 @@ class DesktopShell(
     fun start() {
         subscriptions += graph.themeSource.observe { dark -> ui { systemDark = dark } }
         subscriptions += graph.reduceMotionSource.observe { reduce -> ui { reduceMotion = reduce } }
-        subscriptions += graph.desktopSettings.observe { s -> ui { desktopSettings = s } }
+        subscriptions += graph.desktopSettings.observe { s -> ui { desktopSettings = s; syncQuickNoteHotkey(s) } }
         subscriptions += registry.addChangeListener { commandsVersion++ }
+        syncQuickNoteHotkey(desktopSettings)
     }
 
     fun stop() {
+        quickNoteHotkey.stop()
         subscriptions.forEach { runCatching { it.close() } }
         subscriptions.clear()
+    }
+
+    /** Registers/unregisters the quick-note chord when the desktop setting changes; the action is `--quick-note`. */
+    private fun syncQuickNoteHotkey(settings: DesktopSettings) {
+        quickNoteHotkey.sync(settings.quickNoteHotkey)
     }
 
     private fun ui(block: () -> Unit) = if (EventQueue.isDispatchThread()) block() else EventQueue.invokeLater(block)

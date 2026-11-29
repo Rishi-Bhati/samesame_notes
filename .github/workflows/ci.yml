@@ -61,7 +61,7 @@ jobs:
           cargo --version
 
       - name: Desktop tests
-        run: ./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :feature:lock:desktopTest :feature:share:desktopTest :feature:notes:desktopTest :feature:textdoc:desktopTest :feature:files:desktopTest :feature:settings:desktopTest :core:commands:test :platform:desktop:test :desktop:gallery:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test :native:search-api:test :native:search-rust:test :native:search-kotlin:test
+        run: ./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :feature:lock:desktopTest :feature:share:desktopTest :feature:notes:desktopTest :feature:textdoc:desktopTest :feature:files:desktopTest :feature:settings:desktopTest :core:commands:test :platform:api:desktopTest :platform:desktop:test :desktop:gallery:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test :native:search-api:test :native:search-rust:test :native:search-kotlin:test :native:hotkey-rust:test
 
   desktop-linux:
     name: Desktop (Linux x64)
@@ -161,6 +161,9 @@ jobs:
           # Main-window shell without a display: layouts, menus from the registry, F6 order, window-state restore.
           desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes --smoke-window | tee smoke-window.txt
           grep -q "^window: OK$" smoke-window.txt
+          # Global quick-note hotkey: prints availability, registers + unregisters (exit 0 also when unsupported/headless).
+          desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes --smoke-hotkey | tee smoke-hotkey.txt
+          grep -q "^hotkey: OK$" smoke-hotkey.txt
           # Shared feature state holders (notes list, search, lock, settings) over the desktop repository graph.
           desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes \
             --smoke-features "$GITHUB_WORKSPACE/core/document/src/desktopTest/resources/fixtures/ssnote/sample.ssnote" | tee smoke-features.txt

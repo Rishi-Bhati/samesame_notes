@@ -92,6 +92,7 @@ include(":native:probe-kotlin")
 include(":native:search-api")
 include(":native:search-rust")
 include(":native:search-kotlin")
+include(":native:hotkey-rust")
 
 include(":desktop:gallery")
 include(":desktop:app")

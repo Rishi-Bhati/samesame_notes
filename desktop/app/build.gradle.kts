@@ -26,6 +26,7 @@ dependencies {
     implementation(projects.native.searchApi)
     implementation(projects.native.searchRust)
     implementation(projects.native.searchKotlin)
+    implementation(projects.native.hotkeyRust)
     implementation(libs.compose.mp.material3)
     implementation(libs.kotlinx.coroutines.core)
     // Dispatchers.Main for the shared ViewModels (viewModelScope); the Android app gets it from coroutines-android.

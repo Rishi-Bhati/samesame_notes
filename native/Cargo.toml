@@ -1,5 +1,5 @@
 [workspace]
-members = ["ss_probe", "ss_search"]
+members = ["ss_probe", "ss_search", "ss_hotkey"]
 resolver = "2"
 
 [profile.release]
