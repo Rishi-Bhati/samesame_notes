@@ -38,6 +38,8 @@ import org.samesame.notes.core.export.ExportSource
 import org.samesame.notes.core.export.ExportTarget
 import org.samesame.notes.core.export.NoteExportEngine
 import org.samesame.notes.nativeprobe.api.ContentHasher
+import org.samesame.notes.core.render.StrokeRenderer
+import org.samesame.notes.core.render.skia.SkiaStrokeRenderer
 import org.samesame.notes.nativesearch.api.NoteSearchIndex
 import org.samesame.notes.core.commands.CommandRegistry
 import org.samesame.notes.core.commands.DefaultCommandRegistry
@@ -171,6 +173,9 @@ class DesktopGraph(
     val importService: NoteImportService by lazy { NoteImportService(noteRepository, appDirs) }
 
     val transferService: NoteTransferService by lazy { NoteTransferService(noteRepository, appDirs) }
+
+    /** Ink renderer for pages, previews and the editor canvas: Skia (core:render-skia). One line to swap. */
+    val strokeRenderer: StrokeRenderer by lazy { SkiaStrokeRenderer() }
 
     /** All commands, the keymap for this OS and the handlers screens bind (menus, palette, tooltips read it). */
     val commands: CommandRegistry by lazy { DefaultCommandRegistry(os) }

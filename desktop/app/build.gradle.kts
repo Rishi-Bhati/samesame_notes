@@ -12,6 +12,7 @@ dependencies {
     implementation(projects.core.data)
     implementation(projects.core.commands)
     implementation(projects.core.model)
+    implementation(projects.core.renderSkia)
     implementation(projects.platform.desktop)
     // Shared halves of the feature modules (state holders and logic); the screens are built on these (U3, U5).
     implementation(projects.feature.notes)
