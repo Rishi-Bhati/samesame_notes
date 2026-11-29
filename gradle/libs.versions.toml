@@ -11,11 +11,12 @@ composeMultiplatform = "1.12.2"
 # The Material 3 version Compose Multiplatform 1.12.2 pins (ComposeBuildConfig.composeMaterial3Version).
 composeMultiplatformMaterial3 = "1.9.0"
 # Desktop packaging tools (the only place to change them; build-logic DesktopPackaging.kt reads these).
-# Pinned JCEF-free JetBrains Runtime 21 SDK ("jbrsdk", linux-x64) for jlink + jpackage. The sha256 is of
-# jbrsdk-<jbrVersion>-linux-x64-<jbrBuild>.tar.gz (JetBrains publish a .checksum file with its sha512).
+# Pinned JCEF-free JetBrains Runtime 21 SDK ("jbrsdk", linux-x64 / windows-x64) for jlink + jpackage.
+# Checksums come from JetBrains' published .checksum files (SHA-512 for windows-x64; SHA-256 for linux-x64).
 jbrVersion = "21.0.11"
 jbrBuild = "b1163.125"
 jbrLinuxX64Sha256 = "255e47175863ed7be108da3eae3133e8f1a78eff47f938d447acec11a5556b14"
+jbrWindowsX64Sha512 = "0442a85fb203a70879701396df5f1bb347332ac680c511f078de17d4861c91fe8075115f6a9d3325f07e083f36eb6a9f532a07cab541a8649703d900dfc04022"
 # The JBR API jar Compose Multiplatform 1.12.2 already depends on (custom title bar, window move).
 jbrApi = "1.9.0"
 # appimagetool release (appimagetool-x86_64.AppImage) and the AppImage type2 runtime it embeds, both pinned so the
