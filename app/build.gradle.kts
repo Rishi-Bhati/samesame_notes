@@ -48,7 +48,7 @@ dependencies {
     implementation(projects.feature.composer)
     implementation(projects.feature.settings)
     implementation(projects.feature.files)
-    implementation(projects.feature.share)
+    implementation(projects.feature.shareAndroid)
     implementation(projects.feature.textdoc)
     implementation(projects.feature.widgets)
 

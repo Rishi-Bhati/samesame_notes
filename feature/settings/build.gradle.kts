@@ -8,7 +8,7 @@ android {
 
 dependencies {
     implementation(projects.feature.lockAndroid)
-    implementation(projects.feature.share)
+    implementation(projects.feature.shareAndroid)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.work.runtime)
     implementation(libs.kotlinx.serialization.json)

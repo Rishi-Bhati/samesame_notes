@@ -1,11 +1,6 @@
 plugins {
-    alias(libs.plugins.samesame.android.feature)
+    alias(libs.plugins.samesame.kmp.feature)
 }
 
-android {
-    namespace = "org.samesame.notes.feature.share"
-}
-
-dependencies {
-    implementation(libs.androidx.activity.compose)
-}
+// Shared half of sharing/exporting notes: TransferRequest and the transfer state holder. The share sheet, SAF pickers,
+// FileProvider and dialogs are Android-only (feature:share-android).
