@@ -89,6 +89,7 @@ include(":platform:desktop")
 include(":native:probe-api")
 include(":native:probe-rust")
 include(":native:probe-kotlin")
+include(":native:hotkey-rust")
 
 include(":desktop:gallery")
 include(":desktop:app")
