@@ -14,6 +14,9 @@ import androidx.compose.ui.input.key.Key as CKey
 /** Compose key -> [Key] (null for keys no command uses, e.g. lone modifiers). */
 fun CKey.toCommandKey(): Key? = keyMap[this]
 
+/** [Key] -> the main Compose key for it (not the number pad), e.g. for macOS menu accelerators. */
+fun Key.toComposeKey(): CKey? = reverseKeyMap[this]
+
 /**
  * This key-down event as a [KeyStroke] for `CommandRegistry.dispatch` (null when the key is not mappable). AltGr is
  * read from the AWT event; [textInputFocused] and [imeComposing] come from the caller (the focused field knows).
@@ -81,3 +84,5 @@ private val keyMap: Map<CKey, Key> = buildMap {
     val f = listOf(CKey.F1, CKey.F2, CKey.F3, CKey.F4, CKey.F5, CKey.F6, CKey.F7, CKey.F8, CKey.F9, CKey.F10, CKey.F11, CKey.F12)
     f.forEachIndexed { i, c -> put(c, Key.entries[Key.F1.ordinal + i]) }
 }
+
+private val reverseKeyMap: Map<Key, CKey> = buildMap { keyMap.forEach { (c, k) -> if (k !in this) put(k, c) } }

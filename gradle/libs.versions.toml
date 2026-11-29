@@ -16,6 +16,8 @@ composeMultiplatformMaterial3 = "1.9.0"
 jbrVersion = "21.0.11"
 jbrBuild = "b1163.125"
 jbrLinuxX64Sha256 = "255e47175863ed7be108da3eae3133e8f1a78eff47f938d447acec11a5556b14"
+# The JBR API jar Compose Multiplatform 1.12.2 already depends on (custom title bar, window move).
+jbrApi = "1.9.0"
 # appimagetool release (appimagetool-x86_64.AppImage) and the AppImage type2 runtime it embeds, both pinned so the
 # AppImage build never fetches an unpinned "continuous" runtime.
 appimagetool = "1.9.1"
@@ -127,6 +129,7 @@ androidx-ink-nativeloader = { module = "androidx.ink:ink-nativeloader", version.
 compose-mp-material3 = { module = "org.jetbrains.compose.material3:material3", version.ref = "composeMultiplatformMaterial3" }
 compose-mp-foundation = { module = "org.jetbrains.compose.foundation:foundation", version.ref = "composeMultiplatform" }
 compose-mp-ui = { module = "org.jetbrains.compose.ui:ui", version.ref = "composeMultiplatform" }
+jbr-api = { module = "org.jetbrains.runtime:jbr-api", version.ref = "jbrApi" }
 compose-mp-runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "composeMultiplatform" }
 
 # Room + SQLite
