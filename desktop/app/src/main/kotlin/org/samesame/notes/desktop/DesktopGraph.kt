@@ -45,6 +45,7 @@ import org.samesame.notes.platform.api.AppDirs
 import org.samesame.notes.platform.api.DesktopSettingsStore
 import org.samesame.notes.platform.api.DeviceClock
 import org.samesame.notes.platform.api.FileAccess
+import org.samesame.notes.platform.api.GlobalHotkeys
 import org.samesame.notes.platform.api.KeyVault
 import org.samesame.notes.platform.api.ReduceMotionSource
 import org.samesame.notes.platform.api.SingleInstance
@@ -97,6 +98,9 @@ class DesktopGraph(
 
     /** BLAKE3 content hash: the Rust implementation when it loads, else pure Kotlin (never crashes the app). */
     val contentHasher: ContentHasher by lazy { ContentHasherSelection.select() }
+
+    /** Global shortcuts (R4): the Rust backend when the session supports it, else the always-Unsupported fallback. */
+    val globalHotkeys: GlobalHotkeys by lazy { GlobalHotkeysSelection.select() }
 
     private val databaseLazy = lazy { SameSameDatabases.desktopDatabase(appDirs) }
 

@@ -24,6 +24,10 @@ import org.samesame.notes.desktop.titlebar.TitleBarIntegration
 import org.samesame.notes.desktop.titlebar.TitleBarMode
 import org.samesame.notes.platform.api.ChromeDensityChoice
 import org.samesame.notes.platform.api.DesktopSettings
+import org.samesame.notes.platform.api.HotkeyOs
+import org.samesame.notes.platform.api.QuickNoteHotkey
+import org.samesame.notes.platform.api.Registration
+import org.samesame.notes.platform.api.current
 import java.awt.EventQueue
 import java.io.File
 
@@ -65,6 +69,9 @@ class DesktopShell(
 
     private val subscriptions = ArrayList<AutoCloseable>()
 
+    /** The live quick-note shortcut while the desktop setting is on (desktop-ux.md 5.4); null when off/unsupported. */
+    private var quickNoteHotkey: Registration? = null
+
     val dark: Boolean get() = appSettings.themeMode.isDark(systemDark)
 
     val chromeDensity: ChromeDensity
@@ -79,13 +86,31 @@ class DesktopShell(
     fun start() {
         subscriptions += graph.themeSource.observe { dark -> ui { systemDark = dark } }
         subscriptions += graph.reduceMotionSource.observe { reduce -> ui { reduceMotion = reduce } }
-        subscriptions += graph.desktopSettings.observe { s -> ui { desktopSettings = s } }
+        subscriptions += graph.desktopSettings.observe { s -> ui { desktopSettings = s; syncQuickNoteHotkey(s) } }
         subscriptions += registry.addChangeListener { commandsVersion++ }
+        syncQuickNoteHotkey(desktopSettings)
     }
 
     fun stop() {
+        quickNoteHotkey?.let { runCatching { it.unregister() } }
+        quickNoteHotkey = null
         subscriptions.forEach { runCatching { it.close() } }
         subscriptions.clear()
+    }
+
+    /** Registers/unregisters the quick-note chord when the desktop setting changes; the action is `--quick-note`. */
+    private fun syncQuickNoteHotkey(settings: DesktopSettings) {
+        if (settings.quickNoteHotkey) {
+            if (quickNoteHotkey != null) return
+            quickNoteHotkey = runCatching {
+                graph.globalHotkeys.register(QuickNoteHotkey.defaultChord(HotkeyOs.current())) {
+                    EventQueue.invokeLater { handle(LaunchRequest(quickNote = true)) }
+                }
+            }.onFailure { System.err.println("quick-note hotkey unavailable: ${it.message}") }.getOrNull()
+        } else {
+            quickNoteHotkey?.let { runCatching { it.unregister() } }
+            quickNoteHotkey = null
+        }
     }
 
     private fun ui(block: () -> Unit) = if (EventQueue.isDispatchThread()) block() else EventQueue.invokeLater(block)
