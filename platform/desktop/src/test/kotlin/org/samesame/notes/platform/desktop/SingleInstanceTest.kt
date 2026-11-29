@@ -23,6 +23,7 @@ class SingleInstanceTest {
         assertThat(got.poll(5, TimeUnit.SECONDS)).containsExactly("--new-note")
         assertThat(UnixSocketSingleInstance(sock).acquire(listOf("/tmp/a b.ssnote", "ünï"))).isFalse()
         assertThat(got.poll(5, TimeUnit.SECONDS)).containsExactly("/tmp/a b.ssnote", "ünï").inOrder()
+        assertThat(java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(sock.parent))).isEqualTo("rwx------")
         first.release()
         assertThat(Files.exists(sock)).isFalse()
     }

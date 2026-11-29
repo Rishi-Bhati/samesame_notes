@@ -11,6 +11,7 @@ import java.nio.channels.ServerSocketChannel
 import java.nio.channels.SocketChannel
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -34,7 +35,7 @@ class UnixSocketSingleInstance(private val socket: Path) : SingleInstance {
                 runCatching { Files.deleteIfExists(socket) }
             }
             try {
-                socket.parent?.let(Files::createDirectories)
+                socket.parent?.let(::createPrivateDir)
                 val ch = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
                 ch.bind(UnixDomainSocketAddress.of(socket))
                 server = ch
@@ -113,6 +114,17 @@ class UnixSocketSingleInstance(private val socket: Path) : SingleInstance {
             runCatching { Files.deleteIfExists(socket) }
         }
         server = null
+    }
+
+    /** The socket's folder, owner-only (rwx------) where the file system has POSIX permissions. */
+    private fun createPrivateDir(dir: Path) {
+        if (Files.isDirectory(dir)) return
+        val posix = dir.fileSystem.supportedFileAttributeViews().contains("posix")
+        if (posix) {
+            Files.createDirectories(dir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
+        } else {
+            Files.createDirectories(dir)
+        }
     }
 
     private companion object {
