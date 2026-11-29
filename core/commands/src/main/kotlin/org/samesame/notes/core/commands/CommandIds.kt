@@ -18,6 +18,9 @@ object CommandIds {
     val MoveToRecycleBin = CommandId("file.moveToRecycleBin")
     val DeleteForever = CommandId("file.deleteForever")
     val ImportPdf = CommandId("file.importPdf")
+    val ImportNotes = CommandId("file.importNotes")
+    val ExportNotes = CommandId("file.exportNotes")
+    val LockUnlock = CommandId("file.lockUnlock")
 
     // Edit
     val Undo = CommandId("edit.undo")
@@ -34,6 +37,7 @@ object CommandIds {
     val SearchNotes = CommandId("edit.searchNotes")
     val Rename = CommandId("edit.rename")
     val DuplicateNote = CommandId("edit.duplicateNote")
+    val Delete = CommandId("edit.delete")
 
     // Format
     val Bold = CommandId("format.bold")
@@ -48,6 +52,15 @@ object CommandIds {
     val FontBigger = CommandId("format.fontBigger")
     val FontSmaller = CommandId("format.fontSmaller")
     val MarkdownCycleView = CommandId("format.markdownCycleView")
+    val MarkdownLive = CommandId("format.markdownLive")
+    val MarkdownSource = CommandId("format.markdownSource")
+    val MarkdownPreview = CommandId("format.markdownPreview")
+    val FontColour = CommandId("format.fontColour")
+    val HighlightColour = CommandId("format.highlightColour")
+    val AlignLeft = CommandId("format.alignLeft")
+    val AlignCentre = CommandId("format.alignCentre")
+    val AlignRight = CommandId("format.alignRight")
+    val TextOptions = CommandId("format.textOptions")
 
     // Note
     val ToggleTextPenMode = CommandId("note.toggleTextPen")
@@ -61,6 +74,15 @@ object CommandIds {
     val AddPage = CommandId("note.addPage")
     val PageSorter = CommandId("note.pageSorter")
     val InsertImage = CommandId("note.insertImage")
+    val PageTemplate = CommandId("note.pageTemplate")
+    val PageSettings = CommandId("note.pageSettings")
+    val PageView = CommandId("note.pageView")
+    val DeletePage = CommandId("note.deletePage")
+    val Tags = CommandId("note.tags")
+    val VersionHistory = CommandId("note.versionHistory")
+    val Favourite = CommandId("note.favourite")
+    val Share = CommandId("note.share")
+    val DeleteNote = CommandId("note.delete")
 
     // Tools (pen mode)
     val ToolPen = CommandId("tools.pen")
@@ -70,6 +92,9 @@ object CommandIds {
     val PenSizeDown = CommandId("tools.sizeDown")
     val PenSizeUp = CommandId("tools.sizeUp")
     val Eyedropper = CommandId("tools.eyedropper")
+    val PenSettings = CommandId("tools.penSettings")
+    val EraserSettings = CommandId("tools.eraserSettings")
+    val EraseAllHandwriting = CommandId("tools.eraseAll")
     fun favouritePen(n: Int): CommandId = CommandId("tools.favouritePen$n").also { require(n in 1..9) }
 
     // View
@@ -77,6 +102,27 @@ object CommandIds {
     val ExpandNote = CommandId("view.expandNote")
     val SplitNotePane = CommandId("view.splitNotePane")
     val CommandPalette = CommandId("view.commandPalette")
+    val ShowNotesList = CommandId("view.notesList")
+    val ViewGridSmall = CommandId("view.gridSmall")
+    val ViewGridMedium = CommandId("view.gridMedium")
+    val ViewGridLarge = CommandId("view.gridLarge")
+    val ViewList = CommandId("view.list")
+    val ViewSimpleList = CommandId("view.simpleList")
+    val SortTitle = CommandId("view.sortTitle")
+    val SortDateCreated = CommandId("view.sortDateCreated")
+    val SortDateModified = CommandId("view.sortDateModified")
+    val SortAscending = CommandId("view.sortAscending")
+    val SortDescending = CommandId("view.sortDescending")
+    val PinFavourites = CommandId("view.pinFavourites")
+    val ShowFolders = CommandId("view.showFolders")
+    val ThemeSystem = CommandId("view.themeSystem")
+    val ThemeLight = CommandId("view.themeLight")
+    val ThemeDark = CommandId("view.themeDark")
+
+    // Window
+    val Minimise = CommandId("window.minimise")
+    val Maximise = CommandId("window.maximise")
+    val BringAllToFront = CommandId("window.bringAllToFront")
 
     // Navigation
     val FocusNextRegion = CommandId("nav.focusNextRegion")
@@ -94,6 +140,11 @@ object CommandIds {
 
     // Help
     val KeyboardShortcuts = CommandId("help.keyboardShortcuts")
+    val ReleaseNotes = CommandId("help.releaseNotes")
+    val ReportProblem = CommandId("help.reportProblem")
+    val KnownGaps = CommandId("help.knownGaps")
+    val About = CommandId("app.about")
+    val CheckForUpdates = CommandId("app.checkForUpdates")
 
     // OS-wide (opt-in, registered by the OS hook)
     val QuickNote = CommandId("os.quickNote")
