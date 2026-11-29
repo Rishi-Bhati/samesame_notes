@@ -55,7 +55,8 @@ fn with_manager<T>(
         .lock()
         .map_err(|_| "global hotkey state is poisoned".to_string())?;
     if guard.is_none() {
-        let manager = GlobalHotKeyManager::new().map_err(|e| format!("cannot create hotkey manager: {e}"))?;
+        let manager =
+            GlobalHotKeyManager::new().map_err(|e| format!("cannot create hotkey manager: {e}"))?;
         *guard = Some(State {
             manager,
             hotkeys: HashMap::new(),
@@ -98,7 +99,14 @@ fn register_impl(modifiers: u32, key: *const c_char) -> c_int {
         }
     };
     let modifiers = chord::modifiers_from_bits(modifiers);
-    let hotkey = HotKey::new(if modifiers.is_empty() { None } else { Some(modifiers) }, code);
+    let hotkey = HotKey::new(
+        if modifiers.is_empty() {
+            None
+        } else {
+            Some(modifiers)
+        },
+        code,
+    );
 
     match with_manager(|manager, hotkeys| {
         if let Some(previous) = hotkeys.remove(&hotkey.id()) {
