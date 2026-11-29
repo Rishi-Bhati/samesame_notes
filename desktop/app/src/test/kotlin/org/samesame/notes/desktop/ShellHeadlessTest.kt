@@ -13,7 +13,9 @@ import org.samesame.notes.core.designsystem.pane.PaneLayoutState
 import org.samesame.notes.core.designsystem.pane.WindowLayoutClass
 import org.samesame.notes.core.model.ThemeMode
 import org.samesame.notes.desktop.focus.FocusRegion
+import org.samesame.notes.desktop.focus.FocusRegions
 import org.samesame.notes.desktop.gallery.GalleryPng
+import org.samesame.notes.desktop.screens.NoteWindowBody
 import org.samesame.notes.desktop.shell.SettingsSection
 import org.samesame.notes.desktop.shell.ShellWindow
 import org.samesame.notes.desktop.shell.WindowKind
@@ -121,5 +123,14 @@ class ShellHeadlessTest {
 
     @Test fun regionOrderOfTheMainWindow() = ShellPng.withPreviewShell { shell ->
         assertThat(WindowSmokeCheck.f6Order(shell).first()).isEqualTo(FocusRegion.Sidebar)
+    }
+
+    @Test fun noteWindowRendersHandwritingUnavailableStateWithoutCrashing() {
+        val png = GalleryPng.renderPng(width = 960, density = 1f, maxHeightDp = 720) {
+            Box(Modifier.size(960.dp, 720.dp)) {
+                NoteWindowBody("Note", FocusRegions(), inkAvailable = false)
+            }
+        }
+        assertThat(png.size).isGreaterThan(1_000)
     }
 }

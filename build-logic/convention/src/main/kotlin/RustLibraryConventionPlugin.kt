@@ -1,3 +1,4 @@
+import java.util.Locale
 import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.plugins.JavaPluginExtension
@@ -12,10 +13,57 @@ interface RustLibraryExtension {
     val crateName: Property<String>
 }
 
+private data class RustHostTarget(
+    val cargoTargetTriple: String?,
+    val libraryPath: (crate: String) -> String,
+    val resourceSubdir: String,
+)
+
+private fun currentRustHostTarget(): RustHostTarget {
+    val os = System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT)
+    val arch = System.getProperty("os.arch").orEmpty().lowercase(Locale.ROOT)
+    val x64 = arch == "amd64" || arch == "x86_64"
+    return when {
+        os.startsWith("windows") && x64 -> RustHostTarget(
+            cargoTargetTriple = "x86_64-pc-windows-msvc",
+            libraryPath = { crate -> "target/x86_64-pc-windows-msvc/release/$crate.dll" },
+            resourceSubdir = "native/windows-x86_64",
+        )
+        os.contains("linux") && x64 -> RustHostTarget(
+            cargoTargetTriple = null,
+            libraryPath = { crate -> "target/release/lib$crate.so" },
+            resourceSubdir = "native/linux-x86_64",
+        )
+        // Other hosts (macOS, aarch64): plain host build; packaging for them comes with D6c.
+        else -> {
+            val osDir = when {
+                os.contains("mac") || os.contains("darwin") -> "macos"
+                os.startsWith("windows") -> "windows"
+                else -> "linux"
+            }
+            val archDir = when (arch) {
+                "x86_64", "amd64", "x64" -> "x86_64"
+                "aarch64", "arm64" -> "aarch64"
+                else -> arch
+            }
+            val file = when (osDir) {
+                "windows" -> { crate: String -> "$crate.dll" }
+                "macos" -> { crate: String -> "lib$crate.dylib" }
+                else -> { crate: String -> "lib$crate.so" }
+            }
+            RustHostTarget(
+                cargoTargetTriple = null,
+                libraryPath = { crate -> "target/release/" + file(crate) },
+                resourceSubdir = "native/$osDir-$archDir",
+            )
+        }
+    }
+}
+
 /**
  * Convention plugin for Rust native library crates built with Cargo and bundled into JVM resources.
- * The crate is built for the host (each CI runner builds its own OS/arch); the resource path matches
- * `NativeLibraryLoader`'s `/native/<os>-<arch>/` layout.
+ * Supports linux-x86_64 and windows-x86_64 (`x86_64-pc-windows-msvc`).
+ * Other hosts get a plain host build under `/native/<os>-<arch>/` (`NativeLibraryLoader` layout).
  */
 class RustLibraryConventionPlugin : Plugin<Project> {
     override fun apply(target: Project) = with(target) {
@@ -23,28 +71,23 @@ class RustLibraryConventionPlugin : Plugin<Project> {
 
         val nativeDir = rootProject.layout.projectDirectory.dir("native")
         val generatedResourcesDir = layout.buildDirectory.dir("generated/rust-resources")
+        val hostTarget = currentRustHostTarget()
 
-        val hostOs = System.getProperty("os.name").orEmpty().lowercase()
-        val hostArch = System.getProperty("os.arch").orEmpty().lowercase()
-        val platformDir = when {
-            hostOs.contains("linux") -> "linux-" + archName(hostArch)
-            hostOs.contains("mac") || hostOs.contains("darwin") -> "macos-" + archName(hostArch)
-            hostOs.contains("win") -> "windows-" + archName(hostArch)
-            else -> "linux-" + archName(hostArch)
-        }
-        val libraryFile = { crate: String ->
-            when {
-                hostOs.contains("win") -> "$crate.dll"
-                hostOs.contains("mac") || hostOs.contains("darwin") -> "lib$crate.dylib"
-                else -> "lib$crate.so"
-            }
-        }
 
         val cargoBuildRelease = tasks.register<Exec>("cargoBuildRelease") {
             workingDir(nativeDir.asFile)
             executable = "cargo"
             argumentProviders.add {
-                listOf("build", "--release", "-p", extension.crateName.get())
+                buildList {
+                    add("build")
+                    add("--release")
+                    hostTarget.cargoTargetTriple?.let {
+                        add("--target")
+                        add(it)
+                    }
+                    add("-p")
+                    add(extension.crateName.get())
+                }
             }
             inputs.dir(extension.crateName.map { crate ->
                 nativeDir.dir(crate).dir("src")
@@ -54,16 +97,16 @@ class RustLibraryConventionPlugin : Plugin<Project> {
             })
             inputs.file(nativeDir.file("Cargo.lock"))
             outputs.file(extension.crateName.map { crate ->
-                nativeDir.file("target/release/" + libraryFile(crate))
+                nativeDir.file(hostTarget.libraryPath(crate))
             })
         }
 
         val copyRustLibrary = tasks.register<Copy>("copyRustLibrary") {
             dependsOn(cargoBuildRelease)
             from(extension.crateName.map { crate ->
-                nativeDir.file("target/release/" + libraryFile(crate))
+                nativeDir.file(hostTarget.libraryPath(crate))
             })
-            into(generatedResourcesDir.map { it.dir("native/$platformDir") })
+            into(generatedResourcesDir.map { it.dir(hostTarget.resourceSubdir) })
         }
 
         extensions.getByType<JavaPluginExtension>().sourceSets.named("main").configure {
@@ -75,9 +118,4 @@ class RustLibraryConventionPlugin : Plugin<Project> {
         }
     }
 
-    private fun archName(arch: String): String = when (arch) {
-        "x86_64", "amd64", "x64" -> "x86_64"
-        "aarch64", "arm64" -> "aarch64"
-        else -> arch
-    }
 }

@@ -5,12 +5,19 @@ import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.Stroke
 import androidx.ink.strokes.StrokeInput
 import com.google.common.truth.Truth.assertThat
+import org.junit.Assume.assumeTrue
+import org.junit.Before
 import org.junit.Test
+import org.samesame.notes.core.ink.AndroidxInkSupport
 import org.samesame.notes.core.ink.PenBrushes
 import org.samesame.notes.core.ink.brush.PenCatalog
 
 /** Needs the native ink library (bundled in androidx.ink JVM for the desktop test run). */
 class StraightLineInkTest {
+    @Before fun requireInk() {
+        assumeTrue("libink unavailable on this platform", AndroidxInkSupport().isAvailable)
+    }
+
     @Test
     fun snapKeepsEndsAndBrushAndDropsTheWobble() {
         val brush = PenCatalog.highlighterFor(2).brush(50, 0xFFFFEB3B)

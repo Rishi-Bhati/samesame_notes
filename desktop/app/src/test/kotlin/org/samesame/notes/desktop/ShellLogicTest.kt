@@ -55,12 +55,22 @@ class ShellLogicTest {
     }
 
     @Test fun launchArguments() {
-        val cwd = File("/home/u/docs")
-        val r = LaunchRequest.parse(listOf("--new-note", "a.ssnote", "/tmp/b.pdf", "--unknown", "file:///x/c.md", "--", "--weird"), cwd)
+        val win = HostOs.current() == HostOs.Windows
+        val cwd = File(if (win) "C:\\u\\docs" else "/home/u/docs")
+        val absPdf = if (win) "C:\\tmp\\b.pdf" else "/tmp/b.pdf"
+        val fileUriArg = if (win) "file:///C:/x/c.md" else "file:///x/c.md"
+        val expectedFromUri = File(if (win) "C:\\x\\c.md" else "/x/c.md").normalize().path
+        val r = LaunchRequest.parse(listOf("--new-note", "a.ssnote", absPdf, "--unknown", fileUriArg, "--", "--weird"), cwd)
         assertThat(r.newNote).isTrue()
         assertThat(r.quickNote).isFalse()
-        assertThat(r.files).containsExactly("/home/u/docs/a.ssnote", "/tmp/b.pdf", "/x/c.md", "/home/u/docs/--weird").inOrder()
-        assertThat(LaunchRequest.parse(r.toArgs(), File("/elsewhere")).files).isEqualTo(r.files.filter { !it.endsWith("--weird") } + "/home/u/docs/--weird")
+        assertThat(r.files).containsExactly(
+            File(cwd, "a.ssnote").normalize().path,
+            File(absPdf).normalize().path,
+            expectedFromUri,
+            File(cwd, "--weird").normalize().path,
+        ).inOrder()
+        val otherCwd = File(if (win) "C:\\elsewhere" else "/elsewhere")
+        assertThat(LaunchRequest.parse(r.toArgs(), otherCwd).files).isEqualTo(r.files)
         assertThat(LaunchRequest.parse(emptyList()).isEmpty).isTrue()
         assertThat(LaunchRequest.parse(listOf("--quick-note")).quickNote).isTrue()
     }

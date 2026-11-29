@@ -1,7 +1,9 @@
 package org.samesame.notes.desktop
 
 import com.google.common.truth.Truth.assertThat
+import org.junit.Assume.assumeTrue
 import org.junit.Test
+import org.samesame.notes.core.ink.AndroidxInkSupport
 import org.samesame.notes.platform.desktop.NioFileAccess
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -18,6 +20,7 @@ class NoteSmokeCheckTest {
     }
 
     @Test fun fixtureOpensAndCatalogWorks() {
+        assumeTrue("libink unavailable on this platform", AndroidxInkSupport().isAvailable)
         val (code, text) = run(fixture)
         assertThat(code).isEqualTo(0)
         assertThat(text).contains("title: Desktop sample")

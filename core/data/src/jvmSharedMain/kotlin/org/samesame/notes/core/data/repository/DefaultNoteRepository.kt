@@ -998,6 +998,9 @@ class DefaultNoteRepository @Inject constructor(
                 0 // no page file was ever written: an empty page
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
+            } catch (e: LinkageError) {
+                log.log(Level.WARNING, "Native ink unavailable reading page ${page.id} of note ${id.value}; keeping it", e)
+                return@withLock false
             } catch (e: Exception) {
                 log.log(Level.WARNING, "Cannot read page ${page.id} of note ${id.value}; keeping it", e)
                 return@withLock false

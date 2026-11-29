@@ -6,8 +6,8 @@ import java.io.File
 /**
  * Per-OS app directories (desktop-app.md section 3): Linux `$XDG_DATA_HOME/samesame`, `$XDG_CACHE_HOME/samesame`,
  * `$XDG_CONFIG_HOME/samesame` and `$XDG_RUNTIME_DIR/samesame`; macOS `~/Library/Application Support/SameSame`,
- * `~/Library/Caches/SameSame` and `~/Library/Preferences/SameSame`; Windows `%LOCALAPPDATA%\SameSame` (cache and config
- * below it). Runtime files go to the cache dir where the OS has no runtime dir.
+ * `~/Library/Caches/SameSame` and `~/Library/Preferences/SameSame`; Windows `%LOCALAPPDATA%\SameSame` (cache, config
+ * and a short `run` subdir below it for the AF_UNIX socket, or `.\data` next to the exe when running portable).
  */
 class DesktopAppDirs internal constructor(
     override val dataDir: String,
@@ -19,7 +19,7 @@ class DesktopAppDirs internal constructor(
         for (dir in listOf(dataDir, cacheDir, configDir)) File(dir).mkdirs()
         // The runtime dir may hold a socket: owner-only, like $XDG_RUNTIME_DIR itself.
         File(runtimeDir).let { dir ->
-            if (dir.mkdirs()) {
+            if (dir.mkdirs() && dir.toPath().fileSystem.supportedFileAttributeViews().contains("posix")) {
                 dir.setReadable(false, false); dir.setReadable(true, true)
                 dir.setWritable(false, false); dir.setWritable(true, true)
                 dir.setExecutable(false, false); dir.setExecutable(true, true)
@@ -32,17 +32,33 @@ class DesktopAppDirs internal constructor(
             osName: String = System.getProperty("os.name"),
             home: String = System.getProperty("user.home"),
             env: (String) -> String? = System::getenv,
+            appExePath: String? = System.getProperty("jpackage.app-path"),
         ): DesktopAppDirs {
             val os = osName.lowercase()
             return when {
                 os.startsWith("windows") -> {
-                    val base = env("LOCALAPPDATA")?.takeIf { it.isNotBlank() } ?: "$home\\AppData\\Local"
-                    DesktopAppDirs(
-                        dataDir = "$base\\SameSame",
-                        cacheDir = "$base\\SameSame\\Cache",
-                        configDir = "$base\\SameSame\\Config",
-                        runtimeDir = "$base\\SameSame\\Cache\\run",
-                    )
+                    val portableRoot = appExePath?.takeIf { it.isNotBlank() }
+                        ?.let { File(it).parentFile }
+                        ?.takeIf { File(it, ".portable").isFile || File(it, "data").isDirectory }
+                    if (portableRoot != null) {
+                        val data = "${portableRoot.path.trimEnd('\\', '/')}\\data"
+                        DesktopAppDirs(
+                            dataDir = data,
+                            cacheDir = "$data\\Cache",
+                            configDir = "$data\\Config",
+                            runtimeDir = "$data\\run",
+                        )
+                    } else {
+                        val base = env("LOCALAPPDATA")?.takeIf { it.isNotBlank() }
+                            ?: env("APPDATA")?.takeIf { it.isNotBlank() }
+                            ?: "$home\\AppData\\Local"
+                        DesktopAppDirs(
+                            dataDir = "$base\\SameSame",
+                            cacheDir = "$base\\SameSame\\Cache",
+                            configDir = "$base\\SameSame\\Config",
+                            runtimeDir = "$base\\SameSame\\run",
+                        )
+                    }
                 }
                 os.startsWith("mac") -> DesktopAppDirs(
                     dataDir = "$home/Library/Application Support/SameSame",

@@ -44,11 +44,13 @@ import org.samesame.notes.nativesearch.api.NoteSearchIndex
 import org.samesame.notes.core.commands.CommandRegistry
 import org.samesame.notes.core.commands.DefaultCommandRegistry
 import org.samesame.notes.core.commands.HostOs
+import org.samesame.notes.core.ink.AndroidxInkSupport
 import org.samesame.notes.platform.api.AppDirs
 import org.samesame.notes.platform.api.DesktopSettingsStore
 import org.samesame.notes.platform.api.DeviceClock
 import org.samesame.notes.platform.api.FileAccess
 import org.samesame.notes.platform.api.GlobalHotkeys
+import org.samesame.notes.platform.api.InkSupport
 import org.samesame.notes.platform.api.KeyVault
 import org.samesame.notes.platform.api.ReduceMotionSource
 import org.samesame.notes.platform.api.SingleInstance
@@ -87,6 +89,7 @@ class DesktopGraph(
     val deviceClock: DeviceClock = DesktopDeviceClock,
     val clock: Clock = Clock.System,
     val os: HostOs = HostOs.current(),
+    val inkSupport: InkSupport = AndroidxInkSupport(),
     /** False for tests and headless runs: OS-setting sources become fixed values (no helper processes). */
     private val liveOsSources: Boolean = true,
 ) {
@@ -212,9 +215,13 @@ class DesktopGraph(
         PropertiesWindowStateStore(File(appDirs.configDir, "window-state.properties"))
     }
 
-    /** One app per session; later launches hand over `--new-note` / `--quick-note` / files. Linux: a Unix socket. */
+    /** One app per session; later launches hand over `--new-note` / `--quick-note` / files. Linux and Windows 10+: AF_UNIX socket. */
     val singleInstance: SingleInstance by lazy {
-        if (os == HostOs.Linux) UnixSocketSingleInstance(File(appDirs.runtimeDir, "instance.sock").toPath()) else NoSingleInstance
+        when (os) {
+            HostOs.Linux -> UnixSocketSingleInstance(File(appDirs.runtimeDir, "instance.sock").toPath())
+            HostOs.Windows -> UnixSocketSingleInstance(File(appDirs.runtimeDir, "s.sock").toPath())
+            HostOs.MacOs -> NoSingleInstance
+        }
     }
 
     /** Closes what the graph opened (search index and database), for smoke runs and tests. */

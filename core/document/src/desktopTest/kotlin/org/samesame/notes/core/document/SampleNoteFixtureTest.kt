@@ -2,9 +2,11 @@ package org.samesame.notes.core.document
 
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.runBlocking
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.samesame.notes.core.ink.AndroidxInkSupport
 import java.io.File
 
 /**
@@ -18,6 +20,7 @@ class SampleNoteFixtureTest {
     private val fixture = File("src/desktopTest/resources/fixtures/ssnote/sample.ssnote")
 
     @Test fun committedFixtureReads() = runBlocking<Unit> {
+        assumeTrue("libink unavailable on this platform", AndroidxInkSupport().isAvailable)
         if (System.getenv("SAMESAME_WRITE_FIXTURES") == "1") {
             val root = tmp.newFolder("gen")
             val s = NoteDocumentStore(File(root, "notes"), File(root, "working"))

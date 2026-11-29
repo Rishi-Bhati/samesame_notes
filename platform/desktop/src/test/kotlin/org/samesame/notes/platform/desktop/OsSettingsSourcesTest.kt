@@ -114,4 +114,17 @@ class OsSettingsSourcesTest {
         assertThat(PollingThemeSource.windowsIsDark("    AppsUseLightTheme    REG_DWORD    0x1")).isFalse()
         assertThat(PollingThemeSource.windowsIsDark("ERROR")).isNull()
     }
+
+    @Test
+    fun windowsThemeAndReduceMotionFallBackWhenToolsMissingOrThrowing() {
+        val missingRunner = object : CommandRunner {
+            override fun run(command: List<String>, timeoutMs: Long): String? = null
+            override fun stream(command: List<String>, onLine: (String) -> Unit): AutoCloseable? = null
+        }
+        assertThat(PollingThemeSource.windows(missingRunner).systemDark).isFalse()
+        assertThat(PollingThemeSource({ error("reg unavailable") }).systemDark).isFalse()
+        assertThat(FixedReduceMotionSource(reduceMotion = false).reduceMotion).isFalse()
+        assertThat(PortalThemeSource(PortalSettings(missingRunner), missingRunner).systemDark).isFalse()
+        assertThat(PortalReduceMotionSource(PortalSettings(missingRunner)).reduceMotion).isFalse()
+    }
 }

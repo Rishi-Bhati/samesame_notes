@@ -37,8 +37,11 @@ class StoreAuditFixesTest {
         s.flush(id, close = true)
     }
 
+    private fun isWindows(): Boolean = System.getProperty("os.name").orEmpty().lowercase().startsWith("windows")
+
     // A3: a failed lock lookup must not be cached as "plain" (pack would then downgrade the locked container).
     @Test fun failedLockLookupIsNotCachedAndNeverDowngradesALockedNote() = runBlocking<Unit> {
+        org.junit.Assume.assumeFalse("POSIX file permissions are not enforced on Windows", isWindows())
         val s0 = NoteDocumentStore(notes, working)
         note(s0)
         s0.lockNote("n1", master)
@@ -99,6 +102,7 @@ class StoreAuditFixesTest {
 
     // A11: a failed install (here: the notes directory can't take the temp file) keeps the working copy's edits.
     @Test fun failedBackupInstallKeepsTheWorkingCopy() = runBlocking<Unit> {
+        org.junit.Assume.assumeFalse("Read-only directories do not block writes on Windows", isWindows())
         val s = NoteDocumentStore(notes, working)
         note(s, "n1", title = "Packed")
         val backup = tmp.newFile("backup.ssnote")

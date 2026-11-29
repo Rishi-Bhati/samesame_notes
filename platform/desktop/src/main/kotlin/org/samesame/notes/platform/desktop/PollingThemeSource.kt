@@ -16,7 +16,7 @@ class PollingThemeSource(
     private val read: () -> Boolean,
     private val periodMs: Long = 2_000,
 ) : ThemeSource {
-    @Volatile private var last = read()
+    @Volatile private var last = runCatching(read).getOrDefault(false)
     private val listeners = CopyOnWriteArraySet<(Boolean) -> Unit>()
     private var task: ScheduledFuture<*>? = null
 

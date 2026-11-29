@@ -43,7 +43,7 @@ import kotlin.system.exitProcess
  */
 fun main(args: Array<String>) {
     when (args.firstOrNull()) {
-        SmokeCheck.FLAG -> exitProcess(SmokeCheck(DesktopGraph.create().files).run(args.drop(1), System.out, System.err))
+        SmokeCheck.FLAG -> exitProcess(DesktopGraph.create().let { SmokeCheck(it.files, it.inkSupport) }.run(args.drop(1), System.out, System.err))
         NoteSmokeCheck.FLAG -> exitProcess(NoteSmokeCheck(DesktopGraph.create().files).run(args.drop(1), System.out, System.err))
         FeaturesSmokeCheck.FLAG -> exitProcess(FeaturesSmokeCheck(DesktopGraph.create().files).run(args.drop(1), System.out, System.err))
         RenderSmokeCheck.FLAG -> exitProcess(RenderSmokeCheck(DesktopGraph.create().strokeRenderer).run(args.drop(1), System.out, System.err))

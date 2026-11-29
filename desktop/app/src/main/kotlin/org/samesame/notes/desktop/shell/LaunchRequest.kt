@@ -1,6 +1,8 @@
 package org.samesame.notes.desktop.shell
 
 import java.io.File
+import java.net.URI
+import java.nio.file.Path
 
 /**
  * What a launch asks for (first start or a hand-off from a second launch): `--new-note`, `--quick-note` and file
@@ -32,10 +34,15 @@ data class LaunchRequest(val newNote: Boolean = false, val quickNote: Boolean = 
                     a == NEW_NOTE -> newNote = true
                     a == QUICK_NOTE -> quickNote = true
                     a.startsWith("-") -> Unit
-                    a.isNotBlank() -> files += absolute(a.removePrefix("file://"), cwd)
+                    a.isNotBlank() -> files += absolute(parseFileArg(a), cwd)
                 }
             }
             return LaunchRequest(newNote, quickNote, files.distinct())
+        }
+
+        private fun parseFileArg(arg: String): String {
+            if (!arg.startsWith("file://")) return arg
+            return runCatching { Path.of(URI.create(arg)).toString() }.getOrElse { arg.removePrefix("file://") }
         }
 
         private fun absolute(path: String, cwd: File): String =
