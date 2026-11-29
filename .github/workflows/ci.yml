@@ -151,8 +151,11 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE" --smoke-native | tee smoke-native-appimage.txt
           grep -q "^native: OK$" smoke-native-appimage.txt
           grep -q "^bound: rust$" smoke-native-appimage.txt
+          # Main-window shell without a display: layouts, menus from the registry, F6 order, window-state restore.
+          desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes --smoke-window | tee smoke-window.txt
+          grep -q "^window: OK$" smoke-window.txt
 
-      - name: Design-system gallery (headless PNGs of tokens, type, components, icons, desktop components, keymap; light and dark, 100 % and 150 %)
+      - name: Design-system gallery and window shells (headless PNGs of tokens, type, components, icons, desktop components, keymap, main/settings/note/quick-note windows; light and dark, 100 % and 150 %)
         run: desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes --gallery-png "$GITHUB_WORKSPACE/gallery"
 
       - name: Upload gallery

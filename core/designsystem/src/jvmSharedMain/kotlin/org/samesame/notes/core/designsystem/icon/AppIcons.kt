@@ -299,6 +299,26 @@ object AppIcons {
     val Info: ImageVector
         @Composable get() = ouiIcon(OuiIcon.InfoOutline)
 
+    /** Desktop window buttons drawn by our own title bar (Linux custom title bar). */
+    val WindowMinimize: ImageVector
+        @Composable get() = ouiIcon(OuiIcon.Minus)
+
+    val WindowMaximize: ImageVector
+        @Composable get() = ouiIcon(OuiIcon.Expand)
+
+    val WindowRestore: ImageVector
+        @Composable get() = ouiIcon(OuiIcon.Minimize)
+
+    /** Quick note window: keep on top (pinned / not pinned) and open in the app. */
+    val Pin: ImageVector
+        @Composable get() = ouiIcon(OuiIcon.Pin)
+
+    val PinOutline: ImageVector
+        @Composable get() = ouiIcon(OuiIcon.PinOutline)
+
+    val OpenInApp: ImageVector
+        @Composable get() = ouiIcon(OuiIcon.LinkToWindows)
+
     val CreateFolder: ImageVector
         @Composable get() = ouiIcon(OuiIcon.CreateFolder)
 }

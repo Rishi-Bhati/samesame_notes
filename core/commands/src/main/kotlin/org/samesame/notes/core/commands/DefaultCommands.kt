@@ -13,9 +13,8 @@ import org.samesame.notes.core.commands.CommandGroup as G
 import org.samesame.notes.core.commands.CommandIds as Id
 
 /**
- * The built-in commands of desktop-ux.md 4.1 (labels in English until the strings job). Menu-only commands with no
- * default chord are included where 4.1 lists them; the menu-bar job (U2) and the feature jobs add the rest of the
- * menu items here as they wire them.
+ * The built-in commands of desktop-ux.md 4.1 and the menu-bar items of 4.3 (labels in English until the strings job).
+ * Menu-only commands have no default chord. Feature jobs bind handlers; an unbound command shows disabled.
  */
 object DefaultCommands {
     private fun c(
@@ -30,6 +29,9 @@ object DefaultCommands {
         add(c(Id.OpenFile, "Open file…", G.File, Global))
         add(c(Id.OpenInNewWindow, "Open in new window", G.File, List, Editor))
         add(c(Id.ImportPdf, "Import PDF…", G.File, Global))
+        add(c(Id.ImportNotes, "Import notes…", G.File, Global))
+        add(c(Id.ExportNotes, "Export notes…", G.File, Global))
+        add(c(Id.LockUnlock, "Lock / Unlock", G.File, List, Editor))
         add(c(Id.Close, "Close", G.File, Global))
         add(c(Id.CloseWindow, "Close window", G.File, Global))
         add(c(Id.Quit, "Quit", G.App, Global))
@@ -54,6 +56,7 @@ object DefaultCommands {
         add(c(Id.SearchNotes, "Search notes", G.Edit, Global))
         add(c(Id.Rename, "Rename", G.Edit, List, Editor))
         add(c(Id.DuplicateNote, "Duplicate note", G.Edit, List))
+        add(c(Id.Delete, "Delete", G.Edit, Text, Pen, TextDocument))
 
         add(c(Id.Bold, "Bold", G.Format, Text, checkable = true))
         add(c(Id.Italic, "Italic", G.Format, Text, checkable = true))
@@ -67,6 +70,15 @@ object DefaultCommands {
         add(c(Id.FontBigger, "Font size bigger", G.Format, Text))
         add(c(Id.FontSmaller, "Font size smaller", G.Format, Text))
         add(c(Id.MarkdownCycleView, "Markdown view: Live, Source, Preview", G.Format, Markdown, TextDocument))
+        add(c(Id.MarkdownLive, "Live", G.Format, Markdown, TextDocument, checkable = true))
+        add(c(Id.MarkdownSource, "Source", G.Format, Markdown, TextDocument, checkable = true))
+        add(c(Id.MarkdownPreview, "Preview", G.Format, Markdown, TextDocument, checkable = true))
+        add(c(Id.FontColour, "Font colour…", G.Format, Text))
+        add(c(Id.HighlightColour, "Highlight colour…", G.Format, Text))
+        add(c(Id.AlignLeft, "Align left", G.Format, Text, checkable = true))
+        add(c(Id.AlignCentre, "Align centre", G.Format, Text, checkable = true))
+        add(c(Id.AlignRight, "Align right", G.Format, Text, checkable = true))
+        add(c(Id.TextOptions, "Text options…", G.Format, Text))
 
         add(c(Id.ToggleTextPenMode, "Text mode / Handwriting mode", G.Note, Editor))
         add(c(Id.ReadingMode, "Reading mode", G.Note, Editor, checkable = true))
@@ -79,6 +91,15 @@ object DefaultCommands {
         add(c(Id.AddPage, "Add page", G.Note, Editor))
         add(c(Id.PageSorter, "Page sorter", G.Note, Editor))
         add(c(Id.InsertImage, "Insert image…", G.Note, Editor))
+        add(c(Id.PageTemplate, "Page template…", G.Note, Editor))
+        add(c(Id.PageSettings, "Page settings…", G.Note, Editor))
+        add(c(Id.PageView, "Page view", G.Note, Editor))
+        add(c(Id.DeletePage, "Delete page", G.Note, Editor))
+        add(c(Id.Tags, "Tags…", G.Note, Editor))
+        add(c(Id.VersionHistory, "Version history…", G.Note, Editor))
+        add(c(Id.Favourite, "Favourite", G.Note, Editor, checkable = true))
+        add(c(Id.Share, "Share…", G.Note, Editor))
+        add(c(Id.DeleteNote, "Delete note", G.Note, Editor))
 
         add(c(Id.ToolPen, "Pen", G.Tools, Pen))
         add(c(Id.ToolHighlighter, "Highlighter", G.Tools, Pen))
@@ -87,12 +108,35 @@ object DefaultCommands {
         add(c(Id.PenSizeDown, "Pen size down", G.Tools, Pen))
         add(c(Id.PenSizeUp, "Pen size up", G.Tools, Pen))
         add(c(Id.Eyedropper, "Eyedropper", G.Tools, Pen))
+        add(c(Id.PenSettings, "Pen settings…", G.Tools, Editor))
+        add(c(Id.EraserSettings, "Eraser settings…", G.Tools, Editor))
+        add(c(Id.EraseAllHandwriting, "Erase all handwriting…", G.Tools, Editor))
         (1..9).forEach { add(c(Id.favouritePen(it), "Favourite pen $it", G.Tools, Pen)) }
 
         add(c(Id.ToggleSidebar, "Sidebar", G.View, Global, checkable = true))
         add(c(Id.ExpandNote, "Expand note", G.View, Global, checkable = true))
         add(c(Id.SplitNotePane, "Split note pane", G.View, Editor, checkable = true))
         add(c(Id.CommandPalette, "Command palette…", G.View, Global))
+        add(c(Id.ShowNotesList, "Notes list", G.View, Global, checkable = true))
+        add(c(Id.ViewGridSmall, "Grid (small)", G.View, List, checkable = true))
+        add(c(Id.ViewGridMedium, "Grid (medium)", G.View, List, checkable = true))
+        add(c(Id.ViewGridLarge, "Grid (large)", G.View, List, checkable = true))
+        add(c(Id.ViewList, "List", G.View, List, checkable = true))
+        add(c(Id.ViewSimpleList, "Simple list", G.View, List, checkable = true))
+        add(c(Id.SortTitle, "Title", G.View, List, checkable = true))
+        add(c(Id.SortDateCreated, "Date created", G.View, List, checkable = true))
+        add(c(Id.SortDateModified, "Date modified", G.View, List, checkable = true))
+        add(c(Id.SortAscending, "Ascending", G.View, List, checkable = true))
+        add(c(Id.SortDescending, "Descending", G.View, List, checkable = true))
+        add(c(Id.PinFavourites, "Pin favourites to top", G.View, List, checkable = true))
+        add(c(Id.ShowFolders, "Show folders", G.View, List, checkable = true))
+        add(c(Id.ThemeSystem, "System", G.View, Global, checkable = true))
+        add(c(Id.ThemeLight, "Light", G.View, Global, checkable = true))
+        add(c(Id.ThemeDark, "Dark", G.View, Global, checkable = true))
+
+        add(c(Id.Minimise, "Minimise", G.Window, Global))
+        add(c(Id.Maximise, "Maximise", G.Window, Global, checkable = true))
+        add(c(Id.BringAllToFront, "Bring all to front", G.Window, Global))
 
         add(c(Id.FocusNextRegion, "Focus next region", G.Navigation, Global, hidden = true))
         add(c(Id.FocusPreviousRegion, "Focus previous region", G.Navigation, Global, hidden = true))
@@ -108,6 +152,11 @@ object DefaultCommands {
         add(c(Id.OpenContextMenu, "Open menu of the focused item", G.Navigation, Global, hidden = true))
 
         add(c(Id.KeyboardShortcuts, "Keyboard shortcuts", G.Help, Global))
+        add(c(Id.ReleaseNotes, "Release notes", G.Help, Global))
+        add(c(Id.ReportProblem, "Report a problem", G.Help, Global))
+        add(c(Id.KnownGaps, "Known gaps", G.Help, Global))
+        add(c(Id.About, "About SameSame notes", G.App, Global))
+        add(c(Id.CheckForUpdates, "Check for updates…", G.App, Global))
         add(c(Id.QuickNote, "Quick note", G.File, Os))
     }
 }

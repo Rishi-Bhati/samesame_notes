@@ -1,52 +1,104 @@
 package org.samesame.notes.desktop
 
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
-import androidx.compose.ui.unit.dp
+import org.samesame.notes.core.commands.HostOs
 import org.samesame.notes.desktop.gallery.GalleryPng
 import org.samesame.notes.desktop.gallery.GalleryWindowContent
+import org.samesame.notes.desktop.shell.DesktopShell
+import org.samesame.notes.desktop.shell.LaunchRequest
+import org.samesame.notes.desktop.shell.SettingsSection
+import org.samesame.notes.desktop.shell.ShellCommands
+import org.samesame.notes.desktop.window.AppWindow
+import org.samesame.notes.desktop.window.WindowBody
+import java.awt.Desktop
+import java.awt.EventQueue
 import kotlin.system.exitProcess
 
 /**
  * Desktop entry point.
- * - no arguments: opens the main window;
+ * - no arguments, `--new-note`, `--quick-note`, file paths: the app (a second launch hands these to the running
+ *   instance and exits);
  * - `--smoke <page.ink>`: decodes the ink page through the shared core, prints a summary, exits (0 = ok);
  * - `--smoke-note <note.ssnote>`: opens the note with the shared document code, writes and reads a catalog row in
  *   a temp shared database, then imports, lists, searches, trashes and restores it through the shared repositories
  *   (temp data dir), prints a summary and OK lines, exits (0 = ok);
+ * - `--smoke-native`: loads the Rust probe and checks the content hasher, exits (0 = ok);
+ * - `--smoke-window`: renders the window shells headlessly and checks layouts, menus, F6 order and window-state
+ *   restore, exits (0 = ok);
  * - `--gallery`: opens the design-system gallery window (tokens, type, components, icons; light/dark switch);
- * - `--gallery-png <dir>`: renders the gallery pages in light and dark to PNGs without a window, exits (0 = ok).
+ * - `--gallery-png <dir>`: renders the gallery pages and the window shells in light and dark to PNGs, exits.
  */
 fun main(args: Array<String>) {
+    when (args.firstOrNull()) {
+        SmokeCheck.FLAG -> exitProcess(SmokeCheck(DesktopGraph.create().files).run(args.drop(1), System.out, System.err))
+        NoteSmokeCheck.FLAG -> exitProcess(NoteSmokeCheck(DesktopGraph.create().files).run(args.drop(1), System.out, System.err))
+        SmokeNativeCheck.FLAG -> exitProcess(SmokeNativeCheck(DesktopGraph.create()).run(System.out, System.err))
+        WindowSmokeCheck.FLAG -> exitProcess(WindowSmokeCheck.run(System.out, System.err))
+        GalleryPng.FLAG -> {
+            val code = GalleryPng.run(args.drop(1), System.out, System.err)
+            exitProcess(if (code != 0) code else ShellPng.run(args.drop(1), System.out, System.err))
+        }
+        GALLERY_FLAG -> {
+            application {
+                Window(onCloseRequest = ::exitApplication, title = "$APP_TITLE — design system gallery", state = rememberWindowState(width = 1320.dp, height = 900.dp)) {
+                    GalleryWindowContent()
+                }
+            }
+            return
+        }
+    }
+    runApp(LaunchRequest.parse(args.toList()))
+}
+
+private fun runApp(request: LaunchRequest) {
     val graph = DesktopGraph.create()
-    if (args.firstOrNull() == SmokeCheck.FLAG) {
-        exitProcess(SmokeCheck(graph.files).run(args.drop(1), System.out, System.err))
+    if (!graph.singleInstance.acquire(request.toArgs())) {
+        println("$APP_TITLE is already running; handed over ${request.toArgs().ifEmpty { listOf("(focus)") }.joinToString(" ")}")
+        exitProcess(0)
     }
-    if (args.firstOrNull() == NoteSmokeCheck.FLAG) {
-        exitProcess(NoteSmokeCheck(graph.files).run(args.drop(1), System.out, System.err))
-    }
-    if (args.firstOrNull() == SmokeNativeCheck.FLAG) {
-        exitProcess(SmokeNativeCheck(graph).run(System.out, System.err))
-    }
-    if (args.firstOrNull() == GalleryPng.FLAG) {
-        exitProcess(GalleryPng.run(args.drop(1), System.out, System.err))
-    }
-    if (args.firstOrNull() == GALLERY_FLAG) {
+    if (graph.os == HostOs.MacOs) System.setProperty("apple.laf.useScreenMenuBar", "true")
+    val shell = DesktopShell(graph)
+    shell.start()
+    val commands = ShellCommands.bind(shell)
+    if (graph.os == HostOs.MacOs) installMacAppMenu(shell)
+    shell.openMain()
+    shell.reopenNoteWindows()
+    if (!request.isEmpty) shell.handle(request)
+    val handOff = graph.singleInstance.onHandOff { args -> EventQueue.invokeLater { shell.handle(LaunchRequest.parse(args)) } }
+    try {
         application {
-            Window(onCloseRequest = ::exitApplication, title = "$APP_TITLE — design system gallery", state = rememberWindowState(width = 1320.dp, height = 900.dp)) {
-                GalleryWindowContent()
+            shell.exitApplication = ::exitApplication
+            LaunchedEffect(Unit) { graph.appSettings.settings.collect { shell.appSettings = it } }
+            for (w in shell.windows) {
+                key(w.key) { AppWindow(shell, w) { drag -> WindowBody(shell, w, drag) } }
             }
         }
-        return
+    } finally {
+        handOff.close()
+        commands.close()
+        graph.windowStates.flush()
+        graph.singleInstance.release()
+        graph.close()
     }
-    application {
-        Window(
-            onCloseRequest = ::exitApplication,
-            title = APP_TITLE,
-            state = rememberWindowState(width = 1100.dp, height = 760.dp),
-        ) {
-            MainWindowContent(graph)
+}
+
+/** macOS app menu items the system draws (About, Settings…, Quit) run our commands. Compile-tested on Linux. */
+private fun installMacAppMenu(shell: DesktopShell) {
+    if (!Desktop.isDesktopSupported()) return
+    val d = Desktop.getDesktop()
+    runCatching { if (d.isSupported(Desktop.Action.APP_ABOUT)) d.setAboutHandler { EventQueue.invokeLater { shell.openSettings(SettingsSection.About) } } }
+    runCatching { if (d.isSupported(Desktop.Action.APP_PREFERENCES)) d.setPreferencesHandler { EventQueue.invokeLater { shell.openSettings() } } }
+    runCatching {
+        if (d.isSupported(Desktop.Action.APP_QUIT_HANDLER)) {
+            d.setQuitHandler { _, response ->
+                EventQueue.invokeLater { shell.quit() }
+                response.cancelQuit()
+            }
         }
     }
 }

@@ -295,16 +295,24 @@ name to that file and use `OuiIcon.<Name>`.
 ### Desktop (preview, Linux first)
 
 ```bash
-./gradlew :desktop:app:run                                       # open the desktop window
+./gradlew :desktop:app:run                                       # open the app (main window; a second launch hands over and exits)
+./gradlew :desktop:app:run --args="--new-note"                   # also --quick-note, or file paths: handed to the running app
+./gradlew :desktop:app:run --args="--smoke-window"               # main-window shell headless: layouts, menus, F6, window state
 ./gradlew :desktop:app:run --args="--smoke /abs/path/page.ink"   # decode an ink page with the shared core and exit
 ./gradlew :desktop:app:run --args="--smoke-note /abs/path/note.ssnote"   # note + catalog DB + repositories (temp dir)
 ./gradlew :desktop:app:run --args="--gallery"                    # design-system gallery window (theme, density, reduce motion, live playground)
-./gradlew :desktop:app:run --args="--gallery-png /abs/out/dir"   # gallery pages as PNGs, light and dark, 100 % and 150 %, no window
+./gradlew :desktop:app:run --args="--gallery-png /abs/out/dir"   # gallery pages + window shells as PNGs, light/dark, 100/150 %, no window
 ./gradlew :desktop:app:createDistributable                       # self-contained app image with bundled JBR 21
 ./gradlew :desktop:app:packageDeb :desktop:app:packageRpm        # needs dpkg-deb / rpmbuild (built in CI)
 ./gradlew :desktop:app:packageAppImage                           # Linux x86_64 AppImage (downloads pinned appimagetool)
 ./gradlew :desktop:app:run --args="--smoke-native"               # Rust (JNI) and Kotlin BLAKE3 agree; prints which one the app bound
 ```
+
+Window positions, pane widths and desktop-only settings live in the config dir (`$XDG_CONFIG_HOME/samesame/`:
+`window-state.properties`, `desktop-settings.properties`; set `useSystemTitleBar=true` there for native decorations
+on tiling window managers). On Linux the app follows the desktop's dark mode, reduce-motion setting and window-button
+layout live through xdg-desktop-portal, and a second launch hands its arguments to the running app over a socket in
+`$XDG_RUNTIME_DIR/samesame/`.
 
 Native (Rust) pieces live in the Cargo workspace `native/` (toolchain pinned in `native/rust-toolchain.toml`, needs
 `cargo` and a C compiler). Each sits behind an `*-api` Kotlin interface with a pure-Kotlin fallback, wired only in
@@ -365,7 +373,7 @@ platform/android     Android implementations of platform/api (Keystore, content 
 platform/desktop     Desktop implementations of platform/api
 native/probe-api     ContentHasher interface (+ contract tests) for the Rust foundation probe
 native/probe-rust    Rust (JNI) ContentHasher over native/ss_probe, library loader; native/probe-kotlin is the fallback
-desktop/app          Desktop app (Compose Multiplatform): window, wiring, --smoke/--smoke-note/--smoke-native checks
+desktop/app          Desktop app (Compose Multiplatform): windows, title bars, menus, F6 regions, composition root, smoke checks
 desktop/gallery      Design-system gallery window and headless PNG export (opened by desktop/app --gallery)
 ```
 

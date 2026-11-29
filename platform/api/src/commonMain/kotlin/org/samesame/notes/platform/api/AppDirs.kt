@@ -17,6 +17,18 @@ interface AppDirs {
      */
     val noBackupDir: String get() = dataDir
 
+    /**
+     * Small machine-local settings (window positions, desktop-only preferences). Desktop: the OS config location
+     * (Linux `$XDG_CONFIG_HOME/samesame`); platforms without one use `<dataDir>/config`.
+     */
+    val configDir: String get() = "$dataDir/config"
+
+    /**
+     * Per-session runtime files (the single-instance socket). Desktop Linux: `$XDG_RUNTIME_DIR/samesame`; elsewhere
+     * a folder under [cacheDir].
+     */
+    val runtimeDir: String get() = "$cacheDir/run"
+
     /** Creates the directories if missing. */
     fun ensureCreated()
 }

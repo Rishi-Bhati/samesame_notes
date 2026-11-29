@@ -4,15 +4,27 @@ import org.samesame.notes.platform.api.AppDirs
 import java.io.File
 
 /**
- * Per-OS app directories (desktop-app.md section 3): Linux `$XDG_DATA_HOME/samesame` and `$XDG_CACHE_HOME/samesame`,
- * macOS `~/Library/Application Support/SameSame` and `~/Library/Caches/SameSame`, Windows `%LOCALAPPDATA%\SameSame`.
+ * Per-OS app directories (desktop-app.md section 3): Linux `$XDG_DATA_HOME/samesame`, `$XDG_CACHE_HOME/samesame`,
+ * `$XDG_CONFIG_HOME/samesame` and `$XDG_RUNTIME_DIR/samesame`; macOS `~/Library/Application Support/SameSame`,
+ * `~/Library/Caches/SameSame` and `~/Library/Preferences/SameSame`; Windows `%LOCALAPPDATA%\SameSame` (cache and config
+ * below it). Runtime files go to the cache dir where the OS has no runtime dir.
  */
 class DesktopAppDirs internal constructor(
     override val dataDir: String,
     override val cacheDir: String,
+    override val configDir: String,
+    override val runtimeDir: String,
 ) : AppDirs {
     override fun ensureCreated() {
-        for (dir in listOf(dataDir, cacheDir)) File(dir).mkdirs()
+        for (dir in listOf(dataDir, cacheDir, configDir)) File(dir).mkdirs()
+        // The runtime dir may hold a socket: owner-only, like $XDG_RUNTIME_DIR itself.
+        File(runtimeDir).let { dir ->
+            if (dir.mkdirs()) {
+                dir.setReadable(false, false); dir.setReadable(true, true)
+                dir.setWritable(false, false); dir.setWritable(true, true)
+                dir.setExecutable(false, false); dir.setExecutable(true, true)
+            }
+        }
     }
 
     companion object {
@@ -25,19 +37,28 @@ class DesktopAppDirs internal constructor(
             return when {
                 os.startsWith("windows") -> {
                     val base = env("LOCALAPPDATA")?.takeIf { it.isNotBlank() } ?: "$home\\AppData\\Local"
-                    DesktopAppDirs("$base\\SameSame", "$base\\SameSame\\Cache")
+                    DesktopAppDirs(
+                        dataDir = "$base\\SameSame",
+                        cacheDir = "$base\\SameSame\\Cache",
+                        configDir = "$base\\SameSame\\Config",
+                        runtimeDir = "$base\\SameSame\\Cache\\run",
+                    )
                 }
                 os.startsWith("mac") -> DesktopAppDirs(
-                    "$home/Library/Application Support/SameSame",
-                    "$home/Library/Caches/SameSame",
+                    dataDir = "$home/Library/Application Support/SameSame",
+                    cacheDir = "$home/Library/Caches/SameSame",
+                    configDir = "$home/Library/Preferences/SameSame",
+                    runtimeDir = "$home/Library/Caches/SameSame/run",
                 )
                 else -> {
                     // XDG base directory spec: relative values are invalid and must be ignored.
-                    fun xdg(name: String, fallback: String) =
-                        env(name)?.takeIf { it.startsWith("/") } ?: "$home/$fallback"
+                    fun xdg(name: String) = env(name)?.takeIf { it.startsWith("/") }
+                    val cache = "${xdg("XDG_CACHE_HOME") ?: "$home/.cache"}/samesame"
                     DesktopAppDirs(
-                        "${xdg("XDG_DATA_HOME", ".local/share")}/samesame",
-                        "${xdg("XDG_CACHE_HOME", ".cache")}/samesame",
+                        dataDir = "${xdg("XDG_DATA_HOME") ?: "$home/.local/share"}/samesame",
+                        cacheDir = cache,
+                        configDir = "${xdg("XDG_CONFIG_HOME") ?: "$home/.config"}/samesame",
+                        runtimeDir = xdg("XDG_RUNTIME_DIR")?.let { "$it/samesame" } ?: "$cache/run",
                     )
                 }
             }

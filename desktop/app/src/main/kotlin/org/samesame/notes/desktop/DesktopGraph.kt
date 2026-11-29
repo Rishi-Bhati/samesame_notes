@@ -38,14 +38,35 @@ import org.samesame.notes.core.export.ExportSource
 import org.samesame.notes.core.export.ExportTarget
 import org.samesame.notes.core.export.NoteExportEngine
 import org.samesame.notes.nativeprobe.api.ContentHasher
+import org.samesame.notes.core.commands.CommandRegistry
+import org.samesame.notes.core.commands.DefaultCommandRegistry
+import org.samesame.notes.core.commands.HostOs
 import org.samesame.notes.platform.api.AppDirs
+import org.samesame.notes.platform.api.DesktopSettingsStore
 import org.samesame.notes.platform.api.DeviceClock
 import org.samesame.notes.platform.api.FileAccess
 import org.samesame.notes.platform.api.KeyVault
+import org.samesame.notes.platform.api.ReduceMotionSource
+import org.samesame.notes.platform.api.SingleInstance
+import org.samesame.notes.platform.api.ThemeSource
+import org.samesame.notes.platform.api.WindowButtonLayout
+import org.samesame.notes.platform.api.WindowButtonLayoutSource
+import org.samesame.notes.platform.api.WindowStateStore
 import org.samesame.notes.platform.desktop.DesktopAppDirs
 import org.samesame.notes.platform.desktop.DesktopDeviceClock
 import org.samesame.notes.platform.desktop.FileKeyVault
+import org.samesame.notes.platform.desktop.FixedReduceMotionSource
+import org.samesame.notes.platform.desktop.FixedThemeSource
+import org.samesame.notes.platform.desktop.LinuxWindowButtonLayoutSource
 import org.samesame.notes.platform.desktop.NioFileAccess
+import org.samesame.notes.platform.desktop.NoSingleInstance
+import org.samesame.notes.platform.desktop.PollingThemeSource
+import org.samesame.notes.platform.desktop.PortalReduceMotionSource
+import org.samesame.notes.platform.desktop.PortalSettings
+import org.samesame.notes.platform.desktop.PortalThemeSource
+import org.samesame.notes.platform.desktop.PropertiesDesktopSettingsStore
+import org.samesame.notes.platform.desktop.PropertiesWindowStateStore
+import org.samesame.notes.platform.desktop.UnixSocketSingleInstance
 import java.io.File
 import java.io.OutputStream
 
@@ -61,6 +82,9 @@ class DesktopGraph(
     val keyVault: KeyVault = FileKeyVault(appDirs),
     val deviceClock: DeviceClock = DesktopDeviceClock,
     val clock: Clock = Clock.System,
+    val os: HostOs = HostOs.current(),
+    /** False for tests and headless runs: OS-setting sources become fixed values (no helper processes). */
+    private val liveOsSources: Boolean = true,
 ) {
     /** Outlives windows, for work that must finish (the Android graph's `@ApplicationScope`). */
     val applicationScope: CoroutineScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
@@ -134,6 +158,46 @@ class DesktopGraph(
     val importService: NoteImportService by lazy { NoteImportService(noteRepository, appDirs) }
 
     val transferService: NoteTransferService by lazy { NoteTransferService(noteRepository, appDirs) }
+
+    /** All commands, the keymap for this OS and the handlers screens bind (menus, palette, tooltips read it). */
+    val commands: CommandRegistry by lazy { DefaultCommandRegistry(os) }
+
+    private val portal by lazy { PortalSettings() }
+
+    /** OS dark mode, live: the portal on Linux, interim polling on Windows/macOS. */
+    val themeSource: ThemeSource by lazy {
+        when {
+            !liveOsSources -> FixedThemeSource()
+            os == HostOs.Linux -> PortalThemeSource(portal)
+            os == HostOs.Windows -> PollingThemeSource.windows()
+            else -> PollingThemeSource.macOs()
+        }
+    }
+
+    /** OS reduce-motion: the portal on Linux; the fixed value (or `-Dsamesame.reduceMotion`) elsewhere for now. */
+    val reduceMotionSource: ReduceMotionSource by lazy {
+        if (liveOsSources && os == HostOs.Linux) PortalReduceMotionSource(portal) else FixedReduceMotionSource()
+    }
+
+    /** Window buttons our own title bar draws (Linux): the desktop's layout. */
+    val windowButtons: WindowButtonLayoutSource by lazy {
+        if (liveOsSources && os == HostOs.Linux) LinuxWindowButtonLayoutSource(portal) else WindowButtonLayoutSource { WindowButtonLayout.Full }
+    }
+
+    /** Desktop-only settings (Settings > Desktop), read synchronously at start-up. */
+    val desktopSettings: DesktopSettingsStore by lazy {
+        PropertiesDesktopSettingsStore(File(appDirs.configDir, "desktop-settings.properties"))
+    }
+
+    /** Window positions, sizes, pane widths per window (desktop-ux.md 5.7), debounced 500 ms. */
+    val windowStates: WindowStateStore by lazy {
+        PropertiesWindowStateStore(File(appDirs.configDir, "window-state.properties"))
+    }
+
+    /** One app per session; later launches hand over `--new-note` / `--quick-note` / files. Linux: a Unix socket. */
+    val singleInstance: SingleInstance by lazy {
+        if (os == HostOs.Linux) UnixSocketSingleInstance(File(appDirs.runtimeDir, "instance.sock").toPath()) else NoSingleInstance
+    }
 
     /** Closes what the graph opened (the database), for smoke runs and tests. */
     fun close() {

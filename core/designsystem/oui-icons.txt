@@ -22,6 +22,7 @@ ic_oui_create_folder
 ic_oui_delete_outline
 ic_oui_document
 ic_oui_drawer
+ic_oui_expand
 ic_oui_eyes
 ic_oui_folder_outline
 ic_oui_hand_writing_input
@@ -33,6 +34,7 @@ ic_oui_keyboard_arrow_left
 ic_oui_keyboard_arrow_right
 ic_oui_keyboard_arrow_up
 ic_oui_keyboard_btn_enter
+ic_oui_link_to_windows
 ic_oui_list
 ic_oui_list_sort
 ic_oui_lock_outline
@@ -44,10 +46,12 @@ ic_oui_move_outline
 ic_oui_notes_new
 ic_oui_page_settings
 ic_oui_page_template
-ic_oui_pencil
 ic_oui_pen_eraser_outline
 ic_oui_pen_fountain
 ic_oui_pen_marker
+ic_oui_pencil
+ic_oui_pin
+ic_oui_pin_outline
 ic_oui_reading_mode
 ic_oui_redo
 ic_oui_search
