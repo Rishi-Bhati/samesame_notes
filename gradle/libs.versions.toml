@@ -92,6 +92,7 @@ androidx-camera-view = { module = "androidx.camera:camera-view", version.ref = "
 androidx-exifinterface = { module = "androidx.exifinterface:exifinterface", version.ref = "exifinterface" }
 
 # Lifecycle
+androidx-lifecycle-viewmodel = { module = "androidx.lifecycle:lifecycle-viewmodel", version.ref = "lifecycle" }
 androidx-lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
 androidx-lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
 androidx-lifecycle-viewmodel-navigation3 = { module = "androidx.lifecycle:lifecycle-viewmodel-navigation3", version.ref = "lifecycle" }
@@ -211,6 +212,7 @@ samesame-jvm-library = { id = "samesame.jvm.library" }
 samesame-kmp-library = { id = "samesame.kmp.library" }
 samesame-kmp-room = { id = "samesame.kmp.room" }
 samesame-kmp-compose = { id = "samesame.kmp.compose" }
+samesame-kmp-feature = { id = "samesame.kmp.feature" }
 samesame-desktop-application = { id = "samesame.desktop.application" }
 samesame-rust-library = { id = "samesame.rust.library" }
 samesame-desktop-library = { id = "samesame.desktop.library" }

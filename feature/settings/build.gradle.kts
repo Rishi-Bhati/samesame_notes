@@ -7,7 +7,7 @@ android {
 }
 
 dependencies {
-    implementation(projects.feature.lock)
+    implementation(projects.feature.lockAndroid)
     implementation(projects.feature.share)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.work.runtime)

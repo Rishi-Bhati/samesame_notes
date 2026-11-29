@@ -1,18 +1,18 @@
 package org.samesame.notes.feature.lock
 
 import androidx.lifecycle.ViewModel
-import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.Flow
 import org.samesame.notes.core.data.repository.LockRepository
 import org.samesame.notes.core.security.LockToken
 import org.samesame.notes.core.security.LockedOutException
 import org.samesame.notes.core.security.WrongPasswordException
 import javax.crypto.Cipher
-import javax.inject.Inject
 
-/** Thin UI-facing wrapper over [LockRepository]; passwords are converted to char arrays and wiped after use. */
-@HiltViewModel
-class LockViewModel @Inject constructor(private val repo: LockRepository) : ViewModel() {
+/**
+ * Thin UI-facing wrapper over [LockRepository]; passwords are converted to char arrays and wiped after use.
+ * A plain constructor so the desktop graph can build it; Android's Hilt `LockViewModel` (feature:lock-android) extends it.
+ */
+open class LockStateHolder(private val repo: LockRepository) : ViewModel() {
     val hasPassword: Flow<Boolean> = repo.hasPassword
     val biometricsEnabled: Flow<Boolean> = repo.biometricsEnabled
 

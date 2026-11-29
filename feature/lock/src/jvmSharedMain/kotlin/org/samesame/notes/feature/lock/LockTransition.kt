@@ -29,7 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalDensity
 
 /** True while a lock page plays its close animation: it ignores input and Back (the result was already delivered). */
-internal val LocalLockFlowLeaving = compositionLocalOf { false }
+val LocalLockFlowLeaving = compositionLocalOf { false }
 
 /**
  * Shows the lock pages ([content], e.g. [LockAuthFlow]) for [target] with the motion of the reference, which opens its
