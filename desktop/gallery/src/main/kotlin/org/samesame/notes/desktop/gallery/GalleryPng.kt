@@ -61,9 +61,16 @@ object GalleryPng {
             }
         }
 
-    /** Renders [content] at [WIDTH] px wide (density 1), cropped to the height it lays out (at most [MAX_HEIGHT]). */
-    fun renderPng(width: Int = WIDTH, density: Float = 1f, content: @Composable () -> Unit): ByteArray {
-        val maxHeight = (MAX_HEIGHT * density).toInt()
+    /**
+     * Renders [content] at [width] px (density 1), cropped to the height it lays out (at most [maxHeightDp] dp).
+     *
+     * Every frame of a `render` is a Skia `Image` snapshot of the whole scene surface (up to ~52 MB at 150 %), so
+     * each one is closed as soon as it is used: left to the GC's cleaners, a gallery run holds dozens of them at
+     * once (the step was OOM-killed with 96 pages). The crop [Surface] and its snapshot are closed the same way.
+     * Callers that know their page height ([maxHeightDp]) keep the scene surface small.
+     */
+    fun renderPng(width: Int = WIDTH, density: Float = 1f, maxHeightDp: Int = MAX_HEIGHT, content: @Composable () -> Unit): ByteArray {
+        val maxHeight = (maxHeightDp * density).toInt()
         var contentHeight = maxHeight
         return ImageComposeScene(width, maxHeight, Density(density)) {
             Box(Modifier.wrapContentHeight(Alignment.Top, unbounded = true).onSizeChanged { contentHeight = it.height }) { content() }
@@ -71,15 +78,17 @@ object GalleryPng {
             // Fonts resolve on a background dispatcher: let frames run until they land before the final image.
             var t = 0L
             repeat(FRAMES) {
-                scene.render(t)
+                scene.render(t).close()
                 t += FRAME_NANOS
                 Thread.sleep(SETTLE_MS)
             }
-            val full = scene.render(t)
             val height = contentHeight.coerceIn(1, maxHeight)
-            val surface = Surface.makeRasterN32Premul(width, height)
-            surface.canvas.drawImage(full, 0f, 0f)
-            surface.makeImageSnapshot().encodeToData(EncodedImageFormat.PNG)?.bytes ?: error("PNG encoding failed")
+            Surface.makeRasterN32Premul(width, height).use { surface ->
+                scene.render(t).use { full -> surface.canvas.drawImage(full, 0f, 0f) }
+                surface.makeImageSnapshot().use { image ->
+                    image.encodeToData(EncodedImageFormat.PNG)?.use { it.bytes } ?: error("PNG encoding failed")
+                }
+            }
         }
     }
 
