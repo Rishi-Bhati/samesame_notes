@@ -8,7 +8,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.samesame.notes.core.data.pdf.PdfTextExtractor
+import org.samesame.notes.core.data.pdf.PdfTextSearch
 import org.samesame.notes.core.model.Limits
 import org.samesame.notes.core.model.document.PdfBackground
 import org.samesame.notes.core.model.pdf.PdfPageText
@@ -34,7 +34,7 @@ internal class NoteSearchRunner(
                 if (body.query.isNotEmpty() && body.body.size < Limits.PDF_SEARCH_MAX_MATCHES) {
                     visitPages(pages) { page ->
                         context.ensureActive()
-                        hits += PdfTextExtractor.search(page, body.query, Limits.PDF_SEARCH_MAX_MATCHES - body.body.size - hits.size)
+                        hits += PdfTextSearch.search(page, body.query, Limits.PDF_SEARCH_MAX_MATCHES - body.body.size - hits.size)
                         body.body.size + hits.size < Limits.PDF_SEARCH_MAX_MATCHES
                     }
                 }

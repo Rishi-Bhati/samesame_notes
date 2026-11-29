@@ -1680,7 +1680,7 @@ internal fun ComposerEditor(
 
     // ---- voice recording (O5): recorder bar, play panel, Insert > Voice recording
     val recorder = remember { VoiceRecordingHub.get(context) }
-    val player = remember { org.samesame.notes.feature.composer.voice.VoiceLog.init(context); VoicePlaybackHub.get() }
+    val player = remember { org.samesame.notes.feature.composer.voice.initVoiceLog(context); VoicePlaybackHub.get() }
     val recState by recorder.state.collectAsStateWithLifecycle()
     // Playing in an unlocked note starts the background playback service (media session + notification).
     LaunchedEffect(player, locked) {

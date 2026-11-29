@@ -33,12 +33,6 @@ import org.samesame.notes.feature.composer.R
 import org.samesame.notes.core.designsystem.icon.AppIcons
 import org.samesame.notes.feature.composer.toolbar.RectSelectIcon
 
-enum class EraserMode { Stroke, Area }
-enum class SelectionShape { Lasso, Rectangle }
-
-data class EraserPanelModel(val mode: EraserMode = EraserMode.Stroke, val highlighterOnly: Boolean = false, val size: Int = 1)
-data class SelectionPanelModel(val shape: SelectionShape = SelectionShape.Lasso, val includePartial: Boolean = true)
-
 /** Radio mark (`#47`): 20.6 dp ring, 1.1 dp stroke (accent selected with an 11.4 dp dot, #696969 otherwise). */
 @Composable
 private fun RadioMark(selected: Boolean) {

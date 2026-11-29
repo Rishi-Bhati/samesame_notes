@@ -1,6 +1,6 @@
 package org.samesame.notes.feature.composer.search
 
-import org.samesame.notes.core.data.pdf.PdfTextExtractor
+import org.samesame.notes.core.data.pdf.PdfTextSearch
 import org.samesame.notes.core.model.Limits
 import org.samesame.notes.core.model.pdf.PdfPageText
 import org.samesame.notes.core.model.pdf.PdfSearchMatch
@@ -44,7 +44,7 @@ class SearchNavigator {
         for (page in pdfPages) {
             val remaining = Limits.PDF_SEARCH_MAX_MATCHES - result.body.size - hits.size
             if (remaining <= 0) break
-            hits += PdfTextExtractor.search(page, result.query, remaining)
+            hits += PdfTextSearch.search(page, result.query, remaining)
         }
         return publish(result.copy(pdf = hits))
     }
