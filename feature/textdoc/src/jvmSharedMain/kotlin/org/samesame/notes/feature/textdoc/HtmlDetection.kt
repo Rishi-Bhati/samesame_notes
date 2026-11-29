@@ -1,7 +1,7 @@
 package org.samesame.notes.feature.textdoc
 
 /** HTML file and MIME type detection: only these get the "Rendered" view. */
-internal object HtmlDetection {
+object HtmlDetection {
     private val HTML_EXTENSIONS = listOf(".html", ".htm", ".xhtml")
     private val HTML_MIME_TYPES = setOf("text/html", "application/xhtml+xml")
 

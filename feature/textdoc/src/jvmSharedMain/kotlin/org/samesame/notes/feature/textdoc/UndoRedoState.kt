@@ -9,7 +9,7 @@ import org.samesame.notes.core.model.Limits
  * Every other change (paste, delete, replace) starts a new step. The stacks keep at most [limit] steps and at most
  * [maxBytes] of total snapshot text memory (sum of string lengths * 2), dropping the oldest snapshots when exceeded.
  */
-internal class UndoRedoState(
+class UndoRedoState(
     private val limit: Int = Limits.MAX_UNDO_STEPS,
     private val maxBytes: Long = Limits.MAX_TEXTDOC_UNDO_BYTES,
 ) {

@@ -1,7 +1,7 @@
 package org.samesame.notes.feature.textdoc
 
 /** Markdown file and MIME type detection. */
-internal object MarkdownDetection {
+object MarkdownDetection {
     private val MARKDOWN_EXTENSIONS = listOf(".md", ".markdown", ".mdown")
     private val MARKDOWN_MIME_TYPES = setOf("text/markdown", "text/x-markdown", "text/x-web-markdown")
 

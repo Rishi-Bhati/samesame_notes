@@ -1,25 +1,7 @@
 plugins {
-    alias(libs.plugins.samesame.android.feature)
+    alias(libs.plugins.samesame.kmp.feature)
 }
 
-android {
-    namespace = "org.samesame.notes.feature.textdoc"
-}
-
-dependencies {
-    implementation(projects.core.model)
-    implementation(projects.core.designsystem)
-    implementation(projects.core.data)
-    implementation(projects.core.richtext)
-    implementation(projects.feature.shareAndroid)
-    implementation(libs.androidx.activity.compose)
-    implementation(libs.kotlinx.coroutines.core)
-
-    testImplementation(libs.robolectric)
-    testImplementation(libs.androidx.compose.ui.test.junit4)
-    debugImplementation(libs.androidx.compose.ui.test.manifest)
-}
-
-tasks.withType<Test>().configureEach {
-    jvmArgs("--add-opens=java.base/jdk.internal.access=ALL-UNNAMED")
-}
+// Shared half of the text editor: UiState, undo/redo, find/replace, HTML / Markdown detection. The editor state holder
+// still names android.net.Uri and Context (TextDocViewModel, in feature:textdoc-android); moving it needs a neutral
+// document reference first (left for the desktop editor job).

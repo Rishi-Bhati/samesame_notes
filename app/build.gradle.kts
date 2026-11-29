@@ -49,7 +49,7 @@ dependencies {
     implementation(projects.feature.settings)
     implementation(projects.feature.files)
     implementation(projects.feature.shareAndroid)
-    implementation(projects.feature.textdoc)
+    implementation(projects.feature.textdocAndroid)
     implementation(projects.feature.widgets)
 
     implementation(libs.androidx.activity.compose)

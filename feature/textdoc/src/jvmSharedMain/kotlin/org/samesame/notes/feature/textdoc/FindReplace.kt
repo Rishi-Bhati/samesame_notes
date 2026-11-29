@@ -3,7 +3,7 @@ package org.samesame.notes.feature.textdoc
 import org.samesame.notes.core.model.Limits
 
 /** Find and replace over plain text. Hits are case-insensitive and capped at [Limits.MAX_TEXTDOC_FIND_MATCHES]. */
-internal object FindReplace {
+object FindReplace {
     fun matches(text: String, query: String, limit: Int = Limits.MAX_TEXTDOC_FIND_MATCHES): List<IntRange> {
         if (query.isEmpty() || text.isEmpty()) return emptyList()
         val out = ArrayList<IntRange>()
