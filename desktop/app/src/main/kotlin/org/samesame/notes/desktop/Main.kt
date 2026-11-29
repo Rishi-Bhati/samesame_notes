@@ -27,6 +27,8 @@ import kotlin.system.exitProcess
  * - `--smoke-note <note.ssnote>`: opens the note with the shared document code, writes and reads a catalog row in
  *   a temp shared database, then imports, lists, searches, trashes and restores it through the shared repositories
  *   (temp data dir), prints a summary and OK lines, exits (0 = ok);
+ * - `--smoke-features [<note.ssnote>]`: builds the shared feature state holders (notes list, search, lock, settings)
+ *   over the desktop repository graph, drives them with the note and prints `features: OK`, exits (0 = ok);
  * - `--smoke-native`: loads the Rust probe and checks the content hasher, exits (0 = ok);
  * - `--smoke-window`: renders the window shells headlessly and checks layouts, menus, F6 order and window-state
  *   restore, exits (0 = ok);
@@ -37,6 +39,7 @@ fun main(args: Array<String>) {
     when (args.firstOrNull()) {
         SmokeCheck.FLAG -> exitProcess(SmokeCheck(DesktopGraph.create().files).run(args.drop(1), System.out, System.err))
         NoteSmokeCheck.FLAG -> exitProcess(NoteSmokeCheck(DesktopGraph.create().files).run(args.drop(1), System.out, System.err))
+        FeaturesSmokeCheck.FLAG -> exitProcess(FeaturesSmokeCheck(DesktopGraph.create().files).run(args.drop(1), System.out, System.err))
         SmokeNativeCheck.FLAG -> exitProcess(SmokeNativeCheck(DesktopGraph.create()).run(System.out, System.err))
         WindowSmokeCheck.FLAG -> exitProcess(WindowSmokeCheck.run(System.out, System.err))
         GalleryPng.FLAG -> {
