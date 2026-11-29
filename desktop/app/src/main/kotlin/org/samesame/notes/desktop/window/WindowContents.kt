@@ -28,7 +28,7 @@ fun WindowBody(shell: DesktopShell, w: ShellWindow, ownRowDrag: Modifier = Modif
                 shell.registry.notifyStateChanged()
             })
         }
-        is WindowKind.Note -> NoteWindowBody(w.title, w.regions)
+        is WindowKind.Note -> NoteWindowBody(w.title, w.regions, inkAvailable = shell.graph.inkSupport.isAvailable)
         WindowKind.Settings -> SettingsBody(w.regions, w.settingsSection, onSection = { w.settingsSection = it })
         WindowKind.QuickNote -> QuickNoteBody(
             w.regions,
@@ -36,6 +36,7 @@ fun WindowBody(shell: DesktopShell, w: ShellWindow, ownRowDrag: Modifier = Modif
             onPin = { w.alwaysOnTop = !w.alwaysOnTop },
             onOpenInApp = { shell.openMain().requestFront() },
             onClose = { ShellCommands.requestClose(w) },
+            inkAvailable = shell.graph.inkSupport.isAvailable,
             rowModifier = ownRowDrag,
         )
     }

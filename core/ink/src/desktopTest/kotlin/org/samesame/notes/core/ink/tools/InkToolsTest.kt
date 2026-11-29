@@ -6,7 +6,10 @@ import androidx.ink.strokes.Stroke
 import androidx.ink.strokes.StrokeInput
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
+import org.junit.Assume.assumeTrue
+import org.junit.Before
 import org.junit.Test
+import org.samesame.notes.core.ink.AndroidxInkSupport
 import org.samesame.notes.core.ink.PenBrushes
 import org.samesame.notes.core.ink.page.ElementId
 import org.samesame.notes.core.ink.page.InkElement
@@ -22,6 +25,10 @@ import java.io.ByteArrayOutputStream
 import kotlin.random.Random
 
 class InkToolsTest {
+    @Before fun requireInk() {
+        assumeTrue("libink unavailable on this platform", AndroidxInkSupport().isAvailable)
+    }
+
     private fun line(x0: Float, y0: Float, x1: Float, y1: Float, steps: Int = 2, type: PenType = PenType.Pen, size: Float = 4f): Stroke {
         val b = MutableStrokeInputBatch()
         for (i in 0 until steps) {

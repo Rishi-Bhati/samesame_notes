@@ -317,6 +317,10 @@ class VersionHistoryTest {
 
     // A14: a purge that can't delete every file leaves a marker; leftovers are hidden and removed on the retry.
     @Test fun aFailedPurgeIsHiddenAndRetried() = runBlocking<Unit> {
+        org.junit.Assume.assumeFalse(
+            "Read-only directories do not block deletes on Windows",
+            System.getProperty("os.name").orEmpty().lowercase().startsWith("windows"),
+        )
         val v = versions()
         val s = store(v)
         edit(s, "secret")

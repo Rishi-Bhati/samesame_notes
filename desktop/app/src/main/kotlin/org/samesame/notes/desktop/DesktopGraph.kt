@@ -41,10 +41,12 @@ import org.samesame.notes.nativeprobe.api.ContentHasher
 import org.samesame.notes.core.commands.CommandRegistry
 import org.samesame.notes.core.commands.DefaultCommandRegistry
 import org.samesame.notes.core.commands.HostOs
+import org.samesame.notes.core.ink.AndroidxInkSupport
 import org.samesame.notes.platform.api.AppDirs
 import org.samesame.notes.platform.api.DesktopSettingsStore
 import org.samesame.notes.platform.api.DeviceClock
 import org.samesame.notes.platform.api.FileAccess
+import org.samesame.notes.platform.api.InkSupport
 import org.samesame.notes.platform.api.KeyVault
 import org.samesame.notes.platform.api.ReduceMotionSource
 import org.samesame.notes.platform.api.SingleInstance
@@ -83,6 +85,7 @@ class DesktopGraph(
     val deviceClock: DeviceClock = DesktopDeviceClock,
     val clock: Clock = Clock.System,
     val os: HostOs = HostOs.current(),
+    val inkSupport: InkSupport = AndroidxInkSupport(),
     /** False for tests and headless runs: OS-setting sources become fixed values (no helper processes). */
     private val liveOsSources: Boolean = true,
 ) {

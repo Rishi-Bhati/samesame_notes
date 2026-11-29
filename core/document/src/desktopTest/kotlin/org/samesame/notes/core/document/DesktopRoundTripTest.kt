@@ -2,9 +2,11 @@ package org.samesame.notes.core.document
 
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.runBlocking
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.samesame.notes.core.ink.AndroidxInkSupport
 import org.samesame.notes.core.ink.page.InkElement
 import org.samesame.notes.platform.api.AppDirs
 import java.io.File
@@ -16,6 +18,7 @@ class DesktopRoundTripTest {
     private fun store(root: File) = NoteDocumentStore(File(root, "notes"), File(root, "working"))
 
     @Test fun noteWithInkSurvivesPackAndReopen() = runBlocking<Unit> {
+        assumeTrue("libink unavailable on this platform", AndroidxInkSupport().isAvailable)
         val root = tmp.newFolder("a")
         SampleNote.write(store(root))
         assertThat(File(root, "notes/${SampleNote.ID}.ssnote").isFile).isTrue()
@@ -35,6 +38,7 @@ class DesktopRoundTripTest {
     }
 
     @Test fun exportThenSummaryOfTheFile() = runBlocking<Unit> {
+        assumeTrue("libink unavailable on this platform", AndroidxInkSupport().isAvailable)
         val root = tmp.newFolder("b")
         val s = store(root)
         SampleNote.write(s)
@@ -60,6 +64,7 @@ class DesktopRoundTripTest {
     }
 
     @Test fun storeOverDirsKeepsVersions() = runBlocking<Unit> {
+        assumeTrue("libink unavailable on this platform", AndroidxInkSupport().isAvailable)
         val data = tmp.newFolder("v")
         val dirs = NoteStoreDirs(File(data, "notes"), File(data, "working"), File(data, "versions"))
         val s = NoteDocumentStore(dirs)

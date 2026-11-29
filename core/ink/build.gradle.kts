@@ -9,6 +9,7 @@ kotlin {
     sourceSets {
         getByName("jvmSharedMain").dependencies {
             api(projects.core.model)
+            api(projects.platform.api)
             api(libs.androidx.ink.brush)
             api(libs.androidx.ink.geometry)
             api(libs.androidx.ink.strokes)

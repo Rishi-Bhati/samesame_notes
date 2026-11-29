@@ -7,7 +7,10 @@ import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.Stroke
 import com.google.common.truth.Truth.assertThat
 import org.junit.Assert.assertThrows
+import org.junit.Assume.assumeTrue
+import org.junit.Before
 import org.junit.Test
+import org.samesame.notes.core.ink.AndroidxInkSupport
 import org.samesame.notes.core.ink.PenBrushes
 import org.samesame.notes.core.model.PenSettings
 import org.samesame.notes.core.model.PenType
@@ -19,6 +22,10 @@ import java.io.IOException
 // resources/v1_page.ink was produced by StrokeCodec.encode (v1) with Fountain/pressure, Calligraphy/fixed,
 // Highlighter/pressure strokes of two inputs each.
 class PageLayerCodecTest {
+    @Before fun requireInk() {
+        assumeTrue("libink unavailable on this platform", AndroidxInkSupport().isAvailable)
+    }
+
     private fun stroke(type: PenType, pressure: Boolean, x: Float): Stroke {
         val inputs = MutableStrokeInputBatch()
             .add(InputToolType.STYLUS, x = x, y = 0f, elapsedTimeMillis = 0, pressure = 0.5f)

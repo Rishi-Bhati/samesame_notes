@@ -36,13 +36,20 @@ import org.samesame.notes.desktop.focus.FocusRegion
 import org.samesame.notes.desktop.focus.FocusRegionHost
 import org.samesame.notes.desktop.focus.FocusRegions
 import org.samesame.notes.desktop.shell.SettingsSection
+import org.samesame.notes.platform.api.InkSupport
 
 /**
  * Note window body (desktop-ux.md 1.5): the note pane alone. U4 puts `DesktopComposerHost` here; U2 shows the
  * top bar, page and toolbar outlines as the three F6 regions.
  */
 @Composable
-fun NoteWindowBody(title: String, regions: FocusRegions, phase: Float? = null, editor: (@Composable () -> Unit)? = null) {
+fun NoteWindowBody(
+    title: String,
+    regions: FocusRegions,
+    phase: Float? = null,
+    inkAvailable: Boolean = true,
+    editor: (@Composable () -> Unit)? = null,
+) {
     val colors = SameSameTheme.colors
     if (editor != null) {
         FocusRegionHost(regions, FocusRegion.NoteBody, Modifier.fillMaxSize()) { editor() }
@@ -61,7 +68,13 @@ fun NoteWindowBody(title: String, regions: FocusRegions, phase: Float? = null, e
             FillPlaceholder("Note page") {
                 Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.TopCenter) {
                     Box(Modifier.fillMaxHeight().fillMaxWidth(0.9f).background(colors.card, RoundedCornerShape(4.dp)).padding(24.dp)) {
-                        SkeletonRows(6, 18.dp, phase = phase)
+                        Column {
+                            if (!inkAvailable) {
+                                Text(InkSupport.UNAVAILABLE_MESSAGE, color = colors.textSecondary)
+                                Spacer(Modifier.height(12.dp))
+                            }
+                            SkeletonRows(6, 18.dp, phase = phase)
+                        }
                     }
                 }
             }
@@ -88,6 +101,7 @@ fun QuickNoteBody(
     onOpenInApp: () -> Unit,
     onClose: () -> Unit,
     phase: Float? = null,
+    inkAvailable: Boolean = true,
     /** Makes the top row move the window (undecorated quick-note window). */
     rowModifier: Modifier = Modifier,
 ) {
@@ -107,6 +121,10 @@ fun QuickNoteBody(
                     Text("Title", color = colors.textTertiary)
                     Spacer(Modifier.height(10.dp))
                     Text("Type or write…", color = colors.textTertiary)
+                    if (!inkAvailable) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(InkSupport.UNAVAILABLE_MESSAGE, color = colors.textSecondary)
+                    }
                 }
             }
         }

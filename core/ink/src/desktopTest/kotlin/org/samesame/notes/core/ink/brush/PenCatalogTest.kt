@@ -4,13 +4,16 @@ import androidx.ink.brush.InputToolType
 import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.Stroke
 import com.google.common.truth.Truth.assertThat
+import org.junit.Assume.assumeTrue
 import org.junit.Test
+import org.samesame.notes.core.ink.AndroidxInkSupport
 import org.samesame.notes.core.ink.PenBrushes
 import org.samesame.notes.core.model.PenType
 
 class PenCatalogTest {
     @Test
     fun everyFamilyBuildsAndKeepsItsKey() {
+        assumeTrue("libink unavailable on this platform", AndroidxInkSupport().isAvailable)
         for (spec in PenCatalog.pens + PenCatalog.highlighter) for (pressure in listOf(true, false)) {
             val family = spec.build(pressure)
             assertThat(family.developerComment)
