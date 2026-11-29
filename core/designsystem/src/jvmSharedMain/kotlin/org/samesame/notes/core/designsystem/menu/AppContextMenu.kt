@@ -304,12 +304,17 @@ private fun MenuRow(entry: MenuEntry, highlighted: Boolean, leadingColumn: Boole
             color = if (checked) colors.accent else colors.textPrimary,
             fontWeight = if (checked) FontWeight.Bold else FontWeight.Normal,
             maxLines = 1,
-            modifier = Modifier.weight(1f, fill = false),
+            modifier = Modifier.weight(1f),
         )
-        Spacer(Modifier.weight(1f).widthIn(min = 24.dp))
         when (entry) {
-            is MenuItem -> entry.shortcut?.let { Text(it, style = textStyle, color = colors.textTertiary, maxLines = 1) }
-            is SubMenu -> Icon(AppIcons.ChevronRight, null, tint = colors.iconMuted, modifier = Modifier.size(16.dp))
+            is MenuItem -> entry.shortcut?.let {
+                Spacer(Modifier.width(24.dp))
+                Text(it, style = textStyle, color = colors.textTertiary, maxLines = 1)
+            }
+            is SubMenu -> {
+                Spacer(Modifier.width(16.dp))
+                Icon(AppIcons.ChevronRight, null, tint = colors.iconMuted, modifier = Modifier.size(16.dp))
+            }
             MenuDivider -> Unit
         }
     }

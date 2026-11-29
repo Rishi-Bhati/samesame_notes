@@ -57,7 +57,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y rpm fakeroot
 
       - name: Desktop tests
-        run: ./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :platform:desktop:test :desktop:app:test
+        run: ./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :core:commands:test :platform:desktop:test :desktop:gallery:test :desktop:app:test
 
       - name: Build packages
         run: ./gradlew :desktop:app:createDistributable :desktop:app:packageDeb :desktop:app:packageRpm
@@ -68,7 +68,7 @@ jobs:
             --smoke "$GITHUB_WORKSPACE/core/ink/src/desktopTest/resources/v1_page.ink" | tee smoke.txt
           grep -q "^strokes: 3$" smoke.txt
 
-      - name: Design-system gallery (headless PNGs of tokens, type, components, icons; light and dark)
+      - name: Design-system gallery (headless PNGs of tokens, type, components, icons, desktop components, keymap; light and dark, 100 % and 150 %)
         run: desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes --gallery-png "$GITHUB_WORKSPACE/gallery"
 
       - name: Upload gallery

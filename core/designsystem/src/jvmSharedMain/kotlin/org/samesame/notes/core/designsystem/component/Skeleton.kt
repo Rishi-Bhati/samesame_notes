@@ -102,7 +102,7 @@ fun SkeletonText(lines: Int, modifier: Modifier = Modifier, lineHeight: Dp = 12.
             SkeletonBlock(
                 Modifier.fillMaxWidth(if (i == lines - 1 && lines > 1) 0.6f else 1f).height(lineHeight),
                 RoundedCornerShape(lineHeight / 2),
-                color = SameSameTheme.colors.elevated.copy(alpha = 0.6f),
+                color = SameSameTheme.colors.pill,
                 phase = phase,
             )
         }

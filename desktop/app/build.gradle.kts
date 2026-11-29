@@ -5,6 +5,7 @@ plugins {
 // Windows, menus and wiring only (desktop-app.md 3a rule 5); everything else comes from shared or platform modules.
 dependencies {
     implementation(projects.core.designsystem)
+    implementation(projects.desktop.gallery)
     implementation(projects.core.ink)
     implementation(projects.core.document)
     implementation(projects.core.database)
