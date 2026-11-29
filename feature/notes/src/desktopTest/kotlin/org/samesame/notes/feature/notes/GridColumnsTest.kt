@@ -42,4 +42,20 @@ class GridColumnsTest {
         assertEquals(8, folderColumns(926, 800))
         assertEquals(8, folderColumns(1280, 800))
     }
+
+    @Test fun paneColumnsFollowThePaneWidthAndNeverShrinkWhileWidening() {
+        assertEquals(3, notesPaneColumns(ViewMode.GridSmall, 300))
+        assertEquals(2, notesPaneColumns(ViewMode.GridLarge, 380))
+        assertEquals(4, notesPaneColumns(ViewMode.GridMedium, 500))
+        assertEquals(3, notesPaneColumns(ViewMode.GridLarge, 640))
+        assertEquals(1, notesPaneColumns(ViewMode.List, 640))
+        assertEquals(1, notesPaneColumns(ViewMode.SimpleList, 900))
+        assertEquals(7, notesPaneColumns(ViewMode.GridSmall, 900)) // Narrow: the list fills the window
+        for (mode in ViewMode.entries) {
+            val counts = (300..1200 step 10).map { notesPaneColumns(mode, it) }
+            assertEquals("monotonic for $mode", counts, counts.sorted())
+        }
+        assertEquals(4, folderPaneColumns(380))
+        assertEquals(5, folderPaneColumns(640))
+    }
 }

@@ -90,5 +90,7 @@ include(":native:probe-api")
 include(":native:probe-rust")
 include(":native:probe-kotlin")
 
+include(":desktop:strings")
+include(":desktop:screens-notes")
 include(":desktop:gallery")
 include(":desktop:app")

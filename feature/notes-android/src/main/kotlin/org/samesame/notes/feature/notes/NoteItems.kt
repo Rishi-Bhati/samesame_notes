@@ -76,16 +76,6 @@ internal fun noteDisplayTitle(note: Note): String {
     return noteTitleText(note, untitled = stringResource(R.string.feature_notes_default_title, date), locked = "")
 }
 
-/**
- * Pure part of [noteDisplayTitle]: a user-set title wins; an untitled locked note reads [locked], an untitled
- * unlocked one gets the date-based [untitled].
- */
-internal fun noteTitleText(note: Note, untitled: String, locked: String): String = when {
-    note.isLocked -> note.title.ifBlank { locked }
-    note.title.isNotBlank() -> note.title
-    else -> untitled
-}
-
 @Composable
 internal fun noteTimeLabel(millis: Long): String {
     val context = LocalContext.current

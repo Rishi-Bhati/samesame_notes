@@ -34,6 +34,18 @@ fun folderColumns(screenWidthDp: Int, smallestWidthDp: Int): Int = when {
     else -> 8
 }
 
+/**
+ * Desktop panes: the columns follow the list pane's width, not the screen (desktop-ux.md 2.1). A pane uses the
+ * tablet rows of the tables (a desktop window is never a short landscape phone), so the count only grows while the
+ * splitter widens the pane: 3 (large 2) up to 450 dp, 4 (3) up to 850 dp, then 7 (5). Using the pane width as the
+ * smallest width would jump from 5 back to 4 columns at 600 dp.
+ */
+fun notesPaneColumns(mode: ViewMode, paneWidthDp: Int): Int =
+    notesGridColumns(mode, paneWidthDp, smallestWidthDp = TABLET_SMALLEST_WIDTH_DP, landscape = false)
+
+/** Folder cards per row in a desktop pane of [paneWidthDp] (tablet rows, as [notesPaneColumns]). */
+fun folderPaneColumns(paneWidthDp: Int): Int = folderColumns(paneWidthDp, smallestWidthDp = TABLET_SMALLEST_WIDTH_DP)
+
 private const val NARROW_DP = 450
 private const val NORMAL_DP = 850
 private const val WIDE_DP = 925

@@ -308,6 +308,16 @@ open class NotesStateHolder(
         folderSelection.value = if (everything) emptySet() else allFolders
     }
 
+    /**
+     * Replaces the selection with exactly [notes] and [folders] and enters selection mode (desktop range select,
+     * Shift+arrows, right-click on an unselected item). Ids not in the current view are dropped by [uiState].
+     */
+    fun setSelection(notes: Set<NoteId>, folders: Set<FolderId> = emptySet()) {
+        selecting.value = true
+        selection.value = LinkedHashSet(notes)
+        folderSelection.value = LinkedHashSet(folders)
+    }
+
     fun clearSelection() {
         selecting.value = false
         selection.value = emptySet()
