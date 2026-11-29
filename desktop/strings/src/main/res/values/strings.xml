@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Desktop-only texts (no Android twin). Same format as the Android files so the one generator and future
+     translations treat them alike. -->
+<resources>
+    <string name="desktop_notes_open">Open</string>
+    <string name="desktop_notes_open_in_new_window">Open in new window</string>
+    <string name="desktop_notes_open_side_by_side">Open side by side</string>
+    <string name="desktop_notes_new_note_in_folder">New note in this folder</string>
+    <string name="desktop_notes_show_in_folder">Show in folder</string>
+    <string name="desktop_notes_move_notes">Move %1$s</string>
+    <string name="desktop_notes_import_files">Import %1$d files</string>
+    <string name="desktop_notes_import_files_into">Import %1$d files into %2$s</string>
+    <string name="desktop_notes_import_one_into">Import 1 file into %1$s</string>
+    <string name="desktop_notes_import_one">Import 1 file</string>
+    <string name="desktop_notes_import_some">Import files</string>
+    <string name="desktop_notes_importing">Importing %1$d/%2$d…</string>
+    <string name="desktop_notes_folder_move_unsupported">Folders can\'t be moved by dragging yet.</string>
+    <string name="desktop_notes_note_pane_empty">Select a note to open it here</string>
+    <string name="desktop_notes_hint_new_note">New note  %1$s</string>
+    <string name="desktop_notes_hint_search">Search  %1$s</string>
+    <string name="desktop_notes_hint_palette">Commands  %1$s</string>
+    <string name="desktop_notes_lock_password">Password</string>
+    <string name="desktop_notes_expand">Expand</string>
+    <string name="desktop_notes_collapse">Collapse</string>
+</resources>

@@ -58,6 +58,9 @@ class ShellWindow(val kind: WindowKind, title: String) {
     var panes: PaneLayoutState? = null
     var layoutClass by mutableStateOf<WindowLayoutClass?>(null)
 
+    /** Main window: the note open in the note pane (U4 draws its editor; until then a placeholder). */
+    var openNote by mutableStateOf<String?>(null)
+
     /** Settings window: the selected section. */
     var settingsSection by mutableStateOf(SettingsSection.General)
 

@@ -50,8 +50,15 @@ class FocusRegions {
 
     val present: List<FocusRegion> get() = FocusRegion.entries.filter { it in hosts }
 
-    /** The command context keys go to: the focused region's, else [fallback]. */
-    fun context(fallback: CommandContext = CommandContext.Global): CommandContext = focused?.context ?: fallback
+    /**
+     * Narrows a region's context from what it shows (e.g. the list region shows the Recycle bin: [CommandContext.RecycleBin]).
+     * Set by the screen in the region; null keeps the region's own context.
+     */
+    var refine: ((CommandContext) -> CommandContext)? = null
+
+    /** The command context keys go to: the focused region's (refined by the screen), else [fallback]. */
+    fun context(fallback: CommandContext = CommandContext.Global): CommandContext =
+        focused?.context?.let { refine?.invoke(it) ?: it } ?: fallback
 
     /** [focus] moves focus into the region and returns whether it could. Returns the handle to unregister. */
     fun register(region: FocusRegion, focus: () -> Boolean): AutoCloseable {

@@ -1,7 +1,6 @@
 package org.samesame.notes.feature.notes
 
 import androidx.annotation.StringRes
-import org.samesame.notes.core.model.Folder
 
 /** A dialog message and its format arguments, so the wording can be tested without a Composable. */
 internal data class TrashDialogText(@StringRes val message: Int, val args: List<Int> = emptyList())
@@ -57,18 +56,3 @@ internal fun permanentDeleteDialogText(folderCount: Int, noteCount: Int, hasChil
     noteCount == 1 -> TrashDialogText(R.string.feature_notes_delete_msg_one_note)
     else -> TrashDialogText(R.string.feature_notes_delete_msg_n_note, listOf(noteCount))
 }
-
-internal enum class RestoreToast { Folder, Folders, Items, Note, Notes }
-
-/** "Folder restored." / "Folders restored." / "Items restored." / "Note(s) restored." for the selection. */
-internal fun restoreToast(folderCount: Int, noteCount: Int): RestoreToast = when {
-    folderCount > 0 && noteCount > 0 -> RestoreToast.Items
-    folderCount == 1 -> RestoreToast.Folder
-    folderCount > 1 -> RestoreToast.Folders
-    noteCount == 1 -> RestoreToast.Note
-    else -> RestoreToast.Notes
-}
-
-/** True when the folder carries anything (notes or subfolders): the dialog then says "all the items in it/them". */
-internal fun hasContents(folder: Folder, allFolders: List<Folder>): Boolean =
-    folder.noteCount > 0 || allFolders.any { it.parentId == folder.id }

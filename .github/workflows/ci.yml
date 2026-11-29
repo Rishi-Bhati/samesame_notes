@@ -61,7 +61,7 @@ jobs:
           cargo --version
 
       - name: Desktop tests
-        run: ./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :feature:lock:desktopTest :feature:share:desktopTest :feature:notes:desktopTest :feature:textdoc:desktopTest :feature:files:desktopTest :feature:settings:desktopTest :core:richtext-common:desktopTest :feature:composer:desktopTest :core:render-api:desktopTest :core:render-skia:test :core:commands:test :platform:api:desktopTest :platform:desktop:test :desktop:gallery:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test :native:search-api:test :native:search-rust:test :native:search-kotlin:test :native:hotkey-rust:test
+        run: ./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :feature:lock:desktopTest :feature:share:desktopTest :feature:notes:desktopTest :feature:textdoc:desktopTest :feature:files:desktopTest :feature:settings:desktopTest :core:richtext-common:desktopTest :feature:composer:desktopTest :core:render-api:desktopTest :core:render-skia:test :core:commands:test :platform:api:desktopTest :platform:desktop:test :desktop:strings:test :desktop:screens-notes:test :desktop:gallery:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test :native:search-api:test :native:search-rust:test :native:search-kotlin:test :native:hotkey-rust:test
 
       # Ink renderer golden images that did not match (SkiaGoldenTest writes the actual renders there).
       - name: Upload failed ink goldens
@@ -181,8 +181,11 @@ jobs:
           desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes \
             --smoke-render "$GITHUB_WORKSPACE/core/document/src/desktopTest/resources/fixtures/ssnote/sample.ssnote" "$GITHUB_WORKSPACE/ink-render" | tee smoke-render.txt
           grep -q "^render: OK$" smoke-render.txt
+          # Notes list screens (U3) without a display: keyboard, selection, list commands, Recycle bin, drop, search, render.
+          desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes --smoke-list | tee smoke-list.txt
+          grep -q "^list: OK$" smoke-list.txt
 
-      - name: Design-system gallery and window shells (headless PNGs of tokens, type, components, icons, desktop components, keymap, main/settings/note/quick-note windows; light and dark, 100 % and 150 %)
+      - name: Design-system gallery and window shells (headless PNGs of tokens, type, components, icons, desktop components, keymap, main/settings/note/quick-note windows, notes list/sidebar/search/trash; light and dark, 100 % and 150 %)
         run: desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes --gallery-png "$GITHUB_WORKSPACE/gallery"
 
       - name: Upload ink renders
@@ -246,7 +249,7 @@ jobs:
 
       - name: Desktop tests
         shell: pwsh
-        run: .\gradlew.bat :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :feature:lock:desktopTest :feature:share:desktopTest :feature:notes:desktopTest :feature:textdoc:desktopTest :feature:files:desktopTest :feature:settings:desktopTest :core:richtext-common:desktopTest :feature:composer:desktopTest :core:render-api:desktopTest :core:render-skia:test :core:commands:test :platform:api:desktopTest :platform:desktop:test :desktop:gallery:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test :native:search-api:test :native:search-rust:test :native:search-kotlin:test :native:hotkey-rust:test
+        run: .\gradlew.bat :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :feature:lock:desktopTest :feature:share:desktopTest :feature:notes:desktopTest :feature:textdoc:desktopTest :feature:files:desktopTest :feature:settings:desktopTest :core:richtext-common:desktopTest :feature:composer:desktopTest :core:render-api:desktopTest :core:render-skia:test :core:commands:test :platform:api:desktopTest :platform:desktop:test :desktop:strings:test :desktop:screens-notes:test :desktop:gallery:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test :native:search-api:test :native:search-rust:test :native:search-kotlin:test :native:hotkey-rust:test
 
       - name: Build packages (JBR 21, MSI, portable ZIP)
         shell: pwsh

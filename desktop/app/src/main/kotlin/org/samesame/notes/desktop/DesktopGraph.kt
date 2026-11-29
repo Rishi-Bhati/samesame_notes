@@ -73,6 +73,18 @@ import org.samesame.notes.platform.desktop.PortalThemeSource
 import org.samesame.notes.platform.desktop.PropertiesDesktopSettingsStore
 import org.samesame.notes.platform.desktop.PropertiesWindowStateStore
 import org.samesame.notes.platform.desktop.UnixSocketSingleInstance
+import org.samesame.notes.desktop.notes.ServiceNoteFileImporter
+import org.samesame.notes.desktop.notes.TransferNoteExporter
+import org.samesame.notes.desktop.notes.lock.PasswordDialogLockGate
+import org.samesame.notes.desktop.notes.ports.LockGate
+import org.samesame.notes.desktop.notes.ports.NoteExporter
+import org.samesame.notes.desktop.notes.ports.NoteFileImporter
+import org.samesame.notes.desktop.strings.ResourceStringTable
+import org.samesame.notes.desktop.strings.StringTable
+import org.samesame.notes.platform.api.DesktopFiles
+import org.samesame.notes.platform.api.FileDragAndDrop
+import org.samesame.notes.platform.desktop.AwtDesktopFiles
+import org.samesame.notes.platform.desktop.AwtFileDragAndDrop
 import java.io.File
 import java.io.OutputStream
 
@@ -223,6 +235,24 @@ class DesktopGraph(
             HostOs.MacOs -> NoSingleInstance
         }
     }
+
+    /** Desktop UI strings (generated from the Android strings.xml files) for the JVM's locale. */
+    val strings: StringTable by lazy { ResourceStringTable.Default }
+
+    /** Drag and drop of files with the OS (AWT data transfer). */
+    val fileDragAndDrop: FileDragAndDrop by lazy { AwtFileDragAndDrop() }
+
+    /** Clipboard files, Show in folder, file and folder pickers (AWT/Swing; the portal pickers come with U5). */
+    val desktopFiles: DesktopFiles by lazy { AwtDesktopFiles() }
+
+    /** OS files -> notes for drops and Import PDF (the shared import code). */
+    val noteFileImporter: NoteFileImporter by lazy { ServiceNoteFileImporter(importService, noteRepository, File(appDirs.cacheDir, "import")) }
+
+    /** Share / Save as file / drag-out exports (locked notes skipped). */
+    val noteExporter: NoteExporter by lazy { TransferNoteExporter(transferService) }
+
+    /** The identity check before locked-note actions; one per window (it owns its dialog). INTERIM dialog until U5's Lock page. */
+    fun lockGate(): LockGate = PasswordDialogLockGate(lockRepository)
 
     /** Closes what the graph opened (search index and database), for smoke runs and tests. */
     fun close() {

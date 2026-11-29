@@ -65,13 +65,20 @@ data class KeyStroke(
     /**
      * True when this press is text input and must not run a shortcut (desktop-ux.md 3.5): during IME composition,
      * with AltGr, with Ctrl+Alt producing a character (AltGr on Windows/Linux), or a character typed into a text
-     * field without Ctrl/Cmd (plain letters, Shift, and macOS Option characters).
+     * field without Ctrl/Cmd (plain letters, Shift, and macOS Option characters), or a plain editing key (Backspace,
+     * Delete, arrows, Home/End, Space, with or without Shift) in a text field: those edit the text, never the list.
      */
     fun isTextInput(os: HostOs): Boolean = when {
         imeComposing -> true
         altGraph -> true
         !os.isMac && ctrl && alt && typedCharacter -> true
         textInputFocused && typedCharacter && !ctrl && !meta -> true
+        textInputFocused && !ctrl && !meta && !alt && key in textEditingKeys -> true
         else -> false
     }
 }
+
+/** Keys a focused text field uses for editing and caret moves (see [KeyStroke.isTextInput]). */
+private val textEditingKeys = setOf(
+    Key.Backspace, Key.Delete, Key.Left, Key.Right, Key.Up, Key.Down, Key.Home, Key.End, Key.Space,
+)

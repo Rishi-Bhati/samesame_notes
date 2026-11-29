@@ -87,4 +87,14 @@ class DefaultCommandRegistryTest {
         declared.forEach { getter -> assertThat(ids.map { it.value }).contains(getter.invoke(CommandIds) as String) }
         assertThat(declared).isNotEmpty()
     }
+
+    @Test fun editingKeysInATextFieldNeverRunListCommands() {
+        val registry = DefaultCommandRegistry(HostOs.Linux)
+        assertThat(registry.resolve(KeyStroke(Key.Delete), CommandContext.List)).isEqualTo(CommandIds.MoveToRecycleBin)
+        assertThat(registry.resolve(KeyStroke(Key.Delete, textInputFocused = true), CommandContext.List)).isNull()
+        assertThat(registry.resolve(KeyStroke(Key.Backspace, textInputFocused = true), CommandContext.List)).isNull()
+        // Shift+Delete in a field deletes text too; with Ctrl it is still a shortcut.
+        assertThat(registry.resolve(KeyStroke(Key.Delete, shift = true, textInputFocused = true), CommandContext.RecycleBin)).isNull()
+        assertThat(registry.resolve(KeyStroke(Key.N, ctrl = true, textInputFocused = true), CommandContext.List)).isEqualTo(CommandIds.NewNote)
+    }
 }

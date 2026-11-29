@@ -100,5 +100,7 @@ include(":native:search-rust")
 include(":native:search-kotlin")
 include(":native:hotkey-rust")
 
+include(":desktop:strings")
+include(":desktop:screens-notes")
 include(":desktop:gallery")
 include(":desktop:app")
