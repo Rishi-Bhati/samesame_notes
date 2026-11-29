@@ -13,6 +13,15 @@ interface DesktopFiles {
     /** Asks for files to open with [extensions] (lower case, no dot; empty = any). Empty when cancelled. Blocks (UI thread). */
     fun chooseFiles(title: String, extensions: List<String>, multiple: Boolean = true): List<FileRef>
 
+    /** Asks where to save a file (null = cancelled). Blocks (UI thread). */
+    fun chooseSaveFile(title: String, suggestedName: String, extension: String? = null): FileRef? = null
+
     /** Asks for a directory (null = cancelled). Blocks; call it on the UI thread. */
     fun chooseDirectory(title: String, start: File? = null): File?
+
+    /** Opens [file] with the OS default application. */
+    fun openWithSystem(file: File): Boolean = false
+
+    /** Copies plain [text] to the system clipboard. */
+    fun copyText(text: String): Boolean = false
 }

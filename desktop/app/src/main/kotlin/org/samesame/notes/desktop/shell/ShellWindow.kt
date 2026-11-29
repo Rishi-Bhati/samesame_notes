@@ -28,8 +28,8 @@ sealed class WindowKind(val key: String, val sizeSpec: WindowSizeSpec, val defau
     val top: WindowTop
         get() = when (this) {
             Main -> WindowTop.Menus
-            is Note -> WindowTop.FoldedMenus
-            Settings -> WindowTop.TitleOnly
+            is Note, is TextDocument -> WindowTop.FoldedMenus
+            Settings, is FileViewer, Onboarding -> WindowTop.TitleOnly
             QuickNote -> WindowTop.OwnRow
         }
 
@@ -37,9 +37,13 @@ sealed class WindowKind(val key: String, val sizeSpec: WindowSizeSpec, val defau
     data class Note(val noteId: String) : WindowKind("$NOTE_PREFIX$noteId", WindowSizeSpec.Note, CommandContext.Editor)
     data object Settings : WindowKind("settings", WindowSizeSpec.Settings, CommandContext.Global)
     data object QuickNote : WindowKind("quick-note", WindowSizeSpec.QuickNote, CommandContext.Editor)
+    data class TextDocument(val docId: String) : WindowKind("$TEXTDOC_PREFIX$docId", WindowSizeSpec.TextDocument, CommandContext.TextDocument)
+    data class FileViewer(val fileId: String) : WindowKind("file:$fileId", WindowSizeSpec.FileViewer, CommandContext.Global)
+    data object Onboarding : WindowKind("onboarding", WindowSizeSpec.Onboarding, CommandContext.Global)
 
     companion object {
         const val NOTE_PREFIX = "note:"
+        const val TEXTDOC_PREFIX = "textdoc:"
     }
 }
 
@@ -61,11 +65,17 @@ class ShellWindow(val kind: WindowKind, title: String) {
     /** Main window: the note open in the note pane (U4 draws its editor; until then a placeholder). */
     var openNote by mutableStateOf<String?>(null)
 
+    /** Main window: whether the Files library replaces the notes list & note pane. */
+    var filesMode by mutableStateOf(false)
+
     /** Settings window: the selected section. */
     var settingsSection by mutableStateOf(SettingsSection.General)
 
     /** Quick note: kept above other windows. */
     var alwaysOnTop by mutableStateOf(false)
+
+    /** Intercepts user/menu close requests (e.g. unsaved prompt on TextDoc windows). */
+    var closeInterceptor: ((onCanClose: () -> Unit) -> Unit)? = null
 
     /**
      * True while a text field or the note text has keyboard focus, so typed characters never run single-key

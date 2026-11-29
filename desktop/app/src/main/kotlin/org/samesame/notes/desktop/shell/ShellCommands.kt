@@ -25,6 +25,15 @@ object ShellCommands {
 
         bind(CommandIds.Quit) { shell.quit() }
         bind(CommandIds.Settings) { shell.openSettings() }
+        bind(CommandIds.CommandPalette, { CommandState(active() != null) }) { shell.palette.show() }
+        bind(CommandIds.OpenFile) {
+            val picked = shell.graph.desktopFiles.chooseFiles(
+                "Open",
+                listOf("ssnote", "sdocx", "pdf", "txt", "md", "markdown"),
+            )
+            val paths = picked.mapNotNull { it.path }
+            if (paths.isNotEmpty()) shell.handleIncomingFiles(paths)
+        }
         bind(CommandIds.About) { shell.openSettings(SettingsSection.About) }
         bind(CommandIds.KeyboardShortcuts) { shell.openSettings(SettingsSection.KeyboardShortcuts) }
         bind(CommandIds.CloseWindow, { CommandState(active() != null) }) { active()?.let(::requestClose) }

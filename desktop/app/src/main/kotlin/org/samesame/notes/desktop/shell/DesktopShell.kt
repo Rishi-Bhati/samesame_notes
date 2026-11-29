@@ -3,9 +3,13 @@ package org.samesame.notes.desktop.shell
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import org.samesame.notes.core.commands.CommandId
+import org.samesame.notes.core.commands.CommandIds
 import org.samesame.notes.core.commands.CommandRegistry
 import org.samesame.notes.core.commands.HostOs
 import org.samesame.notes.core.commands.MenuBarLayout
@@ -14,18 +18,40 @@ import org.samesame.notes.core.designsystem.menu.MenuEntry
 import org.samesame.notes.core.designsystem.menu.MenuItem
 import org.samesame.notes.core.designsystem.theme.ChromeDensity
 import org.samesame.notes.core.model.AppSettings
+import org.samesame.notes.core.model.FolderId
+import org.samesame.notes.core.model.NoteFilter
 import org.samesame.notes.core.model.NoteId
+import org.samesame.notes.core.model.SortOrder
 import org.samesame.notes.core.model.ThemeMode
+import org.samesame.notes.core.model.files.LibraryFile
 import org.samesame.notes.desktop.APP_TITLE
 import org.samesame.notes.desktop.DesktopGraph
+import org.samesame.notes.desktop.files.DesktopTextDocSession
+import org.samesame.notes.desktop.files.FilesController
+import org.samesame.notes.desktop.files.FilesEnvironment
+import org.samesame.notes.desktop.files.QuickNoteController
+import org.samesame.notes.desktop.files.toFileRef
 import org.samesame.notes.desktop.menu.BuiltMenu
 import org.samesame.notes.desktop.menu.MenuBarModel
+import org.samesame.notes.desktop.notes.ui.NotesText
+import org.samesame.notes.desktop.settings.CommandPaletteState
+import org.samesame.notes.desktop.settings.PaletteActions
+import org.samesame.notes.desktop.settings.PaletteSettingTarget
+import org.samesame.notes.desktop.settings.SettingsCatalog
+import org.samesame.notes.desktop.settings.SettingsTab
+import org.samesame.notes.desktop.settings.toPaletteItems
 import org.samesame.notes.desktop.titlebar.TitleBarIntegration
 import org.samesame.notes.desktop.titlebar.TitleBarMode
+import org.samesame.notes.feature.palette.PaletteItem
+import org.samesame.notes.feature.palette.PaletteSection
+import org.samesame.notes.feature.palette.PaletteSource
+import org.samesame.notes.feature.textdoc.MarkdownDetection
 import org.samesame.notes.platform.api.ChromeDensityChoice
 import org.samesame.notes.platform.api.DesktopSettings
+import org.samesame.notes.platform.api.FileRef
 import java.awt.EventQueue
 import java.io.File
+import java.util.UUID
 
 /**
  * The desktop app's window layer (desktop-ux.md 1, 1.5, 5.1, 5.7, 6): the open windows, which one is active, the
@@ -50,6 +76,38 @@ class DesktopShell(
     var desktopSettings by mutableStateOf(graph.desktopSettings.current)
         private set
     var appSettings by mutableStateOf(AppSettings())
+
+    val palette = CommandPaletteState()
+    var paletteTipDismissed by mutableStateOf(graph.onboardingStore.isPaletteTipDismissed())
+    val recentFiles = mutableStateListOf<FileRef>()
+    val textDocSessions = mutableStateMapOf<String, DesktopTextDocSession>()
+    var requestedSettingsTarget by mutableStateOf<PaletteSettingTarget?>(null)
+    var requestedMainFilter by mutableStateOf<NoteFilter?>(null)
+    var requestedMainSearch by mutableStateOf<String?>(null)
+
+    private var paletteNotes by mutableStateOf<List<PaletteItem>>(emptyList())
+    private var paletteFolders by mutableStateOf<List<PaletteItem>>(emptyList())
+    private var paletteTags by mutableStateOf<List<PaletteItem>>(emptyList())
+    private var catalogJob: kotlinx.coroutines.Job? = null
+
+    val filesController: FilesController by lazy {
+        FilesController(
+            FilesEnvironment(
+                repo = graph.filesRepository,
+                notes = graph.noteRepository,
+                files = graph.desktopFiles,
+                strings = graph.strings,
+                noteImporter = graph.noteFileImporter,
+                textDocuments = { refs -> refs.forEach(::openTextDocument) },
+                onOpenFileWindow = ::openFileViewer,
+                scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main),
+            ),
+        )
+    }
+
+    val quickNoteController: QuickNoteController by lazy {
+        QuickNoteController(graph.noteRepository)
+    }
 
     /** Decided once at start-up; "Use system title bar" applies after a restart (desktop-ux.md 6.3). */
     val titleBarMode: TitleBarMode = TitleBarMode.choose(os, graph.desktopSettings.current.useSystemTitleBar, jbrDecorations)
@@ -88,9 +146,52 @@ class DesktopShell(
         subscriptions += graph.desktopSettings.observe { s -> ui { desktopSettings = s; syncQuickNoteHotkey(s) } }
         subscriptions += registry.addChangeListener { commandsVersion++ }
         syncQuickNoteHotkey(desktopSettings)
+        catalogJob = graph.applicationScope.launch {
+            combine(
+                graph.noteRepository.observeNotes(NoteFilter.All, SortOrder()),
+                graph.folderRepository.observeFolders(),
+            ) { notes, folders ->
+                val folderById = folders.associateBy { it.id }
+                val noteItems = notes.filter { !it.isInTrash }.map { n ->
+                    val folderName = n.folderId?.let(folderById::get)?.name
+                    val title = NotesText.noteTitle(graph.strings, n)
+                    PaletteItem(
+                        key = "note:${n.id.value}",
+                        section = PaletteSection.Notes,
+                        title = title,
+                        detail = folderName,
+                        keywords = if (n.isLocked) emptyList() else n.tags,
+                        locked = n.isLocked,
+                        modifiedAt = n.modifiedAt,
+                    )
+                }
+                val folderItems = folders.filter { !it.isInTrash }.map { f ->
+                    PaletteItem(
+                        key = "folder:${f.id.value}",
+                        section = PaletteSection.Folders,
+                        title = f.name,
+                        keywords = listOf("folder"),
+                    )
+                }
+                val tagItems = notes.filter { !it.isInTrash && !it.isLocked }
+                    .flatMap { it.tags }
+                    .distinct()
+                    .sorted()
+                    .map { t -> PaletteItem(key = "tag:$t", section = PaletteSection.Tags, title = "#$t", keywords = listOf(t)) }
+                Triple(noteItems, folderItems, tagItems)
+            }.collect { (n, f, t) ->
+                ui {
+                    paletteNotes = n
+                    paletteFolders = f
+                    paletteTags = t
+                }
+            }
+        }
     }
 
     fun stop() {
+        catalogJob?.cancel()
+        catalogJob = null
         quickNoteHotkey.stop()
         subscriptions.forEach { runCatching { it.close() } }
         subscriptions.clear()
@@ -120,9 +221,124 @@ class DesktopShell(
 
     /** Opens [section] in the one Settings window (a second request focuses it). */
     fun openSettings(section: SettingsSection = SettingsSection.General): ShellWindow =
-        open(WindowKind.Settings, "Settings").also { it.settingsSection = section }
+        open(WindowKind.Settings, "Settings").also {
+            it.settingsSection = section
+            val tab = when (section) {
+                SettingsSection.General -> SettingsTab.General
+                SettingsSection.Advanced -> SettingsTab.Advanced
+                SettingsSection.Privacy -> SettingsTab.Privacy
+                SettingsSection.Sync -> SettingsTab.Sync
+                SettingsSection.Desktop -> SettingsTab.Desktop
+                SettingsSection.KeyboardShortcuts -> SettingsTab.KeyboardShortcuts
+                SettingsSection.About -> SettingsTab.About
+            }
+            requestedSettingsTarget = PaletteSettingTarget(tab)
+        }
+
+    fun openSettingsTarget(target: PaletteSettingTarget): ShellWindow =
+        open(WindowKind.Settings, "Settings").also {
+            requestedSettingsTarget = target
+        }
 
     fun openQuickNote(): ShellWindow = open(WindowKind.QuickNote, "Quick note")
+
+    fun openOnboarding(): ShellWindow = open(WindowKind.Onboarding, "Welcome to SameSame notes")
+
+    fun openFileViewer(file: LibraryFile): ShellWindow = open(WindowKind.FileViewer(file.id.value), file.displayName)
+
+    fun openTextDocument(ref: FileRef): ShellWindow {
+        val existingId = textDocSessions.entries.firstOrNull { (_, s) ->
+            ref.path != null && s.currentFile.path == ref.path
+        }?.key
+        val docId = existingId ?: UUID.randomUUID().toString()
+        if (docId !in textDocSessions) {
+            textDocSessions[docId] = DesktopTextDocSession(ref, graph.desktopFiles, appSettings.markdownEditMode).apply { load() }
+        }
+        recentFiles.removeAll { it.path != null && it.path == ref.path }
+        recentFiles.add(0, ref)
+        while (recentFiles.size > 10) recentFiles.removeAt(recentFiles.lastIndex)
+        commandsVersion++
+        val name = textDocSessions[docId]?.windowTitle ?: ref.displayName ?: "Text document"
+        return open(WindowKind.TextDocument(docId), name)
+    }
+
+    fun dismissPaletteTip() {
+        graph.onboardingStore.dismissPaletteTip()
+        paletteTipDismissed = true
+    }
+
+    fun requestCloseWindow(w: ShellWindow) {
+        val interceptor = w.closeInterceptor
+        if (interceptor != null) interceptor { close(w) } else close(w)
+    }
+
+    fun handleIncomingFiles(paths: List<String>) {
+        if (paths.isEmpty()) return
+        val localFiles = paths.map(::File).filter { it.isFile }
+        val textFiles = localFiles.filter { f ->
+            val ext = f.extension.lowercase()
+            ext in setOf("txt", "text", "md", "markdown", "mdown", "log") || MarkdownDetection.isMarkdown(f.name)
+        }
+        textFiles.forEach { f -> openTextDocument(f.toFileRef()) }
+        val other = localFiles - textFiles.toSet()
+        if (other.isNotEmpty()) {
+            graph.applicationScope.launch {
+                val refs = other.map { it.toFileRef() }
+                val pdfs = refs.filter { it.displayName?.endsWith(".pdf", ignoreCase = true) == true }
+                val images = refs.filter { f -> f.displayName?.substringAfterLast('.', "")?.lowercase() in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp") }
+                val notes = refs - pdfs.toSet() - images.toSet()
+                val created = ArrayList<NoteId>()
+                if (notes.isNotEmpty()) created += graph.noteFileImporter.importNotes(notes, null).created
+                if (pdfs.isNotEmpty()) created += graph.noteFileImporter.importPdfs(pdfs, oneNote = true, folder = null).created
+                if (images.isNotEmpty()) created += graph.noteFileImporter.importImages(images, null).created
+                created.firstOrNull()?.let { id ->
+                    ui { openMain().apply { filesMode = false; openNote = id.value; requestFront() } }
+                }
+            }
+        }
+    }
+
+    fun paletteSource(): PaletteSource = object : PaletteSource {
+        override fun notes(): List<PaletteItem> = paletteNotes
+        override fun commands(): List<PaletteItem> = registry.toPaletteItems()
+        override fun folders(): List<PaletteItem> = paletteFolders
+        override fun tags(): List<PaletteItem> = paletteTags
+        override fun settings(): List<PaletteItem> = SettingsCatalog.paletteItems()
+    }
+
+    fun paletteActions(window: ShellWindow): PaletteActions = object : PaletteActions {
+        override fun runCommand(id: CommandId) { registry.invoke(id) }
+        override fun openNote(noteId: String, newWindow: Boolean, sideBySide: Boolean) {
+            if (newWindow) {
+                openNoteWindow(noteId)
+            } else {
+                val main = openMain()
+                main.filesMode = false
+                main.openNote = noteId
+                main.requestFront()
+            }
+        }
+        override fun openFolder(folderId: String) {
+            val main = openMain()
+            main.filesMode = false
+            requestedMainFilter = NoteFilter.InFolder(FolderId(folderId))
+            main.requestFront()
+        }
+        override fun openTag(tag: String) {
+            val main = openMain()
+            main.filesMode = false
+            requestedMainFilter = NoteFilter.WithTag(tag)
+            main.requestFront()
+        }
+        override fun openSetting(target: PaletteSettingTarget) { openSettingsTarget(target) }
+        override fun goToPage(page: Int) {}
+        override fun searchAllNotes(query: String) {
+            val main = openMain()
+            main.filesMode = false
+            requestedMainSearch = query
+            main.requestFront()
+        }
+    }
 
     /**
      * Opens [noteId] in its own window; a note is open in one place only (desktop-ux.md 5.1), so an existing window
@@ -157,6 +373,7 @@ class DesktopShell(
     /** A window was closed by the user. Note windows forget their state; the app ends with its last window. */
     fun close(w: ShellWindow) {
         windows.remove(w)
+        if (w.kind is WindowKind.TextDocument) textDocSessions.remove(w.kind.docId)
         if (w.kind is WindowKind.Note && !quitting) graph.windowStates.remove(w.key)
         if (active == w) active = windows.lastOrNull()
         commandsVersion++
@@ -216,7 +433,10 @@ class DesktopShell(
         MenuSlot.WindowList -> windows.map { w ->
             MenuItem(w.title, onClick = { w.requestFront() }, checked = w == current)
         }
-        // Filled by later jobs (recent files: U5; font sizes, insert, favourite pens: U4).
-        MenuSlot.OpenRecent, MenuSlot.FontSizes, MenuSlot.InsertItems, MenuSlot.FavouritePens -> emptyList()
+        MenuSlot.OpenRecent -> recentFiles.map { ref ->
+            MenuItem(ref.displayName ?: ref.path ?: "Text document", onClick = { openTextDocument(ref) })
+        }
+        // Filled by U4 (font sizes, insert, favourite pens).
+        MenuSlot.FontSizes, MenuSlot.InsertItems, MenuSlot.FavouritePens -> emptyList()
     }
 }

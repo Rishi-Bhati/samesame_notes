@@ -86,7 +86,7 @@ class NotesTextTest {
         assertThat(NotesText.noteTitle(s, note, Locale.ENGLISH)).startsWith("Text note ")
         assertThat(NotesText.noteTitle(s, note.copy(isLocked = true), Locale.ENGLISH)).isEqualTo("Locked note")
         assertThat(NotesText.noteTitle(s, note.copy(title = "Ideas", isLocked = true), Locale.ENGLISH)).isEqualTo("Ideas")
-        val now = 400 * day
+        val now = 400 * day + 12L * 3600 * 1000
         assertThat(NotesText.timeLabel(now - 1000, now, Locale.ENGLISH)).contains(":")
         assertThat(NotesText.timeLabel(now - 30 * day, now, Locale.ENGLISH)).doesNotContain(":")
         assertThat(NotesText.daysLabel(s, 1)).isEqualTo("1 day")

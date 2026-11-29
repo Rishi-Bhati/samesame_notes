@@ -54,10 +54,13 @@ fun main(args: Array<String>) {
         HotkeySmokeCheck.FLAG -> exitProcess(HotkeySmokeCheck(DesktopGraph.create()).run(System.out, System.err))
         WindowSmokeCheck.FLAG -> exitProcess(WindowSmokeCheck.run(System.out, System.err))
         ListSmokeCheck.FLAG -> exitProcess(ListSmokeCheck.run(System.out, System.err))
+        SettingsSmokeCheck.FLAG -> exitProcess(SettingsSmokeCheck.run(System.out, System.err))
+        PaletteSmokeCheck.FLAG -> exitProcess(PaletteSmokeCheck.run(System.out, System.err))
         GalleryPng.FLAG -> {
             val code = GalleryPng.run(args.drop(1), System.out, System.err)
             val shell = if (code != 0) code else ShellPng.run(args.drop(1), System.out, System.err)
-            exitProcess(if (shell != 0) shell else NotesPng.run(args.drop(1), System.out, System.err))
+            val notes = if (shell != 0) shell else NotesPng.run(args.drop(1), System.out, System.err)
+            exitProcess(if (notes != 0) notes else U5Png.run(args.drop(1), System.out, System.err))
         }
         GALLERY_FLAG -> {
             application {
@@ -83,6 +86,7 @@ private fun runApp(request: LaunchRequest) {
     val commands = ShellCommands.bind(shell)
     if (graph.os == HostOs.MacOs) installMacAppMenu(shell)
     shell.openMain()
+    if (!graph.onboardingStore.isCompleted()) shell.openOnboarding()
     shell.reopenNoteWindows()
     if (!request.isEmpty) shell.handle(request)
     val handOff = graph.singleInstance.onHandOff { args -> EventQueue.invokeLater { shell.handle(LaunchRequest.parse(args)) } }
@@ -90,6 +94,13 @@ private fun runApp(request: LaunchRequest) {
         application {
             shell.exitApplication = ::exitApplication
             LaunchedEffect(Unit) { graph.appSettings.settings.collect { shell.appSettings = it } }
+            LaunchedEffect(shell.pendingFiles.size) {
+                if (shell.pendingFiles.isNotEmpty()) {
+                    val batch = shell.pendingFiles.toList()
+                    shell.pendingFiles.clear()
+                    shell.handleIncomingFiles(batch)
+                }
+            }
             for (w in shell.windows) {
                 key(w.key) { AppWindow(shell, w) { drag -> WindowBody(shell, w, drag) } }
             }

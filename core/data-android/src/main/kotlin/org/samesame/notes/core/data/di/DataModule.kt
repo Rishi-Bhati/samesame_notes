@@ -23,6 +23,7 @@ import org.samesame.notes.core.data.repository.DefaultNoteRepository
 import org.samesame.notes.core.data.repository.EditorPreferencesRepository
 import org.samesame.notes.core.data.repository.FilesRepository
 import org.samesame.notes.core.data.repository.FolderRepository
+import org.samesame.notes.core.data.repository.LibraryFilesRepository
 import org.samesame.notes.core.data.repository.LockRepository
 import org.samesame.notes.core.data.repository.NoteFileLinks
 import org.samesame.notes.core.data.repository.NotePins
@@ -63,6 +64,7 @@ internal abstract class DataModule {
     @Binds abstract fun noteRepository(impl: DefaultNoteRepository): NoteRepository
     @Binds abstract fun folderRepository(impl: DefaultFolderRepository): FolderRepository
     @Binds abstract fun filesRepository(impl: DefaultFilesRepository): FilesRepository
+    @Binds abstract fun libraryFilesRepository(impl: DefaultFilesRepository): LibraryFilesRepository
     /** The Files content provider resolves ids through the same (singleton) repository. */
     @Binds abstract fun libraryFileLookup(impl: DefaultFilesRepository): LibraryFileLookup
     /** Backlinks and bundled files of notes go through the same (singleton) Files repository. */

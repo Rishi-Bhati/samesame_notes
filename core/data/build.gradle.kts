@@ -13,6 +13,7 @@ kotlin {
             api(projects.core.model)
             api(projects.core.document)
             api(projects.core.exportApi)
+            api(projects.core.files)
             api(projects.core.security)
             api(projects.platform.api)
             implementation(projects.core.sdocx)
@@ -22,9 +23,8 @@ kotlin {
             api(libs.androidx.datastore.preferences.core)
         }
         androidMain.dependencies {
-            // Android implementations (NoteExporter, renderers) and the Files storage layer; features use both.
+            // Android implementations (NoteExporter, renderers) and Android-only Files/PDF/WorkManager adapters.
             api(projects.core.export)
-            api(projects.core.files)
             implementation(libs.kotlinx.coroutines.android)
             implementation(libs.pdfbox.android)
             implementation(libs.androidx.datastore.preferences)

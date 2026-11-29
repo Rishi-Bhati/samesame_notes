@@ -32,6 +32,7 @@ import androidx.compose.ui.window.WindowDecoration
 import androidx.compose.ui.window.WindowPlacement as ComposePlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.rememberWindowState
+import kotlinx.coroutines.launch
 import org.samesame.notes.core.designsystem.input.toKeyStroke
 import org.samesame.notes.core.designsystem.theme.SameSameTheme
 import org.samesame.notes.desktop.focus.FocusRegion
@@ -39,6 +40,7 @@ import org.samesame.notes.desktop.focus.focusRegion
 import org.samesame.notes.desktop.menu.InWindowMenuBar
 import org.samesame.notes.desktop.menu.MacMenuBar
 import org.samesame.notes.desktop.menu.MenuRow
+import org.samesame.notes.desktop.settings.CommandPaletteOverlay
 import org.samesame.notes.desktop.shell.DesktopShell
 import org.samesame.notes.desktop.shell.ShellWindow
 import org.samesame.notes.desktop.shell.WindowKind
@@ -78,8 +80,19 @@ fun ApplicationScope.AppWindow(shell: DesktopShell, w: ShellWindow, content: @Co
     )
     val mode = shell.titleBarMode
     val decoration = if (mode == TitleBarMode.Drawn) WindowDecoration.Undecorated() else WindowDecoration.SystemDefault
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     Window(
-        onCloseRequest = { shell.close(w) },
+        onCloseRequest = {
+            if (w.kind == WindowKind.QuickNote) {
+                scope.launch {
+                    shell.quickNoteController.commitAndFinish()
+                    shell.quickNoteController.reset()
+                    shell.close(w)
+                }
+            } else {
+                shell.requestCloseWindow(w)
+            }
+        },
         state = state,
         title = w.title,
         decoration = decoration,
@@ -98,10 +111,20 @@ fun ApplicationScope.AppWindow(shell: DesktopShell, w: ShellWindow, content: @Co
             font = shell.appSettings.font,
             fontsDir = shell.fontsDir,
         ) {
-            Column(Modifier.fillMaxSize().background(SameSameTheme.colors.background)) {
-                WindowTop(shell, w, state.placement == ComposePlacement.Maximized)
-                val drag = ownRowDragModifier(shell)
-                Column(Modifier.fillMaxWidth().weight(1f)) { content(drag) }
+            Box(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize().background(SameSameTheme.colors.background)) {
+                    WindowTop(shell, w, state.placement == ComposePlacement.Maximized)
+                    val drag = ownRowDragModifier(shell)
+                    Column(Modifier.fillMaxWidth().weight(1f)) { content(drag) }
+                }
+                if (shell.active == w && shell.palette.open) {
+                    CommandPaletteOverlay(
+                        state = shell.palette,
+                        source = remember(shell.commandsVersion, w) { shell.paletteSource() },
+                        actions = remember(w) { shell.paletteActions(w) },
+                        isMac = shell.os.isMac,
+                    )
+                }
             }
         }
     }
@@ -236,10 +259,10 @@ private fun onWindowKey(shell: DesktopShell, w: ShellWindow, event: KeyEvent): B
     }
     if (event.type != KeyEventType.KeyDown) return false
     if (w.menuBar.open != null) return false
+    if (shell.palette.open) return false
     if (w.kind == WindowKind.QuickNote && event.key == Key.Escape) {
-        // Esc saves and closes the quick note (desktop-ux.md 8.10; saving comes with its editor in U5).
-        w.awt?.let { it.dispatchEvent(WindowEvent(it, WindowEvent.WINDOW_CLOSING)) }
-        return true
+        // Esc passes down to QuickNoteEditorBody so it commits/saves and discards blank notes before closing.
+        return false
     }
     val stroke = event.toKeyStroke(textInputFocused = w.textInputFocused) ?: return false
     val context = w.regions.context(w.kind.defaultContext)
