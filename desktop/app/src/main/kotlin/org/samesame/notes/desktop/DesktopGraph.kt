@@ -7,6 +7,7 @@ import org.samesame.notes.core.data.Clock
 import org.samesame.notes.core.data.DesktopData
 import org.samesame.notes.core.data.lock.LockVaults
 import org.samesame.notes.core.data.repository.AppSettingsRepository
+import org.samesame.notes.core.data.repository.BaseFilesRepository
 import org.samesame.notes.core.data.repository.DataStoreAppSettingsRepository
 import org.samesame.notes.core.data.repository.DataStoreEditorPreferencesRepository
 import org.samesame.notes.core.data.repository.DataStoreSearchHistoryRepository
@@ -16,6 +17,7 @@ import org.samesame.notes.core.data.repository.DefaultLockRepository
 import org.samesame.notes.core.data.repository.DefaultNoteRepository
 import org.samesame.notes.core.data.repository.EditorPreferencesRepository
 import org.samesame.notes.core.data.repository.FolderRepository
+import org.samesame.notes.core.data.repository.LibraryFilesRepository
 import org.samesame.notes.core.data.repository.LockRepository
 import org.samesame.notes.core.data.repository.NoteRepository
 import org.samesame.notes.core.data.repository.PreviewDiskCache
@@ -23,6 +25,7 @@ import org.samesame.notes.core.data.repository.PreviewFailureStore
 import org.samesame.notes.core.data.repository.SdocxFormatExporter
 import org.samesame.notes.core.data.repository.SearchHistoryRepository
 import org.samesame.notes.core.data.repository.UserPreferencesRepository
+import org.samesame.notes.core.files.BlobStore
 import org.samesame.notes.core.data.transfer.NoteImportService
 import org.samesame.notes.core.data.transfer.NoteTransferService
 import org.samesame.notes.core.data.transfer.ShareCache
@@ -73,14 +76,17 @@ import org.samesame.notes.platform.desktop.PortalThemeSource
 import org.samesame.notes.platform.desktop.PropertiesDesktopSettingsStore
 import org.samesame.notes.platform.desktop.PropertiesWindowStateStore
 import org.samesame.notes.platform.desktop.UnixSocketSingleInstance
+import org.samesame.notes.desktop.files.InlineLockGate
 import org.samesame.notes.desktop.notes.ServiceNoteFileImporter
 import org.samesame.notes.desktop.notes.TransferNoteExporter
-import org.samesame.notes.desktop.notes.lock.PasswordDialogLockGate
 import org.samesame.notes.desktop.notes.ports.LockGate
 import org.samesame.notes.desktop.notes.ports.NoteExporter
 import org.samesame.notes.desktop.notes.ports.NoteFileImporter
+import org.samesame.notes.desktop.settings.DesktopBackupService
 import org.samesame.notes.desktop.strings.ResourceStringTable
 import org.samesame.notes.desktop.strings.StringTable
+import org.samesame.notes.feature.onboarding.OnboardingStore
+import java.util.Properties
 import org.samesame.notes.platform.api.DesktopFiles
 import org.samesame.notes.platform.api.FileDragAndDrop
 import org.samesame.notes.platform.desktop.AwtDesktopFiles
@@ -162,6 +168,13 @@ class DesktopGraph(
         }
     }
 
+    private val filesBackend: BaseFilesRepository by lazy {
+        appDirs.ensureCreated()
+        BaseFilesRepository(database.libraryDao(), BlobStore(File(appDirs.dataDir, "library")), clock)
+    }
+
+    val filesRepository: LibraryFilesRepository get() = filesBackend
+
     val noteRepository: NoteRepository by lazy {
         DefaultNoteRepository(
             noteDao = database.noteDao(),
@@ -175,11 +188,19 @@ class DesktopGraph(
             maintenance = DatabaseMaintenance(database),
             shareCache = shareCache,
             previewCache = PreviewDiskCache(File(appDirs.cacheDir)),
-            // Files library, widgets: not on the desktop yet. Preview renderer and PDF pages: the platform defaults.
+            fileRefs = filesBackend,
         )
     }
 
     val folderRepository: FolderRepository by lazy { DefaultFolderRepository(database.folderDao(), noteRepository, clock) }
+
+    val backupService: DesktopBackupService by lazy {
+        DesktopBackupService(appSettings, noteRepository, folderRepository, clock)
+    }
+
+    val onboardingStore: OnboardingStore by lazy {
+        PropertiesOnboardingStore(File(appDirs.configDir, "onboarding.properties"))
+    }
 
     val lockRepository: LockRepository by lazy {
         DefaultLockRepository(LockVaults.create(appDirs, keyVault, deviceClock), DesktopData.noBiometrics)
@@ -251,8 +272,8 @@ class DesktopGraph(
     /** Share / Save as file / drag-out exports (locked notes skipped). */
     val noteExporter: NoteExporter by lazy { TransferNoteExporter(transferService) }
 
-    /** The identity check before locked-note actions; one per window (it owns its dialog). INTERIM dialog until U5's Lock page. */
-    fun lockGate(): LockGate = PasswordDialogLockGate(lockRepository)
+    /** The identity check before locked-note actions; one per window (inline Lock page). */
+    fun lockGate(): LockGate = InlineLockGate(lockRepository)
 
     /** Closes what the graph opened (search index and database), for smoke runs and tests. */
     fun close() {
@@ -265,5 +286,32 @@ class DesktopGraph(
             appDirs = DesktopAppDirs.forCurrentOs(),
             files = NioFileAccess(),
         )
+    }
+}
+
+internal class PropertiesOnboardingStore(private val file: File) : OnboardingStore {
+    private val props = Properties().apply {
+        if (file.isFile) runCatching { file.inputStream().use(::load) }
+    }
+
+    @Synchronized override fun isCompleted(): Boolean = props.getProperty("completed") == "true"
+
+    @Synchronized override fun markCompleted() {
+        props.setProperty("completed", "true")
+        save()
+    }
+
+    @Synchronized override fun isPaletteTipDismissed(): Boolean = props.getProperty("paletteTipDismissed") == "true"
+
+    @Synchronized override fun dismissPaletteTip() {
+        props.setProperty("paletteTipDismissed", "true")
+        save()
+    }
+
+    private fun save() {
+        runCatching {
+            file.parentFile?.mkdirs()
+            file.outputStream().use { props.store(it, "SameSame onboarding") }
+        }
     }
 }

@@ -105,7 +105,12 @@ import org.samesame.notes.feature.notes.moreMenuItems
  * mode: the Android "All" control and "N selected". The Recycle bin: title, subtitle, Edit and ⋮ (Empty).
  */
 @Composable
-fun NotesListHeader(c: NotesController, onPickPdfs: () -> Unit, modifier: Modifier = Modifier) {
+fun NotesListHeader(
+    c: NotesController,
+    onPickPdfs: () -> Unit,
+    modifier: Modifier = Modifier,
+    headerBanner: @Composable () -> Unit = {},
+) {
     val state by c.holder.uiState.collectAsState()
     val s = strings()
     val colors = SameSameTheme.colors
@@ -113,6 +118,7 @@ fun NotesListHeader(c: NotesController, onPickPdfs: () -> Unit, modifier: Modifi
     val registry = c.env.registry
     Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 4.dp)) {
         SearchField(c, Modifier.padding(end = 6.dp))
+        headerBanner()
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically) {
             if (state.selecting) {

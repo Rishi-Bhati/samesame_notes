@@ -9,6 +9,9 @@ data class WindowSizeSpec(val defaultWidth: Int, val defaultHeight: Int, val min
         val Note = WindowSizeSpec(900, 1000, 520, 480)
         val Settings = WindowSizeSpec(860, 640, 640, 480)
         val QuickNote = WindowSizeSpec(420, 520, 360, 360)
+        val TextDocument = WindowSizeSpec(780, 620, 480, 400)
+        val FileViewer = WindowSizeSpec(900, 700, 520, 420)
+        val Onboarding = WindowSizeSpec(660, 520, 560, 460)
     }
 }
 

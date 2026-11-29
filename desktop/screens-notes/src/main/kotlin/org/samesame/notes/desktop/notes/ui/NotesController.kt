@@ -98,6 +98,7 @@ class NotesEnvironment(
     val onOpenSettings: () -> Unit = {},
     /** Files library (U5); null hides nothing but does nothing. */
     val onOpenFiles: () -> Unit = {},
+    val onFilterSelected: () -> Unit = {},
     /** Reports a focused text field (the search box) so typed keys never run shortcuts. */
     val onTextInputFocus: (Boolean) -> Unit = {},
     val clock: () -> Long = System::currentTimeMillis,
@@ -218,6 +219,7 @@ class NotesController(val env: NotesEnvironment) {
     // --- filters and history ---
 
     fun selectFilter(filter: NoteFilter) {
+        env.onFilterSelected()
         if (filter == state.filter && page == NotesPage.List) return
         holder.selectFilter(filter)
         page = NotesPage.List

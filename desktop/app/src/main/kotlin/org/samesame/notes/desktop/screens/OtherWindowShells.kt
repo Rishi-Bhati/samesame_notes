@@ -104,6 +104,7 @@ fun QuickNoteBody(
     inkAvailable: Boolean = true,
     /** Makes the top row move the window (undecorated quick-note window). */
     rowModifier: Modifier = Modifier,
+    body: (@Composable () -> Unit)? = null,
 ) {
     val colors = SameSameTheme.colors
     Column(Modifier.fillMaxSize().background(colors.background)) {
@@ -116,19 +117,23 @@ fun QuickNoteBody(
             }
         }
         FocusRegionHost(regions, FocusRegion.NoteBody, Modifier.fillMaxWidth().weight(1f)) {
-            FillPlaceholder("Quick note text") {
-                Column(Modifier.fillMaxSize().padding(16.dp)) {
-                    Text("Title", color = colors.textTertiary)
-                    Spacer(Modifier.height(10.dp))
-                    Text("Type or write…", color = colors.textTertiary)
-                    if (!inkAvailable) {
-                        Spacer(Modifier.height(12.dp))
-                        Text(InkSupport.UNAVAILABLE_MESSAGE, color = colors.textSecondary)
+            if (body != null) {
+                body()
+            } else {
+                FillPlaceholder("Quick note text") {
+                    Column(Modifier.fillMaxSize().padding(16.dp)) {
+                        Text("Title", color = colors.textTertiary)
+                        Spacer(Modifier.height(10.dp))
+                        Text("Type or write…", color = colors.textTertiary)
+                        if (!inkAvailable) {
+                            Spacer(Modifier.height(12.dp))
+                            Text(InkSupport.UNAVAILABLE_MESSAGE, color = colors.textSecondary)
+                        }
                     }
                 }
             }
         }
-        FocusRegionHost(regions, FocusRegion.Toolbar, Modifier.fillMaxWidth()) {
+        if (body == null) FocusRegionHost(regions, FocusRegion.Toolbar, Modifier.fillMaxWidth()) {
             PlaceholderBox("Quick note toolbar", Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 12.dp)) {
                 Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                     SkeletonBlock(Modifier.width(150.dp).height(28.dp), RoundedCornerShape(14.dp), phase = phase)

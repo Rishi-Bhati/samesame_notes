@@ -97,6 +97,7 @@ fun ShellPreview(shell: DesktopShell, page: ShellPage, dark: Boolean, buttons: W
                     WindowKind.Settings -> SettingsBody(w.regions, SettingsSection.Desktop, {}, phase = 0.3f)
                     is WindowKind.Note -> NoteWindowBody(w.title, w.regions, phase = 0.3f)
                     WindowKind.QuickNote -> QuickNoteBody(w.regions, pinned = true, onPin = {}, onOpenInApp = {}, onClose = {}, phase = 0.3f)
+                    is WindowKind.TextDocument, is WindowKind.FileViewer, WindowKind.Onboarding -> Unit
                 }
             }
         }
