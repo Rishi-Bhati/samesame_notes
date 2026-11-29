@@ -64,6 +64,10 @@ include(":core:sdocx")
 include(":core:security")
 include(":core:files")
 include(":core:commands")
+// Ink renderer seam: interface + contract in render-api, one module per implementation (desktop-app.md 3a, 4).
+include(":core:render-api")
+include(":core:render-skia")
+include(":core:render-android")
 
 include(":feature:notes")
 include(":feature:notes-android")
