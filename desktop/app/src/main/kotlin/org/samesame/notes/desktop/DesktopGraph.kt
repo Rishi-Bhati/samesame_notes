@@ -194,9 +194,13 @@ class DesktopGraph(
         PropertiesWindowStateStore(File(appDirs.configDir, "window-state.properties"))
     }
 
-    /** One app per session; later launches hand over `--new-note` / `--quick-note` / files. Linux: a Unix socket. */
+    /** One app per session; later launches hand over `--new-note` / `--quick-note` / files. Linux and Windows 10+: AF_UNIX socket. */
     val singleInstance: SingleInstance by lazy {
-        if (os == HostOs.Linux) UnixSocketSingleInstance(File(appDirs.runtimeDir, "instance.sock").toPath()) else NoSingleInstance
+        when (os) {
+            HostOs.Linux -> UnixSocketSingleInstance(File(appDirs.runtimeDir, "instance.sock").toPath())
+            HostOs.Windows -> UnixSocketSingleInstance(File(appDirs.runtimeDir, "s.sock").toPath())
+            HostOs.MacOs -> NoSingleInstance
+        }
     }
 
     /** Closes what the graph opened (the database), for smoke runs and tests. */

@@ -44,6 +44,10 @@ class UnixSocketSingleInstance(private val socket: Path) : SingleInstance {
                     start()
                 }
                 return true
+            } catch (_: UnsupportedOperationException) {
+                return true
+            } catch (_: IllegalArgumentException) {
+                return true
             } catch (_: IOException) {
                 // Another launch bound it between our checks: try handing off to it.
             }
@@ -62,6 +66,10 @@ class UnixSocketSingleInstance(private val socket: Path) : SingleInstance {
             DataInputStream(Channels.newInputStream(ch)).read() == 1
         }
     } catch (_: IOException) {
+        false
+    } catch (_: UnsupportedOperationException) {
+        false
+    } catch (_: IllegalArgumentException) {
         false
     }
 
