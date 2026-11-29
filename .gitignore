@@ -2,6 +2,7 @@
 .gradle/
 .kotlin/
 build/
+native/target/
 captures/
 *.apk
 *.aab

@@ -72,5 +72,9 @@ gradlePlugin {
             id = libs.plugins.samesame.desktop.application.get().pluginId
             implementationClass = "DesktopApplicationConventionPlugin"
         }
+        register("rustLibrary") {
+            id = libs.plugins.samesame.rust.library.get().pluginId
+            implementationClass = "RustLibraryConventionPlugin"
+        }
     }
 }

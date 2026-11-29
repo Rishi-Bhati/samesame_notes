@@ -10,6 +10,9 @@ dependencies {
     implementation(projects.core.database)
     implementation(projects.core.data)
     implementation(projects.platform.desktop)
+    implementation(projects.native.probeApi)
+    implementation(projects.native.probeRust)
+    implementation(projects.native.probeKotlin)
     implementation(libs.compose.mp.material3)
     implementation(libs.kotlinx.coroutines.core)
 }

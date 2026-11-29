@@ -56,8 +56,11 @@ jobs:
       - name: Install packaging tools
         run: sudo apt-get update && sudo apt-get install -y rpm fakeroot
 
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Desktop tests
-        run: ./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :platform:desktop:test :desktop:app:test
+        run: ./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :platform:desktop:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test
 
       - name: Build packages
         run: ./gradlew :desktop:app:createDistributable :desktop:app:packageDeb :desktop:app:packageRpm
@@ -67,6 +70,12 @@ jobs:
           desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes \
             --smoke "$GITHUB_WORKSPACE/core/ink/src/desktopTest/resources/v1_page.ink" | tee smoke.txt
           grep -q "^strokes: 3$" smoke.txt
+
+      - name: Native smoke test (packaged launcher verifies Rust and Kotlin BLAKE3 implementations)
+        run: |
+          desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes \
+            --smoke-native | tee smoke-native.txt
+          grep -q "^native: OK$" smoke-native.txt
 
       - name: Design-system gallery (headless PNGs of tokens, type, components, icons; light and dark)
         run: desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes --gallery-png "$GITHUB_WORKSPACE/gallery"

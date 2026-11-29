@@ -37,6 +37,7 @@ sqlite = "2.7.1"
 work = "2.12.0"
 
 # Third party
+bouncycastle = "1.85"
 coil = "3.6.3"
 hilt = "2.60.1"
 kotlinxCoroutines = "1.11.0"
@@ -152,6 +153,7 @@ commonmark-ext-task-list-items = { module = "org.commonmark:commonmark-ext-task-
 oneui-icons = { module = "io.github.oneuiproject:icons", version.ref = "oneuiIcons" }
 
 # Testing
+bouncycastle-bcprov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
 androidx-test-ext-junit = { module = "androidx.test.ext:junit", version.ref = "androidxTestExt" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidxTestRunner" }
 androidx-test-espresso-core = { module = "androidx.test.espresso:espresso-core", version.ref = "espresso" }
@@ -195,3 +197,4 @@ samesame-kmp-library = { id = "samesame.kmp.library" }
 samesame-kmp-room = { id = "samesame.kmp.room" }
 samesame-kmp-compose = { id = "samesame.kmp.compose" }
 samesame-desktop-application = { id = "samesame.desktop.application" }
+samesame-rust-library = { id = "samesame.rust.library" }
