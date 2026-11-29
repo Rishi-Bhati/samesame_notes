@@ -1,5 +1,7 @@
 package org.samesame.notes.core.designsystem.theme
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.Dp
@@ -14,8 +16,9 @@ import androidx.compose.ui.unit.sp
  * - [Compact]: the desktop default.
  * - [Comfortable]: desktop option for touch screens, equal to Touch.
  *
- * Values only for now; the desktop UI jobs (U1+) read [ChromeTokens] through [LocalChromeTokens]. Android screens
- * keep their own literal sizes, which equal [ChromeTokens.Touch].
+ * The desktop components (context menu, tooltip, centred dialog, icon button, panes) read [ChromeTokens] through
+ * [LocalChromeTokens]; provide both locals with [ProvideChromeDensity]. Android screens keep their own literal sizes,
+ * which equal [ChromeTokens.Touch], and never change the default.
  */
 enum class ChromeDensity {
     Touch, Compact, Comfortable;
@@ -57,6 +60,20 @@ data class ChromeTokens(
     val modeToolbarIcon: Dp?,
     /** List side margin; null = Android's own value for that screen. */
     val listSideMargin: Dp?,
+    /** Corner radius and vertical padding of menus and context menus. */
+    val menuCorner: Dp,
+    val menuVerticalPadding: Dp,
+    /** Horizontal padding of a menu row, and the gap before its shortcut column. */
+    val menuItemPadding: Dp,
+    /** Hover circle behind an icon button (inside [barIconTarget]). */
+    val iconHoverCircle: Dp,
+    /** Tooltip text size and padding. */
+    val tooltipText: TextUnit,
+    val tooltipPaddingH: Dp,
+    val tooltipPaddingV: Dp,
+    /** Centred dialog width bounds (desktop dialog variant). */
+    val dialogMinWidth: Dp,
+    val dialogMaxWidth: Dp,
 ) {
     companion object {
         /** Android today (SameSameText and the component literals). */
@@ -68,6 +85,9 @@ data class ChromeTokens(
             buttonText = 16.sp, dialogMessage = 16.sp, caption = 12.sp,
             barIcon = 24.dp, barIconTarget = 48.dp,
             toolbarScale = 1f, panelScale = 1f, modeToolbarIcon = null, listSideMargin = null,
+            menuCorner = 26.dp, menuVerticalPadding = 0.dp, menuItemPadding = 24.dp, iconHoverCircle = 40.dp,
+            tooltipText = 14.sp, tooltipPaddingH = 12.dp, tooltipPaddingV = 8.dp,
+            dialogMinWidth = 360.dp, dialogMaxWidth = 560.dp,
         )
 
         /** Desktop default (desktop-ux.md 6.2 table). */
@@ -79,6 +99,9 @@ data class ChromeTokens(
             buttonText = 14.sp, dialogMessage = 14.sp, caption = 11.sp,
             barIcon = 20.dp, barIconTarget = 32.dp,
             toolbarScale = 0.85f, panelScale = 0.85f, modeToolbarIcon = 22.dp, listSideMargin = 16.dp,
+            menuCorner = 12.dp, menuVerticalPadding = 6.dp, menuItemPadding = 14.dp, iconHoverCircle = 28.dp,
+            tooltipText = 12.sp, tooltipPaddingH = 8.dp, tooltipPaddingV = 5.dp,
+            dialogMinWidth = 320.dp, dialogMaxWidth = 480.dp,
         )
     }
 }
@@ -88,3 +111,12 @@ val LocalChromeDensity = staticCompositionLocalOf { ChromeDensity.Touch }
 
 /** The tokens for [LocalChromeDensity]; provide both together (`ChromeDensity.tokens`). */
 val LocalChromeTokens = staticCompositionLocalOf { ChromeTokens.Touch }
+
+/** The desktop default density (desktop-ux.md 6.2, owner decision 2). */
+val DesktopDefaultChromeDensity = ChromeDensity.Compact
+
+/** Provides [density] and its tokens to [content]. */
+@Composable
+fun ProvideChromeDensity(density: ChromeDensity, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalChromeDensity provides density, LocalChromeTokens provides density.tokens, content = content)
+}

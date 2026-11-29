@@ -298,11 +298,11 @@ name to that file and use `OuiIcon.<Name>`.
 ./gradlew :desktop:app:run                                       # open the desktop window
 ./gradlew :desktop:app:run --args="--smoke /abs/path/page.ink"   # decode an ink page with the shared core and exit
 ./gradlew :desktop:app:run --args="--smoke-note /abs/path/note.ssnote"   # note + catalog DB + repositories (temp dir)
-./gradlew :desktop:app:run --args="--gallery"                    # design-system gallery window (light/dark switch)
-./gradlew :desktop:app:run --args="--gallery-png /abs/out/dir"   # gallery pages as PNGs, light and dark, no window
-./gradlew :desktop:app:createDistributable                       # self-contained app image with its own runtime
+./gradlew :desktop:app:run --args="--gallery"                    # design-system gallery window (theme, density, reduce motion, live playground)
+./gradlew :desktop:app:run --args="--gallery-png /abs/out/dir"   # gallery pages as PNGs, light and dark, 100 % and 150 %, no window
+./gradlew :desktop:app:createDistributable                       # self-contained app image with bundled JBR 21
 ./gradlew :desktop:app:packageDeb :desktop:app:packageRpm        # needs dpkg-deb / rpmbuild (built in CI)
-desktop/packaging/linux/build-appimage.sh <appimagetool> <version>   # AppImage from the app image
+./gradlew :desktop:app:packageAppImage                           # Linux x86_64 AppImage (downloads pinned appimagetool)
 ```
 
 ### Dependencies
@@ -331,7 +331,9 @@ file.
 ```
 app                  Application, activities, navigation graph
 core/model           Domain types and product limits (pure Kotlin, JVM tests)
-core/designsystem    Theme, colours, icons and shared components (Android + desktop)
+core/designsystem    Theme, colours, icons and shared components (Android + desktop); desktop density, motion,
+                     hover/focus, context menus, tooltips, centred dialogs, adaptive panes
+core/commands        Commands, contexts, per-OS default keymap and chord labels (menus, palette, tooltips read it)
 core/database        Room catalog: notes, nested folders, tags, FTS search index
 core/document        Note bundle format (.ssnote) and the atomic file store
 core/ink             Pen catalog, brushes, stroke codec, erasers, lasso and transforms
@@ -350,10 +352,11 @@ feature/share        Share sheet, save-as-file dialog and transfer progress
 feature/textdoc      Text and Markdown editor for files from other apps, with its Save dialog
 feature/camera       In-app camera sheet for inserting photos
 feature/widgets      Home screen widgets: note creator, note, notes, and quick capture
-platform/api         Platform service interfaces (app dirs, file access, FileRef, KeyVault, DeviceClock) in plain types
+platform/api         Platform service interfaces (app dirs, file access, FileRef, KeyVault, DeviceClock, ReduceMotionSource)
 platform/android     Android implementations of platform/api (Keystore, content Uris, app dirs)
 platform/desktop     Desktop implementations of platform/api
-desktop/app          Desktop app (Compose Multiplatform): window, wiring, --smoke/--smoke-note checks, design-system gallery
+desktop/app          Desktop app (Compose Multiplatform): window, wiring, --smoke/--smoke-note checks
+desktop/gallery      Design-system gallery window and headless PNG export (opened by desktop/app --gallery)
 ```
 
 ## Architecture notes

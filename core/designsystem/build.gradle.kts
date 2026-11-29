@@ -64,6 +64,8 @@ kotlin {
         }
         getByName("desktopMain") {
             kotlin.srcDir(generateOuiIcons.map { it.outputDir.dir("desktopMain/kotlin") })
+            // Compose key events -> core:commands KeyStroke (desktop only; Android doesn't take this dependency).
+            dependencies { implementation(projects.core.commands) }
             resources.srcDir(copyDesktopFonts.map { layout.buildDirectory.dir("generated/fonts/desktopMain").get() })
         }
     }

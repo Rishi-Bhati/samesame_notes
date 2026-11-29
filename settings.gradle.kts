@@ -62,6 +62,7 @@ include(":core:export")
 include(":core:sdocx")
 include(":core:security")
 include(":core:files")
+include(":core:commands")
 
 include(":feature:notes")
 include(":feature:composer")
@@ -83,4 +84,5 @@ include(":native:probe-api")
 include(":native:probe-rust")
 include(":native:probe-kotlin")
 
+include(":desktop:gallery")
 include(":desktop:app")
