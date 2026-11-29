@@ -72,7 +72,10 @@ object ReceiveRouting {
     }
 
     /** The sheet's destinations for [items] (Files, New note, Save a copy, PDF), in display order. */
-    fun options(items: List<ReceivedItem>): List<SaveOption> = SaveAsOptions.forReceived(items.map { saveKindOf(it.kind, it.name, it.mimeType) })
+    fun options(items: List<ReceivedKind>): List<SaveOption> = SaveAsOptions.forReceived(items.map { saveKindOf(it.kind, it.name, it.mimeType) })
+
+    /** What routing needs to know about one received file (the Android item also carries its Uri). */
+    data class ReceivedKind(val kind: ReceiveKind, val name: String?, val mimeType: String?)
 
     /** Default destination: note, text, picture and audio files open as notes; everything else is kept in Files. */
     // Text, images and audio become notes; Other files stay in Files.

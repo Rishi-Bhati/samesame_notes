@@ -1,15 +1,8 @@
 plugins {
-    alias(libs.plugins.samesame.android.feature)
+    alias(libs.plugins.samesame.kmp.feature)
 }
 
-android {
-    namespace = "org.samesame.notes.feature.files"
-}
-
-dependencies {
-    implementation(libs.androidx.activity.compose)
-    implementation(libs.kotlinx.coroutines.core)
-    implementation(projects.core.files)
-    implementation(projects.feature.textdocAndroid)
-    implementation(projects.feature.shareAndroid)
-}
+// Shared half of the Files library screens: formatting, batch import runner, share-receive routing, viewer kind / zoom
+// maths / text-content decoding. The library itself (FilesRepository, core:files) is still Uri-based and Android-only,
+// so its state holders (FilesViewModel, FileViewerViewModel, ...) stay in feature:files-android until a desktop Files
+// library exists.

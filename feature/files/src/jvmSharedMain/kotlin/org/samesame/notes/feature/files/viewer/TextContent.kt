@@ -7,13 +7,13 @@ import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 
 /** What the text viewer shows: the file's lines, and whether the file was longer than the viewer reads. */
-internal data class TextLoad(val lines: List<String>, val truncated: Boolean)
+data class TextLoad(val lines: List<String>, val truncated: Boolean)
 
 /** A search hit: [length] characters from [start] in line [line]. */
-internal data class TextMatch(val line: Int, val start: Int, val length: Int)
+data class TextMatch(val line: Int, val start: Int, val length: Int)
 
 /** Reading, decoding and searching of the read-only text viewer (pure, JVM-tested). */
-internal object TextContent {
+object TextContent {
     /** The viewer reads at most this much of a file. */
     const val MAX_BYTES = 2 * 1024 * 1024
     /** Longer lines (minified files) are cut into rows of this length so one row never holds megabytes. */

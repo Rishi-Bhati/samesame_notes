@@ -60,7 +60,7 @@ data class ReceiveUiState(
     /** Some item can't go into a note, so the sheet says it will be saved to Files. */
     val hasFilesOnly: Boolean get() = items.any { it.kind == ReceiveKind.Other }
     /** The destinations the sheet offers for these items (Files, New note, Save a copy, PDF), in order. */
-    val options: List<SaveOption> get() = ReceiveRouting.options(items)
+    val options: List<SaveOption> get() = ReceiveRouting.options(items.map { ReceiveRouting.ReceivedKind(it.kind, it.name, it.mimeType) })
 }
 
 sealed interface ReceiveEvent {

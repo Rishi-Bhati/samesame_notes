@@ -11,7 +11,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** Pure text helpers of the Files screen (JVM-tested). */
-internal object FilesFormat {
+object FilesFormat {
     private const val KB = 1024.0
 
     /** "980 B", "12 KB", "2.4 MB", "1.3 GB": one decimal below 10, none from 100. */

@@ -3,12 +3,12 @@ package org.samesame.notes.feature.files.viewer
 import kotlin.math.max
 
 /** Zoom state of a viewer page: [scale] 1 = fitted; offsets are the content centre's shift from the container centre, in px. */
-internal data class Zoom(val scale: Float = 1f, val x: Float = 0f, val y: Float = 0f) {
+data class Zoom(val scale: Float = 1f, val x: Float = 0f, val y: Float = 0f) {
     val zoomed: Boolean get() = scale > 1.01f
 }
 
 /** Pure pinch / pan maths of the image viewer (JVM-tested). */
-internal object ZoomMath {
+object ZoomMath {
     const val MIN_SCALE = 1f
     const val MAX_SCALE = 6f
     const val DOUBLE_TAP_SCALE = 2.5f
