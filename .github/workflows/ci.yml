@@ -39,7 +39,9 @@ jobs:
     container:
       image: ubuntu:20.04
     steps:
-      # Minimal ubuntu:20.04 needs git/curl/ca-certificates before checkout, plus jpackage/AppImage/Skiko runtime deps.
+      # Packages are built on ubuntu 20.04 (glibc 2.31) so they run on glibc 2.31+. The minimal image needs
+      # git/curl/ca-certificates before checkout, rpm (rpmbuild) + fakeroot for jpackage, binutils for objdump, and the
+      # X11/GL/fontconfig libraries Skiko loads for the tests, smoke runs and headless gallery.
       - name: Install container prerequisites and packaging tools
         run: |
           apt-get update
@@ -82,13 +84,21 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE" \
             --smoke-note "$GITHUB_WORKSPACE/core/document/src/desktopTest/resources/fixtures/ssnote/sample.ssnote"
 
+          # deb/rpm carry the .desktop entry and the MIME info for .ssnote/.sdocx (jpackage file associations).
           DEB=$(ls desktop/app/build/compose/binaries/main/deb/*.deb)
-          dpkg-deb -c "$DEB" | grep -E "\\.desktop|mime"
+          dpkg-deb -c "$DEB" | tee deb-files.txt | grep -iE "\\.desktop$|mime"
+          grep -q "\\.desktop$" deb-files.txt && grep -qi "mime" deb-files.txt
           RPM=$(ls desktop/app/build/compose/binaries/main/rpm/*.rpm)
-          rpm -qlp "$RPM" | grep -E "\\.desktop|mime"
+          rpm -qlp "$RPM" | tee rpm-files.txt | grep -iE "\\.desktop$|mime"
+          grep -q "\\.desktop$" rpm-files.txt && grep -qi "mime" rpm-files.txt
 
-          objdump -T desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes \
-            | grep -oE "GLIBC_[0-9.]+" | sort -uV | tail -n 5
+          # glibc floor: no ELF in the app image (launcher, bundled JBR) may need more than glibc 2.31.
+          IMAGE=desktop/app/build/compose/binaries/main/app/samesame-notes
+          echo "launcher: $(objdump -T "$IMAGE/bin/samesame-notes" | grep -oE "GLIBC_[0-9.]+" | sort -uV | tail -n 1)"
+          MAX=$(find "$IMAGE" -type f \( -name "*.so*" -o -perm -u+x \) -exec sh -c 'objdump -T "$1" 2>/dev/null' _ {} \; \
+            | grep -oE "GLIBC_[0-9.]+" | sort -uV | tail -n 1)
+          echo "max over app image: $MAX"
+          [ "$(printf "%s\nGLIBC_2.31\n" "$MAX" | sort -V | tail -n 1)" = "GLIBC_2.31" ]
 
       - name: Design-system gallery (headless PNGs of tokens, type, components, icons, desktop components, keymap; light and dark, 100 % and 150 %)
         run: desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes --gallery-png "$GITHUB_WORKSPACE/gallery"

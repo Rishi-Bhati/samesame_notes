@@ -6,8 +6,8 @@ import org.gradle.api.Project
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Exec
+import org.gradle.api.tasks.JavaExec
 import org.gradle.api.tasks.Input
-import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.TaskAction
 import org.gradle.process.ExecOperations
@@ -26,7 +26,10 @@ import java.security.MessageDigest
 import java.time.Duration
 import javax.inject.Inject
 
-/** Pinned JCEF-free JetBrains Runtime 21 SDK archive coordinates for a desktop host target. */
+/**
+ * Pinned JCEF-free JetBrains Runtime 21 SDK archive for a desktop host. Versions and checksums come from
+ * `gradle/libs.versions.toml` (`jbrVersion`, `jbrBuild`, `jbrLinuxX64Sha256`); nothing is pinned here.
+ */
 internal data class JbrSpec(
     val archiveName: String,
     val dirName: String,
@@ -34,14 +37,8 @@ internal data class JbrSpec(
     val sha256: String,
 )
 
-private val JBR_LINUX_X64 = JbrSpec(
-    archiveName = "jbrsdk-21.0.11-linux-x64-b1163.125.tar.gz",
-    dirName = "jbrsdk-21.0.11-linux-x64-b1163.125",
-    url = "https://cache-redirector.jetbrains.com/intellij-jbr/jbrsdk-21.0.11-linux-x64-b1163.125.tar.gz",
-    sha256 = "255e47175863ed7be108da3eae3133e8f1a78eff47f938d447acec11a5556b14",
-)
-
-private const val APPIMAGETOOL_SHA256 = "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+/** A single pinned download: where from, where to and its sha256. */
+internal data class PinnedTool(val url: String, val fileName: String, val sha256: String)
 
 internal fun isLinuxX64Host(): Boolean {
     val os = System.getProperty("os.name").lowercase()
@@ -49,26 +46,36 @@ internal fun isLinuxX64Host(): Boolean {
     return os.contains("linux") && (arch == "amd64" || arch == "x86_64")
 }
 
-internal fun hostJbrSpec(jbrVersion: String, jbrBuild: String): JbrSpec? {
+/** The JBR for the build host, or null where we don't bundle one yet (Windows and macOS come with D6b/D6c). */
+internal fun Project.hostJbrSpec(): JbrSpec? {
     if (!isLinuxX64Host()) return null
-    check(jbrVersion == "21.0.11" && jbrBuild == "b1163.125") {
-        "Update JBR_LINUX_X64 sha256 in DesktopPackaging.kt when bumping jbrVersion/jbrBuild ($jbrVersion / $jbrBuild)"
-    }
-    return JBR_LINUX_X64
+    val dirName = "jbrsdk-${libs.version("jbrVersion")}-linux-x64-${libs.version("jbrBuild")}"
+    return JbrSpec(
+        archiveName = "$dirName.tar.gz",
+        dirName = dirName,
+        url = "https://cache-redirector.jetbrains.com/intellij-jbr/$dirName.tar.gz",
+        sha256 = libs.version("jbrLinuxX64Sha256"),
+    )
 }
 
 /**
  * Resolves the packaging `javaHome` for the host (pinned JBR 21 SDK cached under `~/.gradle/caches/samesame-jbr/`)
- * and ensures all jlink/jpackage tasks wait for it without slowing down `run` or unit tests.
+ * and makes every jlink/jpackage task and `run` wait for it. Override with `-Psamesame.jbr.home=<jdk>` or
+ * `SAMESAME_JBR_HOME` (any JDK 21 with jlink/jpackage). Returns null on hosts without a pinned JBR, so the
+ * Compose default (the Gradle JDK) applies there.
  */
 internal fun Project.configureDesktopRuntimeAndPackaging(packageVersion: String): File? {
+    if (isLinuxX64Host()) {
+        configureLinuxAppImageTasks(packageVersion)
+    }
+
     val overrideHome = providers.gradleProperty("samesame.jbr.home").orNull
         ?: providers.environmentVariable("SAMESAME_JBR_HOME").orNull
     if (!overrideHome.isNullOrBlank()) {
         return File(overrideHome)
     }
 
-    val spec = hostJbrSpec(libs.version("jbrVersion"), libs.version("jbrBuild")) ?: return null
+    val spec = hostJbrSpec() ?: return null
     val cacheRoot = File(gradle.gradleUserHomeDir, "caches/samesame-jbr")
     val jbrHome = File(cacheRoot, spec.dirName)
     val stampFile = layout.buildDirectory.file("packaging/jbr.ready")
@@ -99,48 +106,66 @@ internal fun Project.configureDesktopRuntimeAndPackaging(packageVersion: String)
     tasks.withType(AbstractJvmToolOperationTask::class.java).configureEach {
         dependsOn(prepareJbr)
     }
-
-    if (isLinuxX64Host()) {
-        configureLinuxAppImageTasks(packageVersion, libs.version("appimagetool"))
+    // Compose runs `:desktop:app:run` with the packaging javaHome too.
+    tasks.withType(JavaExec::class.java).configureEach {
+        dependsOn(prepareJbr)
     }
     return jbrHome
 }
 
-private fun Project.configureLinuxAppImageTasks(packageVersion: String, appImageToolVersion: String) {
-    check(appImageToolVersion == "1.9.1") {
-        "Update APPIMAGETOOL_SHA256 in DesktopPackaging.kt when bumping appimagetool ($appImageToolVersion)"
-    }
-    val toolFile = layout.buildDirectory.file("packaging/tools/appimagetool-x86_64.AppImage")
-    val downloadTool = tasks.register("downloadAppImageTool", DownloadVerifiedToolTask::class.java) {
-        group = "compose desktop"
-        description = "Downloads and verifies pinned appimagetool for Linux x86_64."
-        downloadUrl.set(
-            "https://github.com/AppImage/appimagetool/releases/download/$appImageToolVersion/appimagetool-x86_64.AppImage",
-        )
-        expectedSha256.set(APPIMAGETOOL_SHA256)
-        outputFile.set(toolFile)
-    }
+private fun Project.configureLinuxAppImageTasks(packageVersion: String) {
+    val toolsDir = layout.buildDirectory.dir("packaging/tools")
+    val appImageTool = PinnedTool(
+        url = "https://github.com/AppImage/appimagetool/releases/download/" +
+            "${libs.version("appimagetool")}/appimagetool-x86_64.AppImage",
+        fileName = "appimagetool-${libs.version("appimagetool")}-x86_64.AppImage",
+        sha256 = libs.version("appimagetoolSha256"),
+    )
+    val runtime = PinnedTool(
+        url = "https://github.com/AppImage/type2-runtime/releases/download/" +
+            "${libs.version("appimageRuntime")}/runtime-x86_64",
+        fileName = "appimage-runtime-${libs.version("appimageRuntime")}-x86_64",
+        sha256 = libs.version("appimageRuntimeX64Sha256"),
+    )
+    fun registerDownload(name: String, tool: PinnedTool, what: String) =
+        tasks.register(name, DownloadVerifiedToolTask::class.java) {
+            group = "compose desktop"
+            description = "Downloads and verifies the pinned $what."
+            downloadUrl.set(tool.url)
+            expectedSha256.set(tool.sha256)
+            outputFile.set(toolsDir.map { it.file(tool.fileName) })
+        }
+    val downloadTool = registerDownload("downloadAppImageTool", appImageTool, "appimagetool (Linux x86_64)")
+    val downloadRuntime = registerDownload("downloadAppImageRuntime", runtime, "AppImage type2 runtime (x86_64)")
 
     val script = rootProject.layout.projectDirectory.file("desktop/packaging/linux/build-appimage.sh")
     val appImageDir = layout.buildDirectory.dir("compose/binaries/main/app/samesame-notes")
     val outDir = layout.buildDirectory.dir("compose/binaries/main/appimage")
-    val outFile = layout.buildDirectory.file("compose/binaries/main/appimage/SameSame-notes-$packageVersion-x86_64.AppImage")
+    val outFile = outDir.map { it.file("SameSame-notes-$packageVersion-x86_64.AppImage") }
 
     tasks.register("packageAppImage", Exec::class.java) {
         group = "compose desktop"
         description = "Builds the Linux x86_64 AppImage from the jpackage distributable image."
-        dependsOn("createDistributable", downloadTool)
+        dependsOn("createDistributable")
+        val toolFile = downloadTool.flatMap { it.outputFile }
+        val runtimeFile = downloadRuntime.flatMap { it.outputFile }
         inputs.dir(appImageDir)
         inputs.file(toolFile)
+        inputs.file(runtimeFile)
         inputs.file(script)
         outputs.file(outFile)
-        commandLine(
-            "bash",
-            script.asFile.absolutePath,
-            toolFile.get().asFile.absolutePath,
-            packageVersion,
-            outDir.get().asFile.absolutePath,
-        )
+        doFirst { outDir.get().asFile.mkdirs() }
+        argumentProviders.add {
+            listOf(
+                script.asFile.absolutePath,
+                toolFile.get().asFile.absolutePath,
+                packageVersion,
+                outDir.get().asFile.absolutePath,
+                runtimeFile.get().asFile.absolutePath,
+                appImageDir.get().asFile.absolutePath,
+            )
+        }
+        executable = "bash"
     }
 }
 

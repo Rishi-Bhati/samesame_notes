@@ -67,7 +67,7 @@ class DesktopApplicationConventionPlugin : Plugin<Project> {
                         fileAssociation(
                             mimeType = "application/x-sdocx",
                             extension = "sdocx",
-                            description = "Samsung Notes document",
+                            description = "SDOCX note document",
                             iconFile = assocIcon,
                         )
                     }
