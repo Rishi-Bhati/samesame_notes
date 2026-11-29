@@ -1,5 +1,9 @@
 package org.samesame.notes.desktop
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import com.google.common.truth.Truth.assertThat
 import org.junit.Rule
 import org.junit.Test
@@ -9,6 +13,7 @@ import org.samesame.notes.core.designsystem.pane.PaneLayoutState
 import org.samesame.notes.core.designsystem.pane.WindowLayoutClass
 import org.samesame.notes.core.model.ThemeMode
 import org.samesame.notes.desktop.focus.FocusRegion
+import org.samesame.notes.desktop.gallery.GalleryPng
 import org.samesame.notes.desktop.shell.SettingsSection
 import org.samesame.notes.desktop.shell.ShellWindow
 import org.samesame.notes.desktop.shell.WindowKind
@@ -92,6 +97,19 @@ class ShellHeadlessTest {
         assertThat(exited).isFalse()
         shell.close(main)
         assertThat(exited).isTrue()
+    }
+
+    /** One 150 % shell page (the largest: 2160 x 1350 px) renders, settles and encodes within a bounded time. */
+    @Test fun oneShellPageRendersWithinTheTimeout() = ShellPng.withPreviewShell { shell ->
+        val page = ShellPage.MainWide
+        val start = System.nanoTime()
+        val png = GalleryPng.renderPng(width = (page.width * 1.5f).toInt(), density = 1.5f, maxHeightDp = page.height) {
+            Box(Modifier.size(page.width.dp, page.height.dp)) { ShellPreview(shell, page, dark = false) }
+        }
+        val elapsedMs = (System.nanoTime() - start) / 1_000_000
+        assertThat(elapsedMs).isLessThan(60_000L)
+        assertThat(png.size).isGreaterThan(5_000)
+        assertThat(png.copyOfRange(0, 8)).isEqualTo(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
     }
 
     @Test fun shellPngsRender() {

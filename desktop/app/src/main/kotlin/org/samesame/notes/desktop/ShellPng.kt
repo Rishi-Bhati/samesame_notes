@@ -40,7 +40,7 @@ object ShellPng {
                     listOf(false, true).map { dark ->
                         val file = File(dir, "shell-${fileName(page)}-${if (dark) "dark" else "light"}$suffix.png")
                         file.writeBytes(
-                            GalleryPng.renderPng(width = (page.width * scale).toInt(), density = scale) {
+                            GalleryPng.renderPng(width = (page.width * scale).toInt(), density = scale, maxHeightDp = page.height) {
                                 Box(Modifier.size(page.width.dp, page.height.dp)) { ShellPreview(shell, page, dark) }
                             },
                         )
