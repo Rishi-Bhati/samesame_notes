@@ -13,10 +13,19 @@ dependencies {
     implementation(projects.core.commands)
     implementation(projects.core.model)
     implementation(projects.platform.desktop)
+    // Shared halves of the feature modules (state holders and logic); the screens are built on these (U3, U5).
+    implementation(projects.feature.notes)
+    implementation(projects.feature.lock)
+    implementation(projects.feature.settings)
+    implementation(projects.feature.share)
+    implementation(projects.feature.files)
+    implementation(projects.feature.textdoc)
     implementation(projects.native.probeApi)
     implementation(projects.native.probeRust)
     implementation(projects.native.probeKotlin)
     implementation(libs.compose.mp.material3)
     implementation(libs.kotlinx.coroutines.core)
+    // Dispatchers.Main for the shared ViewModels (viewModelScope); the Android app gets it from coroutines-android.
+    implementation(libs.kotlinx.coroutines.swing)
     implementation(libs.jbr.api)
 }

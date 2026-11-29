@@ -9,8 +9,8 @@ android {
 dependencies {
     implementation(projects.core.ink)
     implementation(projects.core.richtext)
-    implementation(projects.feature.lock)
-    implementation(projects.feature.share)
+    implementation(projects.feature.lockAndroid)
+    implementation(projects.feature.shareAndroid)
     implementation(projects.feature.camera)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.media3.session)
