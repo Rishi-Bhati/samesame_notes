@@ -49,7 +49,7 @@ class DesktopApplicationConventionPlugin : Plugin<Project> {
                     vendor = "SameSame notes"
                     licenseFile.set(rootProject.layout.projectDirectory.file("LICENSE-APACHE"))
                     // From :desktop:app:suggestRuntimeModules (re-run it after adding dependencies).
-                    modules("java.instrument", "jdk.unsupported")
+                    modules("java.instrument", "java.naming", "java.sql", "jdk.unsupported")
                     linux {
                         packageName = "samesame-notes"
                         menuGroup = "Office"
