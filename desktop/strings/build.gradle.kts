@@ -12,6 +12,9 @@ val generateStrings = tasks.register<AndroidStringsCodegenTask>("generateStrings
         rootProject.file("feature/notes-android/src/main/res"),
         rootProject.file("feature/lock-android/src/main/res"),
         rootProject.file("feature/share-android/src/main/res"),
+        rootProject.file("feature/settings-android/src/main/res"),
+        rootProject.file("feature/files-android/src/main/res"),
+        rootProject.file("feature/textdoc-android/src/main/res"),
         layout.projectDirectory.dir("src/main/res"),
     )
     packageName.set("org.samesame.notes.desktop.strings")

@@ -104,5 +104,6 @@ include(":native:hotkey-rust")
 
 include(":desktop:strings")
 include(":desktop:screens-notes")
+include(":desktop:screens-settings")
 include(":desktop:gallery")
 include(":desktop:app")

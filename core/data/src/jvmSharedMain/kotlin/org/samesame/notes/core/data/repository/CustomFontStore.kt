@@ -19,7 +19,7 @@ sealed interface FontImportResult {
 }
 
 /** Serializes file and preference changes. Call on IO, with a scope that owns the whole transaction. */
-internal class CustomFontStore(
+class CustomFontStore(
     private val directory: File,
     private val read: suspend () -> FontSettings,
     private val update: suspend ((FontSettings) -> FontSettings) -> Unit,
