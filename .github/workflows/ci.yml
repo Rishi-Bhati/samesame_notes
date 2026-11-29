@@ -178,3 +178,89 @@ jobs:
             desktop/app/build/compose/binaries/main/rpm/*.rpm
             desktop/app/build/compose/binaries/main/appimage/*.AppImage
           if-no-files-found: error
+
+  desktop-windows:
+    name: Desktop (Windows x64)
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # The runner ships rustup; the toolchain version is pinned in native/rust-toolchain.toml.
+      - name: Set up Rust
+        shell: pwsh
+        run: |
+          cd native
+          rustup toolchain install
+          cargo --version
+
+      - name: Native crates tests
+        shell: pwsh
+        run: |
+          cd native
+          cargo test --release -j 2
+
+      - name: Desktop tests
+        shell: pwsh
+        run: .\gradlew.bat :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :feature:lock:desktopTest :feature:share:desktopTest :feature:notes:desktopTest :feature:textdoc:desktopTest :feature:files:desktopTest :feature:settings:desktopTest :core:commands:test :platform:desktop:test :desktop:gallery:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test
+
+      - name: Build packages (JBR 21, MSI, portable ZIP)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue)) {
+            $wixBin = if ($env:WIX) { Join-Path $env:WIX "bin" } else { $null }
+            if (-not $wixBin -or -not (Test-Path $wixBin)) {
+              $wixDir = Get-ChildItem "C:\Program Files (x86)\WiX Toolset*" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($wixDir) { $wixBin = Join-Path $wixDir.FullName "bin" }
+            }
+            if ($wixBin -and (Test-Path $wixBin)) { $env:PATH = "$wixBin;$env:PATH" }
+          }
+          .\gradlew.bat :desktop:app:packageMsi :desktop:app:packagePortableZip
+
+      - name: Smoke test (portable ZIP launcher)
+        shell: pwsh
+        run: |
+          $zip = Get-Item desktop/app/build/compose/binaries/main/zip/*.zip | Select-Object -First 1
+          if (-not $zip) { throw "Portable ZIP not found" }
+          $unzipDir = Join-Path $env:RUNNER_TEMP "samesame-win-portable"
+          if (Test-Path $unzipDir) { Remove-Item -Recurse -Force $unzipDir }
+          Expand-Archive -Path $zip.FullName -DestinationPath $unzipDir
+          $exe = Join-Path $unzipDir "samesame-notes\samesame-notes.exe"
+          if (-not (Test-Path $exe)) { throw "Packaged launcher missing: $exe" }
+
+          $smokeOut = & $exe --smoke "$env:GITHUB_WORKSPACE\core\ink\src\desktopTest\resources\v1_page.ink" 2>&1
+          $smokeOut | ForEach-Object { Write-Host $_ }
+          if ($LASTEXITCODE -ne 0) { throw "--smoke failed with $LASTEXITCODE" }
+
+          $nativeOut = & $exe --smoke-native 2>&1
+          $nativeOut | ForEach-Object { Write-Host $_ }
+          if ($LASTEXITCODE -ne 0) { throw "--smoke-native failed with $LASTEXITCODE" }
+          if (-not ($nativeOut -match '^native: OK$')) { throw "missing native: OK" }
+          if (-not ($nativeOut -match '^bound: rust$')) { throw "missing bound: rust" }
+
+          $windowOut = & $exe --smoke-window 2>&1
+          $windowOut | ForEach-Object { Write-Host $_ }
+          if ($LASTEXITCODE -ne 0) { throw "--smoke-window failed with $LASTEXITCODE" }
+          if (-not ($windowOut -match '^window: OK$')) { throw "missing window: OK" }
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: samesame-notes-windows-x64
+          path: |
+            desktop/app/build/compose/binaries/main/msi/*.msi
+            desktop/app/build/compose/binaries/main/zip/*.zip
+          if-no-files-found: error
