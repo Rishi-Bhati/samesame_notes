@@ -45,6 +45,15 @@ class HotkeyChordTest {
         assertThat(HotkeyChord.parse("ctrl+space", HotkeyOs.Linux)!!.key).isEqualTo("Space")
         assertThat(HotkeyChord.parse("ctrl+arrowup", HotkeyOs.Linux)!!.key).isEqualTo("ArrowUp")
         assertThat(HotkeyChord.parse("ctrl+f24", HotkeyOs.Linux)!!.key).isEqualTo("F24")
+        assertThat(HotkeyChord.parse("ctrl+f05", HotkeyOs.Linux)!!.key).isEqualTo("F5")
+    }
+
+    @Test
+    fun modifierAliasesMapToTheSameModifier() {
+        val expected = HotkeyChord(setOf(HotkeyModifier.Meta, HotkeyModifier.Control, HotkeyModifier.Alt), "K")
+        for (alias in listOf("super", "cmd", "command", "meta", "win", "windows")) {
+            assertThat(HotkeyChord.parse("$alias+control+opt+k", HotkeyOs.Linux)).isEqualTo(expected)
+        }
     }
 
     @Test

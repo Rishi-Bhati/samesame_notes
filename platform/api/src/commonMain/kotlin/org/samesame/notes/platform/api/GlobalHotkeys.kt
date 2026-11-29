@@ -39,7 +39,11 @@ data class HotkeyChord(val modifiers: Set<HotkeyModifier>, val key: String) {
     }
 
     companion object {
-        /** Parses [format]'s output and the usual aliases (`Control`, `Opt`, `Cmd`, `Super`, …); null when invalid. */
+        /**
+         * Parses [format]'s output and the usual aliases (`Control`, `Opt`, `Cmd`, `Super`, …); null when invalid.
+         * The accepted modifier names are the union of every OS's names, so a chord stored on one platform reads
+         * back on another; [os] is taken for symmetry with [format].
+         */
         fun parse(text: String, os: HotkeyOs): HotkeyChord? {
             val tokens = text.split('+').map { it.trim() }.filter { it.isNotEmpty() }
             if (tokens.isEmpty()) return null
@@ -118,7 +122,7 @@ data class HotkeyChord(val modifiers: Set<HotkeyModifier>, val key: String) {
             }
             val upper = key.uppercase()
             val fnNumber = upper.drop(1).toIntOrNull()
-            if (upper.length in 2..3 && upper[0] == 'F' && fnNumber != null && fnNumber in 1..24) return upper
+            if (upper.length in 2..3 && upper[0] == 'F' && fnNumber != null && fnNumber in 1..24) return "F$fnNumber"
             return null
         }
 
