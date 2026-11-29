@@ -20,6 +20,7 @@ import java.util.concurrent.ConcurrentHashMap
 class RustGlobalHotkeys(
     private val env: Map<String, String> = System.getenv(),
     private val load: () -> Unit = { NativeLibraryLoader.load("ss_hotkey") },
+    private val osName: String = System.getProperty("os.name").orEmpty(),
 ) : GlobalHotkeys {
     private val loadFailure: String? by lazy {
         try {
@@ -37,6 +38,7 @@ class RustGlobalHotkeys(
 
     override fun availability(): HotkeyAvailability {
         waylandReason(env)?.let { return HotkeyAvailability.Unsupported(it) }
+        linuxWithoutX11(env, osName)?.let { return HotkeyAvailability.Unsupported(it) }
         loadFailure?.let { return HotkeyAvailability.Unsupported("native hotkey library unavailable: $it") }
         return try {
             if (nativeAvailability() == 0) {
@@ -129,6 +131,20 @@ class RustGlobalHotkeys(
             val hasX11 = !env["DISPLAY"].isNullOrBlank()
             return if (wayland && !hasX11) {
                 "Wayland session without an X11 display: global shortcuts need the desktop portal, which is not wired yet"
+            } else {
+                null
+            }
+        }
+
+        /**
+         * On Linux the crate's manager reports success even when its X11 thread cannot connect, so a missing
+         * `DISPLAY` is checked here; headless CI then reports Unsupported instead of a hotkey that cannot fire.
+         */
+        fun linuxWithoutX11(env: Map<String, String>, osName: String): String? {
+            val linux = osName.lowercase().contains("linux")
+            val hasX11 = !env["DISPLAY"].isNullOrBlank()
+            return if (linux && !hasX11) {
+                "Linux session without an X11 display: global shortcuts need X11 or the desktop portal"
             } else {
                 null
             }

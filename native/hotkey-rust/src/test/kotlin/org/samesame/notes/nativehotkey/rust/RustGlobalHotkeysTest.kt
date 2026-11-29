@@ -34,12 +34,26 @@ class RustGlobalHotkeysTest {
     @Test
     fun missingLibraryFallsBackToUnsupported() {
         val hotkeys = RustGlobalHotkeys(
-            env = mapOf("XDG_SESSION_TYPE" to "x11"),
+            env = mapOf("XDG_SESSION_TYPE" to "x11", "DISPLAY" to ":0"),
             load = { throw UnsatisfiedLinkError("libss_hotkey missing") },
         )
         val availability = hotkeys.availability()
         assertThat(availability).isInstanceOf(HotkeyAvailability.Unsupported::class.java)
         assertThat((availability as HotkeyAvailability.Unsupported).reason).contains("native hotkey library unavailable")
+    }
+
+    @Test
+    fun linuxWithoutAnX11DisplayIsUnsupportedBeforeLoading() {
+        var loaded = false
+        val hotkeys = RustGlobalHotkeys(
+            env = mapOf("XDG_SESSION_TYPE" to "x11"),
+            load = { loaded = true },
+            osName = "Linux",
+        )
+        val availability = hotkeys.availability()
+        assertThat(availability).isInstanceOf(HotkeyAvailability.Unsupported::class.java)
+        assertThat((availability as HotkeyAvailability.Unsupported).reason).contains("X11")
+        assertThat(loaded).isFalse()
     }
 
     @Test
@@ -61,5 +75,13 @@ class RustGlobalHotkeysTest {
         assertThat(
             RustGlobalHotkeys.waylandReason(mapOf("XDG_SESSION_TYPE" to "WAYLAND", "DISPLAY" to " ")),
         ).isNotNull()
+    }
+
+    @Test
+    fun linuxDisplayDetectionRules() {
+        assertThat(RustGlobalHotkeys.linuxWithoutX11(mapOf("DISPLAY" to ":0"), "Linux")).isNull()
+        assertThat(RustGlobalHotkeys.linuxWithoutX11(emptyMap(), "Linux")).isNotNull()
+        assertThat(RustGlobalHotkeys.linuxWithoutX11(emptyMap(), "Windows 11")).isNull()
+        assertThat(RustGlobalHotkeys.linuxWithoutX11(emptyMap(), "Mac OS X")).isNull()
     }
 }

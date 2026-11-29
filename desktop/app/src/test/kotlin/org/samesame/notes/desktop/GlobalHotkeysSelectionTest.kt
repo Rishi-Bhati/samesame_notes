@@ -27,18 +27,19 @@ class GlobalHotkeysSelectionTest {
     }
 
     @Test
-    fun unsupportedBackendUsesTheFallback() {
+    fun unsupportedBackendKeepsItsReasonInTheFallback() {
         val rust = FakeHotkeys(HotkeyAvailability.Unsupported("no portal"))
         val logs = mutableListOf<String>()
         val selected = GlobalHotkeysSelection.select(rust = { rust }, log = { logs += it })
-        assertThat(selected).isSameInstanceAs(NoGlobalHotkeys)
+        assertThat(selected).isInstanceOf(NoGlobalHotkeys::class.java)
+        assertThat((selected.availability() as HotkeyAvailability.Unsupported).reason).isEqualTo("no portal")
         assertThat(logs.single()).contains("no portal")
     }
 
     @Test
-    fun throwingBackendUsesTheFallback() {
+    fun throwingBackendUsesThePlainFallback() {
         val selected = GlobalHotkeysSelection.select(rust = { error("boom") }, log = {})
-        assertThat(selected).isSameInstanceAs(NoGlobalHotkeys)
+        assertThat(selected).isSameInstanceAs(NoGlobalHotkeys.Default)
     }
 
     @Test
@@ -50,14 +51,14 @@ class GlobalHotkeysSelectionTest {
             log = {},
         )
         assertThat(called).isFalse()
-        assertThat(selected).isSameInstanceAs(NoGlobalHotkeys)
+        assertThat(selected).isSameInstanceAs(NoGlobalHotkeys.Default)
     }
 
     @Test
     fun fallbackReportsUnsupported() {
-        assertThat(NoGlobalHotkeys.availability()).isInstanceOf(HotkeyAvailability.Unsupported::class.java)
+        assertThat(NoGlobalHotkeys.Default.availability()).isInstanceOf(HotkeyAvailability.Unsupported::class.java)
         assertThat(
-            runCatching { NoGlobalHotkeys.register(HotkeyChord(setOf(HotkeyModifier.Control), "N")) {} }.isFailure,
+            runCatching { NoGlobalHotkeys.Default.register(HotkeyChord(setOf(HotkeyModifier.Control), "N")) {} }.isFailure,
         ).isTrue()
     }
 }

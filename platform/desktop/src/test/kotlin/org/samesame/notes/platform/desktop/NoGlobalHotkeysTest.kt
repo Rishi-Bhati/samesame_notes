@@ -11,16 +11,23 @@ import org.samesame.notes.platform.api.QuickNoteHotkey
 class NoGlobalHotkeysTest {
     @Test
     fun alwaysReportsUnsupported() {
-        val availability = NoGlobalHotkeys.availability()
+        val availability = NoGlobalHotkeys.Default.availability()
         assertThat(availability).isInstanceOf(HotkeyAvailability.Unsupported::class.java)
-        assertThat((availability as HotkeyAvailability.Unsupported).reason).isNotEmpty()
+        assertThat((availability as HotkeyAvailability.Unsupported).reason).isEqualTo(NoGlobalHotkeys.DEFAULT_REASON)
+    }
+
+    @Test
+    fun keepsTheSpecificReasonItWasGiven() {
+        val fallback = NoGlobalHotkeys("Wayland needs the desktop portal")
+        assertThat((fallback.availability() as HotkeyAvailability.Unsupported).reason)
+            .isEqualTo("Wayland needs the desktop portal")
     }
 
     @Test
     fun registerThrowsWithTheSameReason() {
-        val reason = (NoGlobalHotkeys.availability() as HotkeyAvailability.Unsupported).reason
+        val reason = (NoGlobalHotkeys.Default.availability() as HotkeyAvailability.Unsupported).reason
         val thrown = runCatching {
-            NoGlobalHotkeys.register(QuickNoteHotkey.defaultChord(HotkeyOs.Linux)) {}
+            NoGlobalHotkeys.Default.register(QuickNoteHotkey.defaultChord(HotkeyOs.Linux)) {}
         }.exceptionOrNull()
         assertThat(thrown).isInstanceOf(UnsupportedOperationException::class.java)
         assertThat(thrown!!.message).isEqualTo(reason)
@@ -28,10 +35,10 @@ class NoGlobalHotkeysTest {
 
     @Test
     fun acceptsAnyChordWithoutSideEffects() {
-        assertThat(NoGlobalHotkeys.availability()).isEqualTo(NoGlobalHotkeys.availability())
+        assertThat(NoGlobalHotkeys.Default.availability()).isEqualTo(NoGlobalHotkeys.Default.availability())
         assertThat(
             runCatching {
-                NoGlobalHotkeys.register(HotkeyChord(setOf(HotkeyModifier.Meta), "K")) {}
+                NoGlobalHotkeys.Default.register(HotkeyChord(setOf(HotkeyModifier.Meta), "K")) {}
             }.isFailure,
         ).isTrue()
     }

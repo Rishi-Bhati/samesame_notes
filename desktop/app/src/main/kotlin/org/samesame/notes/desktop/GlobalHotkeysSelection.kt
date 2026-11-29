@@ -15,7 +15,7 @@ internal object GlobalHotkeysSelection {
 
     fun select(
         rust: () -> GlobalHotkeys = { RustGlobalHotkeys() },
-        fallback: GlobalHotkeys = NoGlobalHotkeys,
+        fallback: GlobalHotkeys = NoGlobalHotkeys.Default,
         disabled: Boolean = System.getProperty(DISABLE_PROPERTY).toBoolean(),
         log: (String) -> Unit = { System.err.println(it) },
     ): GlobalHotkeys {
@@ -29,7 +29,7 @@ internal object GlobalHotkeysSelection {
                 HotkeyAvailability.Available -> candidate
                 is HotkeyAvailability.Unsupported -> {
                     log("global hotkeys unavailable, using the fallback: ${availability.reason}")
-                    fallback
+                    if (fallback is NoGlobalHotkeys) NoGlobalHotkeys(availability.reason) else fallback
                 }
             }
         } catch (t: Throwable) {
