@@ -62,6 +62,7 @@ include(":core:export")
 include(":core:sdocx")
 include(":core:security")
 include(":core:files")
+include(":core:commands")
 
 include(":feature:notes")
 include(":feature:composer")
@@ -78,4 +79,5 @@ include(":platform:api")
 include(":platform:android")
 include(":platform:desktop")
 
+include(":desktop:gallery")
 include(":desktop:app")

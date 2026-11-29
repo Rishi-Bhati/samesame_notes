@@ -24,3 +24,10 @@ internal actual fun DialogWindowSetup(atBottom: Boolean) {
 
 @Composable
 internal actual fun screenSizeDp(): IntSize = LocalConfiguration.current.let { IntSize(it.screenWidthDp, it.screenHeightDp) }
+
+internal actual val platformIsMac: Boolean = false
+
+internal actual val horizontalResizePointerIcon: androidx.compose.ui.input.pointer.PointerIcon =
+    androidx.compose.ui.input.pointer.PointerIcon.Default
+
+internal actual val platformDialogStyle: DialogStyle = DialogStyle.Sheet

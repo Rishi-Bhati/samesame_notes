@@ -64,6 +64,16 @@ import org.samesame.notes.core.model.FontChoice
 import org.samesame.notes.core.model.FontKind
 import org.samesame.notes.core.model.FontSettings
 import androidx.compose.animation.core.Easing
+import androidx.compose.runtime.CompositionLocalProvider
+import org.samesame.notes.core.designsystem.interaction.InputModalityState
+import org.samesame.notes.core.designsystem.interaction.LocalInputModality
+import org.samesame.notes.core.designsystem.interaction.trackInputModality
+import org.samesame.notes.core.designsystem.motion.ProvideDesktopMotion
+import org.samesame.notes.core.designsystem.theme.ChromeDensity
+import org.samesame.notes.core.designsystem.theme.DesktopDefaultChromeDensity
+import org.samesame.notes.core.designsystem.theme.ProvideChromeDensity
+import org.samesame.notes.core.designsystem.tooltip.LocalTooltipWarmth
+import org.samesame.notes.core.designsystem.tooltip.TooltipWarmth
 
 /** The gallery's pages; the PNG export writes one file per page and theme. */
 enum class GalleryPage(val title: String) {
@@ -72,13 +82,27 @@ enum class GalleryPage(val title: String) {
     Tokens("Density, shapes, motion"),
     Components("Components"),
     Icons("Icons"),
+    // U1 desktop foundation
+    Density("Chrome density: Touch, Compact, Comfortable"),
+    Interaction("Hover, pressed, selected, focus"),
+    Menus("Context menus"),
+    Popovers("Tooltips, icon buttons, dialogs"),
+    Panes("Adaptive panes"),
+    Loading("Skeletons, drop targets, status pills"),
+    Commands("Commands and keymap"),
+    Playground("Playground (live)"),
 }
 
-/** Window mode: every page in one scrolling column, with a Light/Dark switch. */
+/**
+ * Window mode: every page in one scrolling column (the live playground first), with Light/Dark, density and
+ * reduce-motion switches.
+ */
 @Composable
 fun GalleryWindowContent() {
     var dark by remember { mutableStateOf(false) }
-    SameSameTheme(darkTheme = dark) {
+    var density by remember { mutableStateOf(DesktopDefaultChromeDensity) }
+    var reduceMotion by remember { mutableStateOf(false) }
+    GalleryChrome(dark, density, reduceMotion) {
         val colors = SameSameTheme.colors
         Column(Modifier.fillMaxSize().background(colors.background)) {
             Row(
@@ -86,12 +110,38 @@ fun GalleryWindowContent() {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Design system gallery", style = SameSameText.ToolbarTitle, color = colors.textPrimary, modifier = Modifier.weight(1f))
+                ChromeDensity.entries.forEach { d ->
+                    GalleryButton(if (d == density) "• ${d.name}" else d.name, { density = d })
+                    Spacer(Modifier.width(8.dp))
+                }
+                Spacer(Modifier.width(16.dp))
+                Text("Reduce motion", style = SameSameText.ListBody, color = colors.textSecondary)
+                Spacer(Modifier.width(12.dp))
+                AppSwitch(reduceMotion, { reduceMotion = it })
+                Spacer(Modifier.width(24.dp))
                 Text("Dark", style = SameSameText.ListBody, color = colors.textSecondary)
                 Spacer(Modifier.width(12.dp))
                 AppSwitch(dark, { dark = it })
             }
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                GalleryPage.entries.forEach { GalleryPageContent(it) }
+                GalleryPageContent(GalleryPage.Playground)
+                GalleryPage.entries.filter { it != GalleryPage.Playground }.forEach { GalleryPageContent(it) }
+            }
+        }
+    }
+}
+
+/** Theme + the desktop composition locals every gallery page runs under (also used by the PNG export). */
+@Composable
+fun GalleryChrome(dark: Boolean, density: ChromeDensity = DesktopDefaultChromeDensity, reduceMotion: Boolean = false, content: @Composable () -> Unit) {
+    val modality = remember { InputModalityState() }
+    val warmth = remember { TooltipWarmth() }
+    SameSameTheme(darkTheme = dark) {
+        ProvideChromeDensity(density) {
+            ProvideDesktopMotion(reduceMotion) {
+                CompositionLocalProvider(LocalInputModality provides modality, LocalTooltipWarmth provides warmth) {
+                    Box(Modifier.trackInputModality(modality)) { content() }
+                }
             }
         }
     }
@@ -114,12 +164,20 @@ fun GalleryPageContent(page: GalleryPage) {
             GalleryPage.Tokens -> TokensPage()
             GalleryPage.Components -> ComponentsPage()
             GalleryPage.Icons -> IconsPage()
+            GalleryPage.Density -> DensityPage()
+            GalleryPage.Interaction -> InteractionPage()
+            GalleryPage.Menus -> MenusPage()
+            GalleryPage.Popovers -> PopoversPage()
+            GalleryPage.Panes -> PanesPage()
+            GalleryPage.Loading -> LoadingPage()
+            GalleryPage.Commands -> CommandsPage()
+            GalleryPage.Playground -> PlaygroundPage()
         }
     }
 }
 
 @Composable
-private fun Section(title: String, content: @Composable () -> Unit) {
+internal fun Section(title: String, content: @Composable () -> Unit) {
     Text(title, style = SameSameText.ListTitle, color = SameSameTheme.colors.accent, modifier = Modifier.padding(top = 12.dp, bottom = 8.dp))
     content()
 }

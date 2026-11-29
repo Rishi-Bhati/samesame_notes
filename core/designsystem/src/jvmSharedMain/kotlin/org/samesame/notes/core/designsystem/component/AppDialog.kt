@@ -29,6 +29,8 @@ import org.samesame.notes.core.designsystem.theme.SameSameTheme
 /**
  * One UI style dialog: rounded dark sheet, optional bold title, and a row of borderless bold
  * buttons separated by a thin divider. With [atBottom] the sheet sits at the bottom of the screen.
+ * Where [LocalDialogStyle] is [DialogStyle.Centred] (the desktop default) it is shown as [DesktopAppDialog] instead
+ * ([atBottom] is ignored there).
  */
 @Composable
 fun AppDialog(
@@ -42,8 +44,14 @@ fun AppDialog(
     confirmEnabled: Boolean = true,
     /** The dismiss button's action; by default the same as [onDismissRequest] (outside tap and system Back). */
     onDismissClick: () -> Unit = onDismissRequest,
+    /** Desktop only: Enter presses the dismiss button instead of confirm (Android has no Enter default). */
+    destructive: Boolean = false,
     content: @Composable () -> Unit = {},
 ) {
+    if (LocalDialogStyle.current == DialogStyle.Centred) {
+        DesktopAppDialog(onDismissRequest, dismissLabel, confirmLabel, onConfirm, modifier, title, confirmEnabled, onDismissClick, destructive, content)
+        return
+    }
     val colors = SameSameTheme.colors
     Dialog(onDismissRequest = onDismissRequest, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         DialogWindowSetup(atBottom)
@@ -71,7 +79,7 @@ fun AppDialog(
 }
 
 @Composable
-private fun DialogButtonRow(modifier: Modifier, content: @Composable () -> Unit) {
+internal fun DialogButtonRow(modifier: Modifier, content: @Composable () -> Unit) {
     Layout(content, modifier) { measurables, constraints ->
         val total = constraints.maxWidth
         val (left, divider, right) = measurables
