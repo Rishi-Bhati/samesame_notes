@@ -79,5 +79,10 @@ include(":platform:api")
 include(":platform:android")
 include(":platform:desktop")
 
+// Native (Rust) pieces, each behind an api module (desktop-app.md 3a, 4a)
+include(":native:probe-api")
+include(":native:probe-rust")
+include(":native:probe-kotlin")
+
 include(":desktop:gallery")
 include(":desktop:app")

@@ -26,6 +26,9 @@ fun main(args: Array<String>) {
     if (args.firstOrNull() == NoteSmokeCheck.FLAG) {
         exitProcess(NoteSmokeCheck(graph.files).run(args.drop(1), System.out, System.err))
     }
+    if (args.firstOrNull() == SmokeNativeCheck.FLAG) {
+        exitProcess(SmokeNativeCheck(graph).run(System.out, System.err))
+    }
     if (args.firstOrNull() == GalleryPng.FLAG) {
         exitProcess(GalleryPng.run(args.drop(1), System.out, System.err))
     }

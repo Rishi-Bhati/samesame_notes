@@ -47,7 +47,7 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates curl git unzip tar gzip zstd \
-            rpm fakeroot binutils file \
+            rpm fakeroot binutils file build-essential \
             libgl1 libx11-6 libxext6 libxrender1 libxtst6 libxi6 libfontconfig1 libfreetype6 libstdc++6 zlib1g
 
       - name: Check out repository
@@ -65,8 +65,20 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # Rust for the native crates (native/, built by the samesame.rust.library convention). The container runs as root,
+      # so rustup needs no sudo; the toolchain version is pinned in native/rust-toolchain.toml.
+      - name: Set up Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          cd native && "$HOME/.cargo/bin/rustup" toolchain install
+          "$HOME/.cargo/bin/cargo" --version
+
       - name: Desktop tests
-        run: ./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :core:commands:test :platform:desktop:test :desktop:gallery:test :desktop:app:test
+        run: ./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :core:commands:test :platform:desktop:test :desktop:gallery:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test
+
+      - name: Native crates tests
+        run: cd native && cargo test --release -j 2
 
       - name: Build packages (JBR 21, deb, rpm, AppImage)
         run: ./gradlew :desktop:app:createDistributable :desktop:app:packageDeb :desktop:app:packageRpm :desktop:app:packageAppImage
@@ -99,6 +111,19 @@ jobs:
             | grep -oE "GLIBC_[0-9.]+" | sort -uV | tail -n 1)
           echo "max over app image: $MAX"
           [ "$(printf "%s\nGLIBC_2.31\n" "$MAX" | sort -V | tail -n 1)" = "GLIBC_2.31" ]
+
+          # Rust native libraries (loaded from the jar by our own loader): same glibc floor, and the packaged
+          # launcher plus the AppImage must load them (falls back to Kotlin otherwise, which --smoke-native rejects).
+          SO=native/target/release/libss_probe.so
+          echo "libss_probe.so: $(objdump -T "$SO" | grep -oE "GLIBC_[0-9.]+" | sort -uV | tail -n 1)"
+          NMAX=$(objdump -T "$SO" | grep -oE "GLIBC_[0-9.]+" | sort -uV | tail -n 1)
+          [ "$(printf "%s\nGLIBC_2.31\n" "$NMAX" | sort -V | tail -n 1)" = "GLIBC_2.31" ]
+          desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes --smoke-native | tee smoke-native.txt
+          grep -q "^native: OK$" smoke-native.txt
+          grep -q "^bound: rust$" smoke-native.txt
+          APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE" --smoke-native | tee smoke-native-appimage.txt
+          grep -q "^native: OK$" smoke-native-appimage.txt
+          grep -q "^bound: rust$" smoke-native-appimage.txt
 
       - name: Design-system gallery (headless PNGs of tokens, type, components, icons, desktop components, keymap; light and dark, 100 % and 150 %)
         run: desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes --gallery-png "$GITHUB_WORKSPACE/gallery"

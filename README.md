@@ -303,7 +303,15 @@ name to that file and use `OuiIcon.<Name>`.
 ./gradlew :desktop:app:createDistributable                       # self-contained app image with bundled JBR 21
 ./gradlew :desktop:app:packageDeb :desktop:app:packageRpm        # needs dpkg-deb / rpmbuild (built in CI)
 ./gradlew :desktop:app:packageAppImage                           # Linux x86_64 AppImage (downloads pinned appimagetool)
+./gradlew :desktop:app:run --args="--smoke-native"               # Rust (JNI) and Kotlin BLAKE3 agree; prints which one the app bound
 ```
+
+Native (Rust) pieces live in the Cargo workspace `native/` (toolchain pinned in `native/rust-toolchain.toml`, needs
+`cargo` and a C compiler). Each sits behind an `*-api` Kotlin interface with a pure-Kotlin fallback, wired only in
+`DesktopGraph`; a missing or failing library falls back and never crashes the app (`-Dsamesame.native.disable=true`
+forces the fallback). The `samesame.rust.library` convention builds a crate with cargo and bundles the `.so` into the
+module's jar, and `NativeLibraryLoader` extracts and loads it. Linux x86-64 only for now. `cargo test` in `native/`
+runs the Rust tests.
 
 ### Dependencies
 
@@ -355,7 +363,9 @@ feature/widgets      Home screen widgets: note creator, note, notes, and quick c
 platform/api         Platform service interfaces (app dirs, file access, FileRef, KeyVault, DeviceClock, ReduceMotionSource)
 platform/android     Android implementations of platform/api (Keystore, content Uris, app dirs)
 platform/desktop     Desktop implementations of platform/api
-desktop/app          Desktop app (Compose Multiplatform): window, wiring, --smoke/--smoke-note checks
+native/probe-api     ContentHasher interface (+ contract tests) for the Rust foundation probe
+native/probe-rust    Rust (JNI) ContentHasher over native/ss_probe, library loader; native/probe-kotlin is the fallback
+desktop/app          Desktop app (Compose Multiplatform): window, wiring, --smoke/--smoke-note/--smoke-native checks
 desktop/gallery      Design-system gallery window and headless PNG export (opened by desktop/app --gallery)
 ```
 
