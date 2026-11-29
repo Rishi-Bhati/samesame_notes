@@ -38,8 +38,6 @@ import org.samesame.notes.core.export.ExportSource
 import org.samesame.notes.core.export.ExportTarget
 import org.samesame.notes.core.export.NoteExportEngine
 import org.samesame.notes.nativeprobe.api.ContentHasher
-import org.samesame.notes.nativeprobe.kotlin.KotlinContentHasher
-import org.samesame.notes.nativeprobe.rust.RustContentHasher
 import org.samesame.notes.platform.api.AppDirs
 import org.samesame.notes.platform.api.DeviceClock
 import org.samesame.notes.platform.api.FileAccess
@@ -73,12 +71,8 @@ class DesktopGraph(
         NoteDocumentStore(NoteStoreDirs.forAppDirs(appDirs))
     }
 
-    val contentHasher: ContentHasher by lazy {
-        runCatching { RustContentHasher() }.getOrElse {
-            System.err.println("native hasher unavailable, using Kotlin: ${it.message}")
-            KotlinContentHasher()
-        }
-    }
+    /** BLAKE3 content hash: the Rust implementation when it loads, else pure Kotlin (never crashes the app). */
+    val contentHasher: ContentHasher by lazy { ContentHasherSelection.select() }
 
     private val databaseLazy = lazy { SameSameDatabases.desktopDatabase(appDirs) }
 
