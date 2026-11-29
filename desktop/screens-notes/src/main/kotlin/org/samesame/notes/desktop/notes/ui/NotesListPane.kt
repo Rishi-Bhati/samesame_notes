@@ -142,7 +142,9 @@ fun NotesListHeader(c: NotesController, onPickPdfs: () -> Unit, modifier: Modifi
             subtitle.orEmpty(), style = LocalTextStyle.current.merge(TextStyle(fontSize = tokens.caption)), color = colors.textSecondary,
             modifier = Modifier.height(18.dp),
         )
-        if (!state.isTrash) SortRow(c, state)
+        // Short windows (under 560 dp) hide the sort row (desktop-ux.md 1).
+        val windowHeight = with(androidx.compose.ui.platform.LocalDensity.current) { androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height.toDp() }
+        if (!state.isTrash && (windowHeight == 0.dp || windowHeight >= 560.dp)) SortRow(c, state)
     }
 }
 
@@ -156,6 +158,10 @@ private fun TextButton(label: String, onClick: () -> Unit) {
         modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
     )
 }
+
+/** The ⋮ More options button with its menu (also used by the Narrow header). */
+@Composable
+internal fun NarrowOverflow(c: NotesController) = OverflowButton(c)
 
 @Composable
 private fun OverflowButton(c: NotesController) {
@@ -531,7 +537,7 @@ private fun SearchResults(c: NotesController, query: String) {
                 val look = ItemLook(selecting = false, selected = false, focused = hasFocus && i == focusIndex)
                 val callbacks = remember(note.id) { ItemCallbacks { action, _ -> if (action == org.samesame.notes.core.designsystem.interaction.ItemPointerAction.DoubleClick) c.openNote(note.id, inWindow = true) else c.openSearchResult(note) } }
                 Box(Modifier.padding(bottom = 6.dp)) {
-                    NoteSimpleRow(note, look, callbacks, title, NotesText.timeLabel(note.modifiedAt, now), query = query)
+                    SearchResultRow(note, look, callbacks, title, NotesText.timeLabel(note.modifiedAt, now), query)
                 }
             }
         }

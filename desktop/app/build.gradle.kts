@@ -6,6 +6,9 @@ plugins {
 dependencies {
     implementation(projects.core.designsystem)
     implementation(projects.desktop.gallery)
+    implementation(projects.desktop.strings)
+    implementation(projects.desktop.screensNotes)
+    implementation(projects.core.exportApi)
     implementation(projects.core.ink)
     implementation(projects.core.document)
     implementation(projects.core.database)

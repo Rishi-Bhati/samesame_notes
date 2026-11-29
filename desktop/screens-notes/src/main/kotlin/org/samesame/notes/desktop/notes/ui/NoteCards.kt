@@ -312,3 +312,40 @@ private fun SelectionFade(selecting: Boolean, content: @Composable (Modifier) ->
     val alpha = animateFloatAsState(if (selecting) 1f else 0f, tween(motion.hoverOutMs * 2), label = "selectionFade")
     if (selecting || alpha.value > 0f) content(Modifier.graphicsLayer { this.alpha = alpha.value })
 }
+
+/** A search result (desktop-ux.md 2.3): title and a body snippet with the query highlighted, and the date. */
+@Composable
+fun SearchResultRow(note: Note, look: ItemLook, callbacks: ItemCallbacks, title: String, time: String, query: String, modifier: Modifier = Modifier) {
+    val colors = SameSameTheme.colors
+    val tokens = LocalChromeTokens.current
+    val base = LocalTextStyle.current
+    val snippet = remember(note.previewText, query) { if (note.isLocked) "" else snippetAround(note.previewText, query) }
+    Column(modifier.fillMaxWidth().item(look, callbacks, RoundedCornerShape(8.dp), title).padding(horizontal = 6.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (note.isLocked) Icon(AppIcons.Lock, null, tint = colors.textSecondary, modifier = Modifier.padding(end = 6.dp).size(14.dp))
+            Text(
+                rememberHighlight(title, query, colors.highlight),
+                style = base.merge(SameSameText.ListTitle).merge(TextStyle(fontSize = tokens.listTitle)), color = colors.textPrimary,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(time, style = base.merge(SameSameText.CardDate).merge(TextStyle(fontSize = tokens.cardDate)), color = colors.textSecondary, modifier = Modifier.padding(start = 8.dp))
+        }
+        if (snippet.isNotBlank()) {
+            Text(
+                rememberHighlight(snippet, query, colors.highlight),
+                style = base.merge(SameSameText.ListBody).merge(TextStyle(fontSize = tokens.listBody)), color = colors.textSecondary,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+    }
+}
+
+/** The part of [text] around the first match of [query]'s first word (whole text when it does not occur). */
+fun snippetAround(text: String, query: String, before: Int = 40): String {
+    val flat = text.replace(Regex("\\s+"), " ").trim()
+    val word = query.trim().split(Regex("\\s+")).firstOrNull().orEmpty()
+    val at = if (word.isEmpty()) -1 else flat.indexOf(word, ignoreCase = true)
+    if (at <= before) return flat
+    val start = flat.lastIndexOf(' ', at - before).takeIf { it >= 0 }?.plus(1) ?: (at - before)
+    return "…" + flat.substring(start)
+}

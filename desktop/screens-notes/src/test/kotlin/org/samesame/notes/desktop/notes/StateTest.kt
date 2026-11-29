@@ -9,6 +9,7 @@ import org.samesame.notes.core.model.NoteId
 import org.samesame.notes.core.model.PageMode
 import org.samesame.notes.desktop.notes.state.WindowViewState
 import org.samesame.notes.desktop.notes.ui.NotesText
+import org.samesame.notes.desktop.notes.ui.snippetAround
 import org.samesame.notes.desktop.notes.ui.visibleTree
 import org.samesame.notes.desktop.strings.ResourceStringTable
 import org.samesame.notes.platform.api.WindowRecord
@@ -90,5 +91,17 @@ class NotesTextTest {
         assertThat(NotesText.timeLabel(now - 30 * day, now, Locale.ENGLISH)).doesNotContain(":")
         assertThat(NotesText.daysLabel(s, 1)).isEqualTo("1 day")
         assertThat(NotesText.daysLabel(s, 12)).isEqualTo("12 days")
+    }
+}
+
+class SnippetTest {
+    @Test fun snippetStartsNearTheMatch() {
+        val text = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore Travel et dolore"
+        val snip = snippetAround(text, "travel")
+        assertThat(snip).startsWith("…")
+        assertThat(snip).contains("Travel")
+        assertThat(snip.length).isLessThan(text.length)
+        assertThat(snippetAround("short\nTravel note", "travel")).isEqualTo("short Travel note")
+        assertThat(snippetAround("no match here", "zzz")).isEqualTo("no match here")
     }
 }

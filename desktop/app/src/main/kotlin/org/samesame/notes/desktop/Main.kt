@@ -32,6 +32,8 @@ import kotlin.system.exitProcess
  * - `--smoke-native`: loads the Rust probe and checks the content hasher, exits (0 = ok);
  * - `--smoke-window`: renders the window shells headlessly and checks layouts, menus, F6 order and window-state
  *   restore, exits (0 = ok);
+ * - `--smoke-list`: drives the notes list screens (keyboard, selection, commands, Recycle bin, drop, search) over
+ *   seeded sample notes in a temp data dir and renders them headlessly, prints `list: OK`, exits (0 = ok);
  * - `--gallery`: opens the design-system gallery window (tokens, type, components, icons; light/dark switch);
  * - `--gallery-png <dir>`: renders the gallery pages and the window shells in light and dark to PNGs, exits.
  */
@@ -42,9 +44,11 @@ fun main(args: Array<String>) {
         FeaturesSmokeCheck.FLAG -> exitProcess(FeaturesSmokeCheck(DesktopGraph.create().files).run(args.drop(1), System.out, System.err))
         SmokeNativeCheck.FLAG -> exitProcess(SmokeNativeCheck(DesktopGraph.create()).run(System.out, System.err))
         WindowSmokeCheck.FLAG -> exitProcess(WindowSmokeCheck.run(System.out, System.err))
+        ListSmokeCheck.FLAG -> exitProcess(ListSmokeCheck.run(System.out, System.err))
         GalleryPng.FLAG -> {
             val code = GalleryPng.run(args.drop(1), System.out, System.err)
-            exitProcess(if (code != 0) code else ShellPng.run(args.drop(1), System.out, System.err))
+            val shell = if (code != 0) code else ShellPng.run(args.drop(1), System.out, System.err)
+            exitProcess(if (shell != 0) shell else NotesPng.run(args.drop(1), System.out, System.err))
         }
         GALLERY_FLAG -> {
             application {

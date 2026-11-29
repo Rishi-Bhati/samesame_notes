@@ -120,7 +120,10 @@ fun NarrowNotes(c: NotesController, modifier: Modifier = Modifier, note: (@Compo
                             ChromeIconButton(AppIcons.PdfAdd, s.string(Res.string.feature_notes_import_pdf), c::pickPdfFiles)
                             if (!state.isEmptyList) {
                                 ChromeIconButton(AppIcons.Search, s.string(Res.string.feature_notes_search), { searching = true })
+                                NarrowOverflow(c)
                             }
+                        } else if (!state.selecting && !state.isEmptyList) {
+                            NarrowOverflow(c)
                         }
                     },
                     floatingActionButton = {

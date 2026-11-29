@@ -61,7 +61,7 @@ jobs:
           cargo --version
 
       - name: Desktop tests
-        run: ./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :feature:lock:desktopTest :feature:share:desktopTest :feature:notes:desktopTest :feature:textdoc:desktopTest :feature:files:desktopTest :feature:settings:desktopTest :core:commands:test :platform:desktop:test :desktop:gallery:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test
+        run: ./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :feature:lock:desktopTest :feature:share:desktopTest :feature:notes:desktopTest :feature:textdoc:desktopTest :feature:files:desktopTest :feature:settings:desktopTest :core:commands:test :platform:desktop:test :desktop:strings:test :desktop:screens-notes:test :desktop:gallery:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test
 
   desktop-linux:
     name: Desktop (Linux x64)
@@ -158,8 +158,11 @@ jobs:
           desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes \
             --smoke-features "$GITHUB_WORKSPACE/core/document/src/desktopTest/resources/fixtures/ssnote/sample.ssnote" | tee smoke-features.txt
           grep -q "^features: OK$" smoke-features.txt
+          # Notes list screens (U3) without a display: keyboard, selection, list commands, Recycle bin, drop, search, render.
+          desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes --smoke-list | tee smoke-list.txt
+          grep -q "^list: OK$" smoke-list.txt
 
-      - name: Design-system gallery and window shells (headless PNGs of tokens, type, components, icons, desktop components, keymap, main/settings/note/quick-note windows; light and dark, 100 % and 150 %)
+      - name: Design-system gallery and window shells (headless PNGs of tokens, type, components, icons, desktop components, keymap, main/settings/note/quick-note windows, notes list/sidebar/search/trash; light and dark, 100 % and 150 %)
         run: desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes --gallery-png "$GITHUB_WORKSPACE/gallery"
 
       - name: Upload gallery
