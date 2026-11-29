@@ -200,3 +200,4 @@ samesame-kmp-library = { id = "samesame.kmp.library" }
 samesame-kmp-room = { id = "samesame.kmp.room" }
 samesame-kmp-compose = { id = "samesame.kmp.compose" }
 samesame-desktop-application = { id = "samesame.desktop.application" }
+samesame-desktop-library = { id = "samesame.desktop.library" }

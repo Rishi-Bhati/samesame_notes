@@ -90,6 +90,12 @@ object SameSameMotion {
     const val TitleFadeK = 2.5f
     const val SubtitleFadeK = 4.5f
     const val TitleParallax = 0.63f
+
+    /** Desktop timings (desktop-ux.md 5.8); Android and the Narrow phone flow keep the values above. */
+    val Desktop: DesktopMotion = DesktopMotion()
+
+    /** Desktop timings with the OS "reduce motion" setting on. */
+    val DesktopReduced: DesktopMotion = Desktop.reduced()
 }
 
 /** Scale-and-fade enter/exit of a popup, panel or floating button. All fields in ms. */
@@ -105,6 +111,8 @@ class PopupMotion(
     val exitAlphaEasing: Easing,
     /** Scale pivot; the top end corner for menus. */
     val origin: TransformOrigin,
+    /** Scale the exit animates to; by default back to [startScale]. Desktop menus fade out at full size. */
+    val exitScale: Float = startScale,
 ) {
     companion object {
         /** Toolbar overflow menu: 80% to 100% over 350 ms, alpha 200 ms; leaves in 200 ms. Pivot top end. */
@@ -162,6 +170,8 @@ fun MotionPopup(
     val exited = rememberUpdatedState(onExited)
     LaunchedEffect(visible) {
         if (visible) {
+            // A motion that exits at another scale than it enters from starts each show from its start scale.
+            if (!composed && motion.exitScale != motion.startScale) scale.snapTo(motion.startScale)
             composed = true
             coroutineScope {
                 launch { scale.animateTo(1f, tween(motion.enterScaleMs, easing = motion.enterScaleEasing)) }
@@ -169,7 +179,7 @@ fun MotionPopup(
             }
         } else if (composed) {
             coroutineScope {
-                launch { scale.animateTo(motion.startScale, tween(motion.exitScaleMs, easing = motion.exitScaleEasing)) }
+                launch { scale.animateTo(motion.exitScale, tween(motion.exitScaleMs, easing = motion.exitScaleEasing)) }
                 launch { alpha.animateTo(0f, tween(motion.exitAlphaMs, easing = motion.exitAlphaEasing)) }
             }
             composed = false

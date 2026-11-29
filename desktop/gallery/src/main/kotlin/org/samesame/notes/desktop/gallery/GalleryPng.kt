@@ -11,13 +11,13 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.use
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Surface
-import org.samesame.notes.core.designsystem.theme.SameSameTheme
 import java.io.File
 import java.io.PrintStream
 
 /**
  * `--gallery-png <dir>`: renders every gallery page in light and dark headlessly (Compose `ImageComposeScene`, no
- * window or display needed) to `<dir>/<page>-<light|dark>.png`. Exit code 0 = all written.
+ * window or display needed) at 100 % to `<dir>/<page>-<light|dark>.png` and at 150 % to
+ * `<dir>/<page>-<light|dark>@150.png` (same layout in dp, 1.5x the pixels). Exit code 0 = all written.
  */
 object GalleryPng {
     const val FLAG = "--gallery-png"
@@ -43,19 +43,29 @@ object GalleryPng {
         }
     }
 
+    /** Scales written for each page and theme, with their file-name suffix. */
+    val SCALES: List<Pair<Float, String>> = listOf(1f to "", 1.5f to "@150")
+
     fun render(dir: File, pages: List<GalleryPage> = GalleryPage.entries): List<File> =
         pages.flatMap { page ->
-            listOf(false, true).map { dark ->
-                val file = File(dir, "${page.name.lowercase()}-${if (dark) "dark" else "light"}.png")
-                file.writeBytes(renderPng { SameSameTheme(darkTheme = dark) { GalleryPageContent(page) } })
-                file
+            SCALES.flatMap { (scale, suffix) ->
+                listOf(false, true).map { dark ->
+                    val file = File(dir, "${page.name.lowercase()}-${if (dark) "dark" else "light"}$suffix.png")
+                    file.writeBytes(
+                        renderPng(width = (WIDTH * scale).toInt(), density = scale) {
+                            GalleryChrome(dark) { GalleryPageContent(page) }
+                        },
+                    )
+                    file
+                }
             }
         }
 
     /** Renders [content] at [WIDTH] px wide (density 1), cropped to the height it lays out (at most [MAX_HEIGHT]). */
     fun renderPng(width: Int = WIDTH, density: Float = 1f, content: @Composable () -> Unit): ByteArray {
-        var contentHeight = MAX_HEIGHT
-        return ImageComposeScene(width, MAX_HEIGHT, Density(density)) {
+        val maxHeight = (MAX_HEIGHT * density).toInt()
+        var contentHeight = maxHeight
+        return ImageComposeScene(width, maxHeight, Density(density)) {
             Box(Modifier.wrapContentHeight(Alignment.Top, unbounded = true).onSizeChanged { contentHeight = it.height }) { content() }
         }.use { scene ->
             // Fonts resolve on a background dispatcher: let frames run until they land before the final image.
@@ -66,7 +76,7 @@ object GalleryPng {
                 Thread.sleep(SETTLE_MS)
             }
             val full = scene.render(t)
-            val height = contentHeight.coerceIn(1, MAX_HEIGHT)
+            val height = contentHeight.coerceIn(1, maxHeight)
             val surface = Surface.makeRasterN32Premul(width, height)
             surface.canvas.drawImage(full, 0f, 0f)
             surface.makeImageSnapshot().encodeToData(EncodedImageFormat.PNG)?.bytes ?: error("PNG encoding failed")

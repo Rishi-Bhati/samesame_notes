@@ -17,3 +17,12 @@ internal expect fun DialogWindowSetup(atBottom: Boolean)
 /** The screen (Android: `Configuration.screenWidthDp/screenHeightDp`) or, on desktop, the window, in whole dp. */
 @Composable
 internal expect fun screenSizeDp(): IntSize
+
+/** True on macOS, where the "primary" modifier is Cmd (Ctrl elsewhere). Android: false. */
+internal expect val platformIsMac: Boolean
+
+/** Left-right resize cursor for splitters (desktop: the AWT E-resize cursor; Android: the default pointer). */
+internal expect val horizontalResizePointerIcon: androidx.compose.ui.input.pointer.PointerIcon
+
+/** How [AppDialog] presents itself by default: Android's bottom/centre sheet window, desktop's centred card. */
+internal expect val platformDialogStyle: DialogStyle
