@@ -102,7 +102,7 @@ class LiveLine internal constructor(
     val startState: Int,
     val endState: Int,
     val kind: Int,
-    internal val tokens: IntArray,
+    val tokens: IntArray,
     val prefixEnd: Int,
 ) {
     val tokenCount: Int get() = tokens.size / 3

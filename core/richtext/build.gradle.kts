@@ -9,14 +9,9 @@ android {
 
 dependencies {
     api(projects.core.model)
+    // The shared half (geometry, pagination, Markdown, math, link detection; same packages), also used by the desktop.
+    api(projects.core.richtextCommon)
     implementation(projects.core.designsystem)
-    // Markdown (CommonMark + GFM tables, strikethrough, autolinks, task lists). Heading anchors are not needed: the
-    // preview never links to a heading id.
-    api(libs.commonmark.core)
-    implementation(libs.commonmark.ext.gfm.tables)
-    implementation(libs.commonmark.ext.gfm.strikethrough)
-    implementation(libs.commonmark.ext.autolink)
-    implementation(libs.commonmark.ext.task.list.items)
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.ui)
 

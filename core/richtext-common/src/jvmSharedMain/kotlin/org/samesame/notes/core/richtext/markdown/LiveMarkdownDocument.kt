@@ -231,7 +231,7 @@ class LiveMarkdownDocument private constructor(text: String, private val lines: 
         }
 
         /** A link destination without its `<...>` and title. */
-        internal fun destination(raw: String): String {
+        fun destination(raw: String): String {
             val t = raw.trim()
             if (t.startsWith("<")) {
                 val close = t.indexOf('>')

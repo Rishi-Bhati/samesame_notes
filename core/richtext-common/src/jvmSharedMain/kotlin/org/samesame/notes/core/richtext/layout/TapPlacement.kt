@@ -6,7 +6,7 @@ package org.samesame.notes.core.richtext.layout
  * The reference does not create a text box there: it extends the flowing body with empty lines down to the tapped
  * line and puts the caret at the end of the body. This is pure so the page/line arithmetic is testable on the JVM.
  */
-internal object TapPlacement {
+object TapPlacement {
 
     /** Safety guard for broken geometry; a real tap never needs this many lines. */
     private const val MAX_LINES = 100_000
@@ -65,7 +65,7 @@ internal object TapPlacement {
      * (unless it already starts the page). Lines are simulated with [lineHeight]; the caller verifies the result on
      * the real layout and settles the last line.
      */
-    internal fun lineFeeds(
+    fun lineFeeds(
         geometry: TextPageGeometry,
         pagination: Pagination,
         lines: LineMetrics,

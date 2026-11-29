@@ -30,23 +30,23 @@ import kotlin.math.abs
  * drawing has the room the characters take.
  */
 class LiveMarkdownStyle(val colors: SameSameColors) {
-    internal val hidden = SpanStyle(color = Color.Transparent, fontSize = 0.01.em, letterSpacing = 0.em)
+    val hidden = SpanStyle(color = Color.Transparent, fontSize = 0.01.em, letterSpacing = 0.em)
     internal val transparent = SpanStyle(color = Color.Transparent)
-    internal val marker = SpanStyle(color = colors.textTertiary)
-    internal val headings = HeadingScale.map { SpanStyle(fontSize = it.em, fontWeight = FontWeight.Bold) }
-    internal val bold = SpanStyle(fontWeight = FontWeight.Bold)
-    internal val italic = SpanStyle(fontStyle = FontStyle.Italic)
-    internal val code = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 0.9.em, background = colors.card)
-    internal val link = SpanStyle(color = colors.accent, textDecoration = TextDecoration.Underline)
+    val marker = SpanStyle(color = colors.textTertiary)
+    val headings = HeadingScale.map { SpanStyle(fontSize = it.em, fontWeight = FontWeight.Bold) }
+    val bold = SpanStyle(fontWeight = FontWeight.Bold)
+    val italic = SpanStyle(fontStyle = FontStyle.Italic)
+    val code = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 0.9.em, background = colors.card)
+    val link = SpanStyle(color = colors.accent, textDecoration = TextDecoration.Underline)
     internal val imageAlt = SpanStyle(color = colors.textSecondary, fontStyle = FontStyle.Italic)
-    internal val quoteText = SpanStyle(color = colors.textSecondary)
-    internal val ordered = SpanStyle(color = colors.textSecondary)
+    val quoteText = SpanStyle(color = colors.textSecondary)
+    val ordered = SpanStyle(color = colors.textSecondary)
     // No TextDecoration.LineThrough here: Android keeps one decoration per character run and a later underline (a
     // link, or the keyboard's composing underline) switches the strike off. Strikes are drawn instead
     // ([drawLiveStrikes]).
     internal val taskDoneText = SpanStyle(color = colors.textSecondary)
-    internal val codeBlock = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 0.85.em)
-    internal val table = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 0.9.em)
+    val codeBlock = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 0.85.em)
+    val table = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 0.9.em)
     internal val tableSyntax = SpanStyle(color = colors.textTertiary)
 
     companion object {
@@ -123,13 +123,13 @@ class LiveDecorations internal constructor(
     /** Offsets of bullet characters. */
     internal val bullets: IntArray,
     /** Offset of a task box's `[` and 1 for done, 0 for open, in pairs. */
-    internal val tasks: IntArray,
+    val tasks: IntArray,
     /** Offset of a `>` and the end of its line, in pairs. */
-    internal val quotes: IntArray,
+    val quotes: IntArray,
     /** First and last offset of a fenced code block, in pairs. */
     internal val codeBlocks: IntArray,
     /** Start offsets of rule lines. */
-    internal val rules: IntArray,
+    val rules: IntArray,
     /** Struck-through ranges: start, end and 1 for a done task's text (softer colour), 0 for `~~text~~`. */
     internal val strikes: IntArray,
 ) {
