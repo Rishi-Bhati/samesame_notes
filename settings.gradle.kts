@@ -89,6 +89,8 @@ include(":platform:desktop")
 include(":native:probe-api")
 include(":native:probe-rust")
 include(":native:probe-kotlin")
+include(":native:search-api")
+include(":native:search-kotlin")
 
 include(":desktop:gallery")
 include(":desktop:app")
