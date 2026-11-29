@@ -65,6 +65,7 @@ include(":core:files")
 include(":core:commands")
 
 include(":feature:notes")
+include(":feature:notes-android")
 include(":feature:composer")
 include(":feature:settings")
 include(":feature:lock")
