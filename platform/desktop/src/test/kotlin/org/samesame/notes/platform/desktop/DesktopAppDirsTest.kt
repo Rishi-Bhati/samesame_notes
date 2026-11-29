@@ -14,6 +14,17 @@ class DesktopAppDirsTest {
     }
 
     @Test
+    fun linuxConfigAndRuntimeDirs() {
+        val env = mapOf("XDG_CONFIG_HOME" to "/cfg", "XDG_RUNTIME_DIR" to "/run/user/1000")
+        val set = DesktopAppDirs.forCurrentOs("Linux", "/home/u") { env[it] }
+        assertThat(set.configDir).isEqualTo("/cfg/samesame")
+        assertThat(set.runtimeDir).isEqualTo("/run/user/1000/samesame")
+        val bare = DesktopAppDirs.forCurrentOs("Linux", "/home/u") { null }
+        assertThat(bare.configDir).isEqualTo("/home/u/.config/samesame")
+        assertThat(bare.runtimeDir).isEqualTo("/home/u/.cache/samesame/run")
+    }
+
+    @Test
     fun macAndWindows() {
         assertThat(DesktopAppDirs.forCurrentOs("Mac OS X", "/Users/u") { null }.dataDir)
             .isEqualTo("/Users/u/Library/Application Support/SameSame")
