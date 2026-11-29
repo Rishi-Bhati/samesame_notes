@@ -300,6 +300,8 @@ name to that file and use `OuiIcon.<Name>`.
 ./gradlew :desktop:app:run --args="--smoke-window"               # main-window shell headless: layouts, menus, F6, window state
 ./gradlew :desktop:app:run --args="--smoke /abs/path/page.ink"   # decode an ink page with the shared core and exit
 ./gradlew :desktop:app:run --args="--smoke-note /abs/path/note.ssnote"   # note + catalog DB + repositories (temp dir)
+./gradlew :desktop:app:run --args="--smoke-render /abs/path/note.ssnote /abs/out"   # ink renderer: pen families + note pages, light/dark PNGs
+./gradlew :core:render-skia:test -PrecordGoldens=true             # re-record the ink golden images after an intended change
 ./gradlew :desktop:app:run --args="--gallery"                    # design-system gallery window (theme, density, reduce motion, live playground)
 ./gradlew :desktop:app:run --args="--gallery-png /abs/out/dir"   # gallery pages + window shells as PNGs, light/dark, 100/150 %, no window
 ./gradlew :desktop:app:createDistributable                       # self-contained app image with bundled JBR 21
@@ -353,15 +355,20 @@ core/commands        Commands, contexts, per-OS default keymap and chord labels 
 core/database        Room catalog: notes, nested folders, tags, FTS search index
 core/document        Note bundle format (.ssnote) and the atomic file store
 core/ink             Pen catalog, brushes, stroke codec, erasers, lasso and transforms
-core/richtext        Rich text engine: lists, checklists, pagination, selection, IME, Markdown parser and live formatting
+core/richtext        Rich text editor on Android: spans, text drawing, selection, IME (re-exports core/richtext-common)
+core/richtext-common Rich text logic shared with the desktop: page geometry, pagination, Markdown, math, link detection
 core/export          Export to PDF, images, text, Markdown, HTML, DOCX and PPTX
 core/export-api      Export formats, options and the engine/preview interfaces (shared with the desktop)
+core/render-api      Ink renderer interface, page style, raster diff and the contract every renderer passes
+core/render-skia     Desktop ink renderer (Skia) with golden-image tests
+core/render-android  Android ink renderer adapter (androidx.ink canvas renderer)
 core/sdocx           Samsung Notes .sdocx reader, writer and mapper
 core/security        Lock vault and cryptography
 core/data            Repositories, import and export services, preferences (shared; Android-only parts in androidMain)
 core/data-android    Android composition root of the data layer: Hilt modules and entry points
 feature/notes        Home screens: notes list and grid, drawer, folders, trash, search
-feature/composer     Note editor: canvas, toolbars, panels, undo and redo, autosave
+feature/composer     Note editor logic shared with the desktop: session, pages, tools, undo and redo, input routing, zoom, find, autosave
+feature/composer-android  Note editor on Android: canvas, toolbars, panels, menus, text and voice, PDF, print
 feature/settings     Settings screens, including bulk import and export
 feature/lock         Lock and unlock screens and biometric flows
 feature/share        Share sheet, save-as-file dialog and transfer progress

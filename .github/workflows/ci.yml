@@ -61,7 +61,16 @@ jobs:
           cargo --version
 
       - name: Desktop tests
-        run: ./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :feature:lock:desktopTest :feature:share:desktopTest :feature:notes:desktopTest :feature:textdoc:desktopTest :feature:files:desktopTest :feature:settings:desktopTest :core:commands:test :platform:desktop:test :desktop:gallery:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test
+        run: ./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :feature:lock:desktopTest :feature:share:desktopTest :feature:notes:desktopTest :feature:textdoc:desktopTest :feature:files:desktopTest :feature:settings:desktopTest :core:richtext-common:desktopTest :feature:composer:desktopTest :core:render-api:desktopTest :core:render-skia:test :core:commands:test :platform:desktop:test :desktop:gallery:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test
+
+      # Ink renderer golden images that did not match (SkiaGoldenTest writes the actual renders there).
+      - name: Upload failed ink goldens
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ink-golden-actual
+          path: core/render-skia/build/golden-actual/*.png
+          if-no-files-found: ignore
 
   desktop-linux:
     name: Desktop (Linux x64)
@@ -158,9 +167,20 @@ jobs:
           desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes \
             --smoke-features "$GITHUB_WORKSPACE/core/document/src/desktopTest/resources/fixtures/ssnote/sample.ssnote" | tee smoke-features.txt
           grep -q "^features: OK$" smoke-features.txt
+          # Ink renderer headless: contract on all pen families, every ink page of the fixture light and dark (PNGs kept).
+          desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes \
+            --smoke-render "$GITHUB_WORKSPACE/core/document/src/desktopTest/resources/fixtures/ssnote/sample.ssnote" "$GITHUB_WORKSPACE/ink-render" | tee smoke-render.txt
+          grep -q "^render: OK$" smoke-render.txt
 
       - name: Design-system gallery and window shells (headless PNGs of tokens, type, components, icons, desktop components, keymap, main/settings/note/quick-note windows; light and dark, 100 % and 150 %)
         run: desktop/app/build/compose/binaries/main/app/samesame-notes/bin/samesame-notes --gallery-png "$GITHUB_WORKSPACE/gallery"
+
+      - name: Upload ink renders
+        uses: actions/upload-artifact@v4
+        with:
+          name: ink-render
+          path: ink-render/*.png
+          if-no-files-found: error
 
       - name: Upload gallery
         uses: actions/upload-artifact@v4
