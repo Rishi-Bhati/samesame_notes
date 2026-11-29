@@ -8,15 +8,16 @@ import org.jetbrains.compose.desktop.DesktopExtension
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.compose.compiler.gradle.ComposeCompilerGradlePluginExtension
 import org.samesame.buildlogic.composeDesktopRuntime
+import org.samesame.buildlogic.configureDesktopRuntimeAndPackaging
 import org.samesame.buildlogic.configureKotlinJvm
 import org.samesame.buildlogic.library
 import org.samesame.buildlogic.libs
 
 /**
  * Compose Desktop application (`desktop:app`): Kotlin/JVM + JetBrains Compose, `main()` in
- * `org.samesame.notes.desktop.MainKt`, native packages via jpackage. Linux formats for now (Deb, Rpm; the AppImage
- * is made from `createDistributable`'s app image with appimagetool). The package version is the Android app's
- * `versionName` without its pre-release suffix (jpackage accepts only numeric versions).
+ * `org.samesame.notes.desktop.MainKt`, native packages via jpackage. Bundles a pinned JCEF-free JetBrains
+ * Runtime 21 via jlink, registers `.ssnote`/`.sdocx` file associations on Linux, and adds `:desktop:app:packageAppImage`.
+ * The package version is the Android app's `versionName` without its pre-release suffix (jpackage accepts only numeric versions).
  */
 class DesktopApplicationConventionPlugin : Plugin<Project> {
     override fun apply(target: Project) = with(target) {
@@ -30,15 +31,20 @@ class DesktopApplicationConventionPlugin : Plugin<Project> {
         }
 
         val versionName = appVersionName()
+        val packageVersion = versionName.substringBefore('-')
         val icon = rootProject.layout.projectDirectory.file("branding/logo.png").asFile
+        val packagingJavaHome = configureDesktopRuntimeAndPackaging(packageVersion)
 
         extensions.getByType<ComposeExtension>().extensions.configure<DesktopExtension> {
             application {
                 mainClass = "org.samesame.notes.desktop.MainKt"
+                if (packagingJavaHome != null) {
+                    javaHome = packagingJavaHome.absolutePath
+                }
                 nativeDistributions {
                     targetFormats(TargetFormat.Deb, TargetFormat.Rpm)
                     packageName = "samesame-notes"
-                    packageVersion = versionName.substringBefore('-')
+                    this.packageVersion = packageVersion
                     description = "SameSame notes: open-source notes with handwriting"
                     vendor = "SameSame notes"
                     licenseFile.set(rootProject.layout.projectDirectory.file("LICENSE-APACHE"))
@@ -51,6 +57,19 @@ class DesktopApplicationConventionPlugin : Plugin<Project> {
                         shortcut = true
                         debMaintainer = "SameSame notes <noreply@samesame.invalid>"
                         if (icon.isFile) iconFile.set(icon)
+                        val assocIcon = icon.takeIf { it.isFile }
+                        fileAssociation(
+                            mimeType = "application/x-ssnote",
+                            extension = "ssnote",
+                            description = "SameSame note",
+                            iconFile = assocIcon,
+                        )
+                        fileAssociation(
+                            mimeType = "application/x-sdocx",
+                            extension = "sdocx",
+                            description = "SDOCX note document",
+                            iconFile = assocIcon,
+                        )
                     }
                 }
             }
