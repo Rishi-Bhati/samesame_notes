@@ -66,8 +66,9 @@ internal fun isWindowsX64Host(): Boolean {
 private fun jbrExecutableSuffix(): String =
     if (System.getProperty("os.name").lowercase().startsWith("windows")) ".exe" else ""
 
-/** The JBR for the build host, or null where we don't bundle one yet (macOS comes later). */
+/** The JBR for the build host, or null for hosts without a pinned JBR (Linux/Windows arm64). */
 internal fun Project.hostJbrSpec(): JbrSpec? = when {
+    isMacHost() -> macJbrSpec()
     isLinuxX64Host() -> {
         val dirName = "jbrsdk-${libs.version("jbrVersion")}-linux-x64-${libs.version("jbrBuild")}"
         JbrSpec(
@@ -122,6 +123,9 @@ internal fun Project.configureDesktopRuntimeAndPackaging(packageVersion: String)
     }
     if (isWindowsX64Host()) {
         configureWindowsPortableZipTask(packageVersion)
+    }
+    if (isMacHost()) {
+        configureMacPackageTasks(packageVersion)
     }
 
     val overrideHome = providers.gradleProperty("samesame.jbr.home").orNull
@@ -314,7 +318,11 @@ abstract class PrepareJbrTask : DefaultTask() {
             execOps.exec {
                 commandLine("tar", "-xzf", archive.absolutePath, "-C", tmpExtract.absolutePath)
             }
-            val extracted = File(tmpExtract, jbrDirName.get())
+            var extracted = File(tmpExtract, jbrDirName.get())
+            // macOS JBR archives are app-bundle shaped (`<dir>/Contents/Home/bin/...`); use Home as the JDK root so the
+            // cached tree has the same `bin/`, `lib/` layout as Linux and Windows.
+            val macHome = File(extracted, "Contents/Home")
+            if (File(macHome, "bin/jpackage").isFile) extracted = macHome
             if (!File(extracted, "bin/jpackage$exeSuffix").isFile || !File(extracted, "bin/jlink$exeSuffix").isFile) {
                 throw GradleException("Extracted JBR at ${extracted.absolutePath} is missing jlink/jpackage")
             }

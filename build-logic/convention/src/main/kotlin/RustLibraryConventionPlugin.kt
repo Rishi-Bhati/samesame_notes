@@ -34,7 +34,7 @@ private fun currentRustHostTarget(): RustHostTarget {
             libraryPath = { crate -> "target/release/lib$crate.so" },
             resourceSubdir = "native/linux-x86_64",
         )
-        // Other hosts (macOS, aarch64): plain host build; packaging for them comes with D6c.
+        // macOS (arm64 and Intel) and other hosts: plain host build, `native/macos-aarch64|macos-x86_64/lib<crate>.dylib`.
         else -> {
             val osDir = when {
                 os.contains("mac") || os.contains("darwin") -> "macos"
@@ -63,7 +63,8 @@ private fun currentRustHostTarget(): RustHostTarget {
 /**
  * Convention plugin for Rust native library crates built with Cargo and bundled into JVM resources.
  * Supports linux-x86_64 and windows-x86_64 (`x86_64-pc-windows-msvc`).
- * Other hosts get a plain host build under `/native/<os>-<arch>/` (`NativeLibraryLoader` layout).
+ * macOS hosts get a plain host build (`macos-aarch64` / `macos-x86_64`, `.dylib`, deployment target 11.0); other hosts
+ * get a plain host build under `/native/<os>-<arch>/` (`NativeLibraryLoader` layout).
  */
 class RustLibraryConventionPlugin : Plugin<Project> {
     override fun apply(target: Project) = with(target) {
@@ -77,6 +78,10 @@ class RustLibraryConventionPlugin : Plugin<Project> {
         val cargoBuildRelease = tasks.register<Exec>("cargoBuildRelease") {
             workingDir(nativeDir.asFile)
             executable = "cargo"
+            // The macOS app runs on macOS 11 and later (same floor as the Info.plist `LSMinimumSystemVersion`).
+            if (System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT).contains("mac")) {
+                environment("MACOSX_DEPLOYMENT_TARGET", "11.0")
+            }
             argumentProviders.add {
                 buildList {
                     add("build")

@@ -23,6 +23,7 @@ object NativeLibraryLoader {
         val os = osName.lowercase(Locale.ROOT)
         val arch = osArch.lowercase(Locale.ROOT)
         val x64 = arch == "x86_64" || arch == "amd64"
+        val arm64 = arch == "aarch64" || arch == "arm64"
         return when {
             os.contains("linux") && x64 -> NativeLibrarySpec(
                 platform = "linux-x86_64",
@@ -38,6 +39,16 @@ object NativeLibraryLoader {
                 tempPrefix = name,
                 tempSuffix = ".dll",
             )
+            os.contains("mac") && (x64 || arm64) -> {
+                val platform = if (x64) "macos-x86_64" else "macos-aarch64"
+                NativeLibrarySpec(
+                    platform = platform,
+                    fileName = "lib$name.dylib",
+                    resourcePath = "/native/$platform/lib$name.dylib",
+                    tempPrefix = "lib$name",
+                    tempSuffix = ".dylib",
+                )
+            }
             else -> throw UnsatisfiedLinkError("unsupported platform $os-$arch for native library $name")
         }
     }

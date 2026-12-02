@@ -12,10 +12,13 @@ composeMultiplatform = "1.12.2"
 composeMultiplatformMaterial3 = "1.9.0"
 # Desktop packaging tools (the only place to change them; build-logic DesktopPackaging.kt reads these).
 # Pinned JCEF-free JetBrains Runtime 21 SDK ("jbrsdk", linux-x64 / windows-x64) for jlink + jpackage.
-# Checksums come from JetBrains' published .checksum files (SHA-512 for windows-x64; SHA-256 for linux-x64).
+# Checksums come from JetBrains' published .checksum files (SHA-512 for windows-x64 and macOS; SHA-256 for linux-x64).
+# macOS archives: jbrsdk-<ver>-osx-aarch64-<build> (Apple silicon) and jbrsdk-<ver>-osx-x64-<build> (Intel).
 jbrVersion = "21.0.11"
 jbrBuild = "b1163.125"
 jbrLinuxX64Sha256 = "255e47175863ed7be108da3eae3133e8f1a78eff47f938d447acec11a5556b14"
+jbrMacArm64Sha512 = "4b2769d097547b70df3cd8ff49d137579acb7fea874419052ec3450565665dc3262caa9a7a9f7e9ca611fd02650eb002845b3cd029cebc300eb00dd00ef45c43"
+jbrMacX64Sha512 = "f04b98392ba10e5151ed9103297dc297ff608e6f1585ad7a7d7d45617cb16890ea8e606ff5fe9d267455efa7d3f15cd6155c451caca8c111c30967a9e7b5f49d"
 jbrWindowsX64Sha512 = "0442a85fb203a70879701396df5f1bb347332ac680c511f078de17d4861c91fe8075115f6a9d3325f07e083f36eb6a9f532a07cab541a8649703d900dfc04022"
 # The JBR API jar Compose Multiplatform 1.12.2 already depends on (custom title bar, window move).
 jbrApi = "1.9.0"

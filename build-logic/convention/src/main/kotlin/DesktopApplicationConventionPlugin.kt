@@ -8,17 +8,22 @@ import org.jetbrains.compose.desktop.DesktopExtension
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.compose.compiler.gradle.ComposeCompilerGradlePluginExtension
 import org.samesame.buildlogic.composeDesktopRuntime
+import org.samesame.buildlogic.MacApp
 import org.samesame.buildlogic.configureDesktopRuntimeAndPackaging
 import org.samesame.buildlogic.configureKotlinJvm
 import org.samesame.buildlogic.library
 import org.samesame.buildlogic.libs
+import org.samesame.buildlogic.macBundleVersion
+import org.samesame.buildlogic.macInfoPlistExtraKeys
+import org.samesame.buildlogic.registerMacIconTask
 import org.samesame.buildlogic.registerWindowsIconTask
 
 /**
  * Compose Desktop application (`desktop:app`): Kotlin/JVM + JetBrains Compose, `main()` in
  * `org.samesame.notes.desktop.MainKt`, native packages via jpackage. Bundles a pinned JCEF-free JetBrains
- * Runtime 21 via jlink, registers `.ssnote`/`.sdocx` file associations on Linux and Windows, and adds
- * `:desktop:app:packageAppImage` / `:desktop:app:packagePortableZip`.
+ * Runtime 21 via jlink, registers `.ssnote`/`.sdocx` file associations on Linux, Windows and macOS (Info.plist document types
+ * and UTIs), and adds `:desktop:app:packageAppImage` / `:desktop:app:packagePortableZip` / `:desktop:app:packageMacZip` /
+ * `:desktop:app:packageMacDmg` (the macOS one is in `MacPackaging.kt`).
  * The package version is the Android app's `versionName` without its pre-release suffix (jpackage accepts only numeric versions).
  */
 class DesktopApplicationConventionPlugin : Plugin<Project> {
@@ -37,6 +42,8 @@ class DesktopApplicationConventionPlugin : Plugin<Project> {
         val icon = rootProject.layout.projectDirectory.file("branding/logo.png").asFile
         val windowsIcon = if (icon.isFile) registerWindowsIconTask(icon) else null
         val windowsIconFile = layout.buildDirectory.file("packaging/samesame-notes.ico").get().asFile
+        val macVersion = macBundleVersion(packageVersion)
+        val macIcon = if (icon.isFile) registerMacIconTask(icon) else null
         val packagingJavaHome = configureDesktopRuntimeAndPackaging(packageVersion)
 
         extensions.getByType<ComposeExtension>().extensions.configure<DesktopExtension> {
@@ -46,7 +53,7 @@ class DesktopApplicationConventionPlugin : Plugin<Project> {
                     javaHome = packagingJavaHome.absolutePath
                 }
                 nativeDistributions {
-                    targetFormats(TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.Msi)
+                    targetFormats(TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.Msi, TargetFormat.Dmg)
                     packageName = "samesame-notes"
                     this.packageVersion = packageVersion
                     description = "SameSame notes: open-source notes with handwriting"
@@ -96,6 +103,20 @@ class DesktopApplicationConventionPlugin : Plugin<Project> {
                             description = "SDOCX note document",
                             iconFile = assocIcon,
                         )
+                    }
+                    macOS {
+                        bundleID = MacApp.BUNDLE_ID
+                        packageName = MacApp.APP_NAME
+                        dockName = MacApp.APP_NAME
+                        // jpackage on macOS needs a major version of 1 or more; 0.x.y ships as 1.x.y inside the bundle.
+                        this.packageVersion = macVersion
+                        appCategory = MacApp.CATEGORY
+                        minimumSystemVersion = MacApp.MIN_SYSTEM_VERSION
+                        if (macIcon != null) iconFile.set(macIcon)
+                        // .ssnote / .sdocx document types and exported UTIs; jpackage's own fileAssociation would add a
+                        // second CFBundleDocumentTypes key, so the whole block is raw plist XML. Ad-hoc signing and the
+                        // zip/dmg are done by packageMacZip / packageMacDmg (desktop/packaging/macos/package-mac.sh).
+                        infoPlist { extraKeysRawXml = macInfoPlistExtraKeys() }
                     }
                 }
             }
