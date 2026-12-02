@@ -9,7 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asComposeImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -47,10 +47,8 @@ import org.samesame.notes.core.model.files.LibraryFile
 import org.samesame.notes.core.model.richtext.RichText
 import org.samesame.notes.core.security.LockToken
 import org.samesame.notes.desktop.strings.Res
-import org.samesame.notes.feature.composer.NoteMeta
 import org.samesame.notes.feature.composer.canvas.DocumentLayout
 import org.samesame.notes.feature.composer.canvas.Viewport
-import org.samesame.notes.feature.composer.pages.PageSorterModel
 import org.samesame.notes.feature.composer.panels.EraserMode
 import org.samesame.notes.feature.composer.panels.SelectionShape
 import org.samesame.notes.feature.composer.search.NoteSearchRunner
@@ -114,8 +112,13 @@ enum class DialogKind {
 class DesktopEditorController(
     val noteId: String,
     val env: EditorEnvironment,
-    val closeGate: CloseGate = CloseGate(),
+    val closeGate: CloseGate<String> = SharedCloseGate,
 ) {
+    companion object {
+        /** Shared by all desktop editors of the app: a re-opened note waits for its previous session's close. */
+        val SharedCloseGate = CloseGate<String>()
+    }
+
     private val id = NoteId(noteId)
 
     var loadState: EditorLoadState by mutableStateOf(EditorLoadState.Loading)
@@ -182,8 +185,6 @@ class DesktopEditorController(
     var contentRevision: Int by mutableIntStateOf(0)
         private set
 
-    val pageSorterModel = PageSorterModel()
-
     var versions: List<NoteVersionInfo> by mutableStateOf(emptyList())
         private set
     var previewVersion: NoteVersionText? by mutableStateOf(null)
@@ -205,6 +206,10 @@ class DesktopEditorController(
     private var metaJob: Job? = null
     private var stateJobs: Job? = null
     private var lastSavedView: ViewState? = null
+    /** The stored reading position, applied once the viewport has a size (see [applyPendingViewState]). */
+    private var pendingViewState: ViewState? = null
+    /** AppSettings.toolbarZoomLock; with EditorPreferences.zoomLock it locks zoom in pen mode (Android rule). */
+    private var toolbarZoomLockSetting by mutableStateOf(false)
     private var viewStateDirtyPending = false
     private var closed = false
 
@@ -220,6 +225,9 @@ class DesktopEditorController(
     }
 
     private fun startObservers() {
+        env.uiScope.launch {
+            runCatching { env.appSettings.settings.collect { toolbarZoomLockSetting = it.toolbarZoomLock } }
+        }
         metaJob = env.uiScope.launch {
             combine(env.notes.observeNote(id), env.folders.observeFolders()) { note, folders ->
                 note to note?.folderId?.let { fid -> folders.firstOrNull { it.id == fid }?.name }
@@ -291,8 +299,9 @@ class DesktopEditorController(
             attachSession(session)
             loadState = EditorLoadState.Ready(session)
             if (viewState != null) {
-                viewport.restore(Offset(viewState.scrollX, viewState.scrollY), viewState.zoom)
+                pendingViewState = viewState
                 lastSavedView = viewState
+                applyPendingViewState()
             }
         }
     }
@@ -325,7 +334,7 @@ class DesktopEditorController(
                 }
             }
             launch {
-                session.pages.revisions.collect {
+                session.pages.slots.collect {
                     contentRevision++
                 }
             }
@@ -340,11 +349,7 @@ class DesktopEditorController(
 
     private fun preloadVisiblePages(pages: List<PageSpec>) {
         val s = sessionOrNull ?: return
-        env.uiScope.launch {
-            pages.take(6).forEach { spec ->
-                runCatching { s.pages.load(spec.id) }
-            }
-        }
+        s.pages.want(pages.take(6).map { it.id })
     }
 
     fun requestMediaImage(mediaPath: String) {
@@ -354,7 +359,7 @@ class DesktopEditorController(
         env.uiScope.launch {
             val img = withContext(env.ioDispatcher) {
                 val bytes = runCatching { s.loadMediaBytes(mediaPath) }.getOrNull() ?: return@withContext null
-                runCatching { SkiaImage.makeFromEncoded(bytes).asComposeImageBitmap() }.getOrNull()
+                runCatching { SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
             }
             loadingMedia -= mediaPath
             if (img != null) mediaImages[mediaPath] = img
@@ -373,9 +378,34 @@ class DesktopEditorController(
         if (at >= 0) currentPageIndex = at.coerceIn(0, pages.lastIndex)
     }
 
+    /** Zoom is locked: the user's zoom lock pref with the toolbar setting on (Android: pen mode only). */
+    val zoomLocked: Boolean
+        get() = toolsState.prefs.zoomLock && toolbarZoomLockSetting && toolbarState.mode == EditorMode.Pen
+
+    /** Restores the stored reading position (page index + offset in page + zoom) once the viewport is measured. */
+    fun applyPendingViewState() {
+        val vs = pendingViewState ?: return
+        if (viewport.size.width == 0 || viewport.content.width <= 0f) return
+        val l = layout
+        val r = l.pageRects.getOrNull(vs.pageIndex.coerceIn(0, (l.pageCount - 1).coerceAtLeast(0))) ?: return
+        pendingViewState = null
+        viewport.restore(if (l.horizontal) Offset(r.left + vs.offsetInPage, 0f) else Offset(0f, r.top + vs.offsetInPage), vs.zoom)
+        updateCurrentPageIndex()
+    }
+
+    /** The reading position as stored (same rule as Android: nearest page + offset along the scroll axis). */
+    fun currentViewState(): ViewState? {
+        val l = layout
+        if (viewport.size.width == 0 || l.pageCount == 0) return null
+        val idx = l.nearestPage(viewport.scroll) ?: return null
+        val r = l.pageRects[idx]
+        return ViewState(idx, if (l.horizontal) viewport.scroll.x - r.left else viewport.scroll.y - r.top, viewport.zoom)
+    }
+
     fun persistViewStateIfChanged() {
         val s = sessionOrNull ?: return
-        val vs = ViewState(viewport.scroll.x, viewport.scroll.y, viewport.zoom)
+        if (pendingViewState != null) return
+        val vs = currentViewState() ?: return
         if (vs != lastSavedView) {
             lastSavedView = vs
             s.setViewState(vs)
@@ -503,7 +533,7 @@ class DesktopEditorController(
 
     fun zoomBy(factor: Float, focusPx: Offset = Offset(viewport.size.width / 2f, viewport.size.height / 2f)) {
         if (viewport.size.width == 0) return
-        if (documentState?.layout?.zoomLock == true) return
+        if (zoomLocked) return
         viewport.zoomBy(factor, focusPx)
         updateCurrentPageIndex()
     }
@@ -558,8 +588,8 @@ class DesktopEditorController(
     fun addPage(afterIndex: Int = (documentState?.pages?.lastIndex ?: -1)) {
         val s = sessionOrNull ?: return
         val current = documentState?.pages.orEmpty()
-        val template = current.getOrNull(currentPageIndex)?.template ?: TemplateRef.Builtin(PageTemplate.Blank)
-        val spec = PageSpec(template = template)
+        val newId = java.util.UUID.randomUUID().toString()
+        val spec = current.getOrNull(currentPageIndex)?.follower(newId) ?: PageSpec(id = newId)
         val insertAt = if (afterIndex < 0) current.size else (afterIndex + 1).coerceIn(0, current.size)
         s.addPage(spec, insertAt)
         goToPage(insertAt + 1)
@@ -582,7 +612,7 @@ class DesktopEditorController(
 
     fun toggleBookmark(pageId: String) {
         val s = sessionOrNull ?: return
-        s.updatePageSpec(pageId) { it.copy(bookmarked = !it.bookmarked) }
+        s.updatePageSpec(pageId) { it.copy(isBookmarked = !it.isBookmarked) }
     }
 
     fun applyPageTemplate(template: TemplateRef, applyToAll: Boolean) {
@@ -637,9 +667,11 @@ class DesktopEditorController(
                 img.close()
                 w to h
             }.getOrNull() ?: return@launch
-            val pageSize = layout.pageSize(currentPageIndex)
-            val center = Offset(pageSize.width / 2f, pageSize.height / 2f)
-            s.insertImage(page.id, bytes, file.extension.lowercase().ifEmpty { "png" }, dims.first, dims.second, center, org.samesame.notes.core.model.document.SizePu(pageSize.width, pageSize.height))
+            // Same placement as Android: 70 % of the page width, centred in the visible part of the current page.
+            val aspect = if (dims.first > 0 && dims.second > 0) dims.first.toFloat() / dims.second else 1f
+            val widthPu = Limits.PAGE_WIDTH_PU * 0.7f
+            val center = viewport.visibleDoc.center - layout.pageOrigin(currentPageIndex)
+            s.insertImage(page.id, bytes, file.extension.lowercase().ifEmpty { "png" }, widthPu, widthPu / aspect, center)
         }
     }
 
@@ -711,7 +743,7 @@ class DesktopEditorController(
     private fun loadLibraryFiles() {
         val repo = env.filesRepo ?: return
         env.uiScope.launch {
-            libraryFiles = runCatching { repo.observeAllFiles().first().filter { !it.isInTrash } }.getOrDefault(emptyList())
+            libraryFiles = runCatching { repo.observeAllFiles(org.samesame.notes.core.model.files.FileSort()).first().filter { !it.isInTrash } }.getOrDefault(emptyList())
         }
     }
 
@@ -958,14 +990,8 @@ class DesktopEditorController(
         metaJob?.cancel()
         val s = sessionOrNull
         if (s != null) {
-            val token = closeGate.beginClose(noteId)
-            env.uiScope.launch {
-                try {
-                    runCatching { s.finish() }
-                } finally {
-                    closeGate.finishClose(token)
-                }
-            }
+            val job = env.uiScope.launch { runCatching { s.finish() } }
+            closeGate.register(noteId, job)
         }
         mediaImages.clear()
     }

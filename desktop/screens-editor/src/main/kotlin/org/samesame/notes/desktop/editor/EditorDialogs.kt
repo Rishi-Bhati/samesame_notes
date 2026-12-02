@@ -135,9 +135,9 @@ private fun PageSorterDialog(c: DesktopEditorController) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text("${idx + 1}", color = colors.textPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
                                 ChromeIconButton(
-                                    if (spec.bookmarked) AppIcons.BookmarkFilled else AppIcons.Bookmark,
+                                    if (spec.isBookmarked) AppIcons.BookmarkFilled else AppIcons.Bookmark,
                                     stringResource(Res.string.feature_composer_bookmark),
-                                    selected = spec.bookmarked,
+                                    selected = spec.isBookmarked,
                                     onClick = { c.toggleBookmark(spec.id) },
                                 )
                                 if (pages.size > 1) {
@@ -343,8 +343,8 @@ private fun VersionHistoryDialog(c: DesktopEditorController) {
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Column(Modifier.weight(1f)) {
-                                        Text(fmt.format(Date(v.createdAt)), color = colors.textPrimary, fontSize = 13.sp)
-                                        Text(stringResource(Res.string.feature_composer_version_pages, v.pageCount), color = colors.textSecondary, fontSize = 11.sp)
+                                        Text(fmt.format(Date(v.takenAtMs)), color = colors.textPrimary, fontSize = 13.sp)
+                                        Text(stringResource(Res.string.feature_composer_version_pages, v.pages), color = colors.textSecondary, fontSize = 11.sp)
                                     }
                                     TextButton(onClick = { restoreId = v.id }) { Text(stringResource(Res.string.feature_composer_version_restore)) }
                                 }
@@ -356,7 +356,7 @@ private fun VersionHistoryDialog(c: DesktopEditorController) {
                                 Column(Modifier.padding(10.dp)) {
                                     Text(pv.title.ifBlank { stringResource(Res.string.feature_composer_title_hint) }, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                     Spacer(Modifier.height(6.dp))
-                                    Text(pv.bodyText, color = colors.textSecondary, fontSize = 12.sp)
+                                    Text(pv.body, color = colors.textSecondary, fontSize = 12.sp)
                                 }
                             }
                         }

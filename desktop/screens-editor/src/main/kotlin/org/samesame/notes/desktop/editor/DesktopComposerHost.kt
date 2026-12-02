@@ -43,12 +43,15 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import org.samesame.notes.core.designsystem.component.SkeletonBlock
 import org.samesame.notes.core.designsystem.theme.SameSameTheme
-import org.samesame.notes.desktop.focus.FocusRegion
-import org.samesame.notes.desktop.focus.FocusRegionHost
-import org.samesame.notes.desktop.focus.FocusRegions
 import org.samesame.notes.desktop.strings.Res
 import org.samesame.notes.desktop.strings.stringResource
 import org.samesame.notes.feature.composer.toolbar.ToolbarIntent
+
+/**
+ * The editor's F6 regions (desktop-ux.md 7). The window maps them to its own focus regions through
+ * `regionModifier` (desktop:app's `focusRegion`), so this module does not depend on the app's focus code.
+ */
+enum class EditorRegion { TopBar, Body, Toolbar }
 
 /**
  * Top-level desktop editor host replacing `NotePanePlaceholder` in the main-window note pane, Narrow view,
@@ -58,8 +61,8 @@ import org.samesame.notes.feature.composer.toolbar.ToolbarIntent
 @Composable
 fun DesktopComposerHost(
     c: DesktopEditorController,
-    regions: FocusRegions,
     narrow: Boolean = false,
+    regionModifier: @Composable (EditorRegion) -> Modifier = { Modifier },
     isFocused: () -> Boolean = { true },
     onActiveControllerChanged: ((DesktopEditorController?) -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -86,17 +89,6 @@ fun DesktopComposerHost(
         snapshotFlow { c.viewport.scroll to c.viewport.zoom }
             .debounce(400L)
             .collect { c.persistViewStateIfChanged() }
-    }
-
-    // Refine FocusRegions to Editor / Text / Pen when NoteBody or Toolbar has focus
-    LaunchedEffect(c, c.toolbarState) {
-        regions.refine = { region ->
-            when (region) {
-                FocusRegion.NoteBody, FocusRegion.NoteTopBar, FocusRegion.Toolbar ->
-                    EditorCommands.activeContexts(c.toolbarState)
-                else -> emptySet()
-            }
-        }
     }
 
     Box(
@@ -141,7 +133,7 @@ fun DesktopComposerHost(
             is EditorLoadState.Ready -> {
                 Column(Modifier.fillMaxSize()) {
                     if (!c.toolbarState.fullScreen) {
-                        FocusRegionHost(regions, FocusRegion.NoteTopBar, Modifier.fillMaxWidth()) {
+                        Box(Modifier.fillMaxWidth().then(regionModifier(EditorRegion.TopBar))) {
                             DesktopComposerTopBar(
                                 c = c,
                                 narrow = narrow,
@@ -151,12 +143,11 @@ fun DesktopComposerHost(
                         }
                     }
                     DesktopFindBar(c = c, onEscape = { c.closeFind() })
-                    FocusRegionHost(
-                        regions = regions,
-                        region = FocusRegion.NoteBody,
-                        modifier = Modifier
+                    Box(
+                        Modifier
                             .fillMaxWidth()
                             .weight(1f)
+                            .then(regionModifier(EditorRegion.Body))
                             .focusRequester(bodyFocus),
                     ) {
                         Box(Modifier.fillMaxSize()) {
@@ -185,7 +176,7 @@ fun DesktopComposerHost(
                             }
                         }
                     }
-                    FocusRegionHost(regions, FocusRegion.Toolbar, Modifier.fillMaxWidth()) {
+                    Box(Modifier.fillMaxWidth().then(regionModifier(EditorRegion.Toolbar))) {
                         DesktopModeToolbar(c = c)
                     }
                 }

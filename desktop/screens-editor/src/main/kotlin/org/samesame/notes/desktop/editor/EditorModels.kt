@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import org.samesame.notes.core.commands.CommandId
 import org.samesame.notes.core.commands.CommandIds
 import org.samesame.notes.core.designsystem.theme.SameSameColors
@@ -340,7 +341,7 @@ fun notePaperAppearance(style: NoteStyle, dark: Boolean, colors: SameSameColors)
         return PaperAppearance(bg, line, darkInk = dark)
     }
     val argb = raw.toInt()
-    val adjusted = if (dark && style.adjustForDarkMode) DarkModeInk.invertArgb(argb) else argb
+    val adjusted = if (dark && style.adjustForDarkMode) DarkModeInk.invert(argb) else argb
     val bg = Color(adjusted)
     val luma = (0.299f * bg.red + 0.587f * bg.green + 0.114f * bg.blue)
     val isDarkBg = luma < 0.45f
@@ -355,3 +356,14 @@ fun penToolLabel(tool: PenModeTool, strings: StringTable): String = when (tool) 
     PenModeTool.Eraser -> strings.string(Res.string.feature_composer_tool_eraser)
     PenModeTool.Selection -> strings.string(Res.string.feature_composer_tool_selection)
 }
+
+/** What the top bar's title header shows about the note (desktop twin of the Android top bar's meta). */
+data class NoteMeta(
+    val folderName: String? = null,
+    val createdAt: Long = 0L,
+    val modifiedAt: Long = 0L,
+    val favorite: Boolean = false,
+)
+
+/** The editor top bar's height (Android's composer app bar, 56 dp). */
+internal val EditorTopBarHeight = 56.dp

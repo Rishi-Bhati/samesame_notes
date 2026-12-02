@@ -7,10 +7,8 @@ import org.samesame.notes.core.commands.CommandRegistry
 import org.samesame.notes.core.commands.CommandState
 import org.samesame.notes.core.commands.commandHandler
 import org.samesame.notes.core.data.repository.EditorPreferences
-import org.samesame.notes.core.designsystem.menu.MenuCommandItem
 import org.samesame.notes.core.designsystem.menu.MenuEntry
 import org.samesame.notes.core.designsystem.menu.MenuItem
-import org.samesame.notes.core.designsystem.menu.MenuSeparatorItem
 import org.samesame.notes.desktop.strings.Res
 import org.samesame.notes.desktop.strings.StringTable
 import org.samesame.notes.feature.composer.panels.TextSizeCatalog
@@ -144,6 +142,19 @@ object EditorCommands {
         }
 
         return AutoCloseable { handles.forEach { it.close() } }
+    }
+
+    /**
+     * Narrows the editor regions' context (always [CommandContext.Editor]) to the mode's: Text or Pen. The window
+     * plugs this into its focus regions' refine rule; other contexts pass through.
+     */
+    fun refineContext(tb: org.samesame.notes.feature.composer.toolbar.ToolbarState, context: CommandContext): CommandContext {
+        if (context != CommandContext.Editor) return context
+        return when (tb.mode) {
+            EditorMode.Text -> CommandContext.Text
+            EditorMode.Pen -> CommandContext.Pen
+            EditorMode.Reading -> CommandContext.Editor
+        }
     }
 
     /** Contexts active for key dispatch when this editor holds focus. */

@@ -51,7 +51,7 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.isAltPressed
 import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.isMetaPressed
-import androidx.compose.ui.input.pointer.isMiddlePressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isShiftPressed
@@ -70,7 +70,10 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.samesame.notes.core.designsystem.icon.AppIcons
-import org.samesame.notes.core.designsystem.theme.LocalStrings
+import org.samesame.notes.desktop.strings.LocalStrings
+import org.samesame.notes.feature.composer.search.SearchHit
+import org.samesame.notes.desktop.editor.api.InkSample
+import org.samesame.notes.desktop.editor.api.InkSource
 import org.samesame.notes.core.designsystem.theme.SameSameTheme
 import org.samesame.notes.core.ink.page.InkElement
 import org.samesame.notes.core.ink.page.ObjectElement
@@ -188,7 +191,7 @@ fun DesktopEditorCanvas(
                     mode = mode,
                     tool = tool,
                     fingerDrawing = c.env.mouseDrawsInPenMode(),
-                    zoomLock = docUi.layout.zoomLock,
+                    zoomLock = c.zoomLocked,
                 )
             },
             pageHit = { viewPos ->
@@ -348,6 +351,11 @@ fun DesktopEditorCanvas(
                                 }
                                 replay(inkLayer)
                             }
+                            // 5. Wet ink of the open stroke (InkCapture seam, D3b), drawn uncached over the page
+                            val capture = c.env.inkCapture
+                            if (skiaRenderer != null && capture.wetPageId == spec.id) {
+                                capture.wetStroke?.let { drawInk(skiaRenderer, listOf(it), darkInk = paper.darkInk) }
+                            }
                         }
                     }
                 }
@@ -381,12 +389,12 @@ fun DesktopEditorCanvas(
                 val idx = pages.indexOfFirst { it.id == pid }.takeIf { it >= 0 } ?: return@Canvas
                 val origin = layout.pageRects[idx].topLeft
                 val f = curSel.frame!!
-                val viewCenter = viewport.docToView(Offset(origin.x + f.centerX, origin.y + f.centerY))
+                val viewCenter = viewport.docToView(Offset(origin.x + f.cx, origin.y + f.cy))
                 val viewFrame = f.copy(
-                    centerX = viewCenter.x,
-                    centerY = viewCenter.y,
-                    width = f.width * viewport.scale,
-                    height = f.height * viewport.scale,
+                    cx = viewCenter.x,
+                    cy = viewCenter.y,
+                    w = f.w * viewport.scale,
+                    h = f.h * viewport.scale,
                 )
                 drawObjectChrome(viewFrame, rotatable = curSel.rotatable, dark = colors.isDark, showHandles = true)
             }
@@ -666,6 +674,8 @@ private fun Modifier.desktopCanvasPointerInput(
                 var panLastPos = Offset.Zero
                 var toolActive = false
                 var pointerId = 1L
+                var inkOpen = false
+                var inkPageOrigin = Offset.Zero
                 while (true) {
                     val event = awaitPointerEvent()
                     val first = event.changes.firstOrNull() ?: continue
@@ -706,7 +716,7 @@ private fun Modifier.desktopCanvasPointerInput(
                         if (c.toolbarState.panel != null) {
                             c.dispatch(ToolbarIntent.ClosePanel)
                         }
-                        val isMiddle = event.button == PointerButton.Tertiary || event.buttons.isMiddlePressed
+                        val isMiddle = event.button == PointerButton.Tertiary || event.buttons.isTertiaryPressed
                         if (isMiddle || c.spaceHeld) {
                             panDragging = true
                             panLastPos = pos
@@ -748,7 +758,7 @@ private fun Modifier.desktopCanvasPointerInput(
                                         },
                                     )
                                     if (ev is ToolEvent.Down) {
-                                        h?.onDown(DocPoint(viewport.viewToDoc(ev.position), System.currentTimeMillis()), ev.type)
+                                        h?.onDown(DocPoint(viewport.viewToDoc(ev.position), mousePressure(first.pressure)), ev.type)
                                     }
                                     first.consume()
                                 }
@@ -757,7 +767,11 @@ private fun Modifier.desktopCanvasPointerInput(
                                     val spec = hitIdx?.let { c.documentState?.pages?.getOrNull(it) }
                                     if (c.env.inkCapture.isAvailable && spec != null) {
                                         val pt = viewport.viewToDoc(pos) - layout.pageRects[hitIdx].topLeft
-                                        c.env.inkCapture.beginStroke(spec.id, pt.x, pt.y, first.pressure)
+                                        inkPageOrigin = layout.pageRects[hitIdx].topLeft
+                                        inkOpen = c.env.inkCapture.beginStroke(
+                                            session, spec.id,
+                                            InkSample(pt.x, pt.y, first.uptimeMillis, first.pressure.takeIf { it > 0f && it < 1f }, source = InkSource.Mouse),
+                                        )
                                     } else {
                                         c.showStatus(c.env.strings.string(Res.string.desktop_editor_ink_not_ready))
                                     }
@@ -789,16 +803,22 @@ private fun Modifier.desktopCanvasPointerInput(
                                     },
                                 )
                                 (d.tool as? ToolEvent.Move)?.let { mv ->
-                                    h?.onMove(listOf(DocPoint(viewport.viewToDoc(mv.position), System.currentTimeMillis())))
+                                    h?.onMove(listOf(DocPoint(viewport.viewToDoc(mv.position), mousePressure(first.pressure))))
                                 }
                                 first.consume()
                             } else if (d.kind == GestureKind.Pan && d.pan != Offset.Zero) {
                                 c.scrollByPx(d.pan)
                                 first.consume()
-                            } else if (d.kind == GestureKind.Ink && c.env.inkCapture.isAvailable) {
-                                val pt = viewport.viewToDoc(pos)
-                                c.env.inkCapture.moveStroke(pt.x, pt.y, first.pressure)
+                            } else if (d.kind == GestureKind.Ink && inkOpen) {
+                                val samples = (first.historical.map { it.position to it.uptimeMillis } + (pos to first.uptimeMillis)).map { (p, t) ->
+                                    val pt = viewport.viewToDoc(p) - inkPageOrigin
+                                    InkSample(pt.x, pt.y, t, first.pressure.takeIf { it > 0f && it < 1f }, source = InkSource.Mouse)
+                                }
+                                c.env.inkCapture.moveStroke(samples)
                                 first.consume()
+                            } else if (inkOpen && d.cancelInk) {
+                                c.env.inkCapture.cancelStroke()
+                                inkOpen = false
                             }
                         }
                     } else if (event.type == PointerEventType.Release) {
@@ -816,7 +836,8 @@ private fun Modifier.desktopCanvasPointerInput(
                                 },
                             )
                             h?.onUp()
-                            if (c.env.inkCapture.isAvailable) c.env.inkCapture.finishStroke()
+                            if (inkOpen) c.env.inkCapture.finishStroke()
+                            inkOpen = false
                             toolActive = false
                         }
                     } else if (event.type == PointerEventType.Exit) {
@@ -826,3 +847,6 @@ private fun Modifier.desktopCanvasPointerInput(
             }
         }
 }
+
+/** A mouse reports pressure 1 while pressed; tools get the same default Android uses for finger/mouse input. */
+private fun mousePressure(p: Float): Float = if (p <= 0f || p >= 1f) 1f else p

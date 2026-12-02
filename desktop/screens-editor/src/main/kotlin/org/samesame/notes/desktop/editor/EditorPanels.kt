@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
+
 package org.samesame.notes.desktop.editor
 
 import androidx.compose.foundation.BorderStroke
@@ -36,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,12 +60,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import org.samesame.notes.core.commands.CommandIds
 import org.samesame.notes.core.designsystem.component.ChromeIconButton
-import org.samesame.notes.core.designsystem.component.WithTooltip
 import org.samesame.notes.core.designsystem.icon.AppIcons
 import org.samesame.notes.core.designsystem.menu.AppContextMenu
 import org.samesame.notes.core.designsystem.menu.MenuEntry
 import org.samesame.notes.core.designsystem.menu.MenuItem
-import org.samesame.notes.core.designsystem.menu.MenuSeparatorItem
+import org.samesame.notes.core.designsystem.menu.MenuDivider
 import org.samesame.notes.core.designsystem.theme.SameSameTheme
 import org.samesame.notes.core.ink.brush.PenCatalog
 import org.samesame.notes.core.model.PenType
@@ -74,7 +76,7 @@ import org.samesame.notes.feature.composer.panels.EraserMode
 import org.samesame.notes.feature.composer.panels.Hsv
 import org.samesame.notes.feature.composer.panels.SelectionShape
 import org.samesame.notes.feature.composer.panels.TextSizeCatalog
-import org.samesame.notes.feature.composer.panels.hsvToArgb
+import org.samesame.notes.feature.composer.panels.hsvColor
 import org.samesame.notes.feature.composer.toolbar.ColorTarget
 import org.samesame.notes.feature.composer.toolbar.Menu
 import org.samesame.notes.feature.composer.toolbar.Panel
@@ -171,7 +173,7 @@ fun EditorOverlayMenusAndPanels(
     if (ctx != null) {
         val entries: List<MenuEntry> = buildList {
             ctx.items.forEach { item ->
-                if (item.separatorBefore && isNotEmpty()) add(MenuSeparatorItem)
+                if (item.separatorBefore && isNotEmpty()) add(MenuDivider)
                 add(
                     MenuItem(
                         label = item.label,
@@ -601,9 +603,12 @@ private fun TextOptionsPopover(c: DesktopEditorController) {
                 AppIcons.Indent to CommandIds.Indent,
                 AppIcons.Outdent to CommandIds.Outdent,
             ).forEach { (icon, id) ->
-                ChromeIconButton(icon, id.value, shortcut = c.env.registry.shortcutText(id)) {
-                    c.env.registry.invoke(id)
-                }
+                ChromeIconButton(
+                    icon = icon,
+                    contentDescription = c.env.registry.command(id)?.label ?: id.value,
+                    onClick = { c.env.registry.invoke(id) },
+                    shortcut = c.env.registry.shortcutText(id),
+                )
             }
         }
         Text(stringResource(Res.string.desktop_editor_text_readonly), color = colors.textSecondary, fontSize = 11.sp)
@@ -765,7 +770,7 @@ private fun DesktopColorPickerDialog(
     var h by remember { mutableFloatStateOf(210f) }
     var sat by remember { mutableFloatStateOf(0.8f) }
     var v by remember { mutableFloatStateOf(0.95f) }
-    val preview = Color(hsvToArgb(Hsv(h, sat, v)))
+    val preview = hsvColor(h, sat, v)
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(16.dp), color = colors.elevated, modifier = Modifier.width(340.dp)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

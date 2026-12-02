@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
+
 package org.samesame.notes.desktop.editor
 
 import androidx.compose.animation.AnimatedVisibility
@@ -62,8 +64,9 @@ import androidx.compose.ui.unit.sp
 import org.samesame.notes.core.commands.CommandId
 import org.samesame.notes.core.commands.CommandIds
 import org.samesame.notes.core.designsystem.component.ChromeIconButton
-import org.samesame.notes.core.designsystem.component.WithTooltip
 import org.samesame.notes.core.designsystem.icon.AppIcons
+import org.samesame.notes.core.designsystem.tooltip.AppTooltipArea
+import org.samesame.notes.core.designsystem.tooltip.TooltipPlacement
 import org.samesame.notes.core.designsystem.icon.TracedIcons
 import org.samesame.notes.core.designsystem.motion.SameSameMotion
 import org.samesame.notes.core.designsystem.theme.LocalChromeTokens
@@ -106,13 +109,13 @@ fun DesktopComposerTopBar(
 
     Column(modifier.fillMaxWidth().background(colors.background)) {
         Row(
-            Modifier.fillMaxWidth().height(tokens.topBarHeight).padding(horizontal = 8.dp),
+            Modifier.fillMaxWidth().height(EditorTopBarHeight).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (narrow) {
                 ChromeIconButton(
                     icon = AppIcons.Back,
-                    description = stringResource(Res.string.feature_composer_back),
+                    contentDescription = stringResource(Res.string.feature_composer_back),
                     onClick = { c.env.actions.onLeave() },
                 )
             }
@@ -159,7 +162,7 @@ fun DesktopComposerTopBar(
             // Info / metadata expand toggle
             ChromeIconButton(
                 icon = if (metaExpanded) AppIcons.ExpandLess else AppIcons.Info,
-                description = stringResource(Res.string.feature_composer_collapse_info),
+                contentDescription = stringResource(Res.string.feature_composer_collapse_info),
                 onClick = { metaExpanded = !metaExpanded },
             )
             // Top bar right actions in Android order
@@ -168,14 +171,14 @@ fun DesktopComposerTopBar(
                     TopBarButton.Back -> Unit
                     TopBarButton.Search -> ChromeIconButton(
                         icon = AppIcons.Search,
-                        description = stringResource(Res.string.feature_composer_search),
+                        contentDescription = stringResource(Res.string.feature_composer_search),
                         shortcut = c.env.registry.shortcutText(CommandIds.Find),
                         onClick = { if (c.findOpen) c.closeFind() else c.openFind() },
                         selected = c.findOpen,
                     )
                     TopBarButton.ReadingMode -> ChromeIconButton(
                         icon = AppIcons.Book,
-                        description = stringResource(Res.string.feature_composer_reading_mode),
+                        contentDescription = stringResource(Res.string.feature_composer_reading_mode),
                         shortcut = c.env.registry.shortcutText(CommandIds.ReadingMode),
                         selected = tb.mode == EditorMode.Reading && !tb.viewMode,
                         onClick = {
@@ -184,14 +187,14 @@ fun DesktopComposerTopBar(
                     )
                     TopBarButton.Edit -> ChromeIconButton(
                         icon = AppIcons.Pencil,
-                        description = stringResource(Res.string.feature_composer_edit),
+                        contentDescription = stringResource(Res.string.feature_composer_edit),
                         onClick = { c.dispatch(ToolbarIntent.ExitReading) },
                     )
                     TopBarButton.Insert -> {
                         var anchor = Offset.Zero
                         ChromeIconButton(
                             icon = AppIcons.Clip,
-                            description = stringResource(Res.string.feature_composer_insert),
+                            contentDescription = stringResource(Res.string.feature_composer_insert),
                             selected = tb.menu == Menu.Insert,
                             modifier = Modifier.onGloballyPositioned { anchor = it.positionInWindow() },
                             onClick = {
@@ -204,7 +207,7 @@ fun DesktopComposerTopBar(
                         var anchor = Offset.Zero
                         ChromeIconButton(
                             icon = AppIcons.More,
-                            description = stringResource(Res.string.feature_composer_more_options),
+                            contentDescription = stringResource(Res.string.feature_composer_more_options),
                             selected = tb.menu == Menu.Overflow,
                             modifier = Modifier.onGloballyPositioned { anchor = it.positionInWindow() },
                             onClick = {
@@ -252,7 +255,7 @@ fun DesktopComposerTopBar(
                     Spacer(Modifier.weight(1f))
                     ChromeIconButton(
                         icon = if (meta.favorite) AppIcons.StarFilled else AppIcons.Star,
-                        description = stringResource(Res.string.feature_composer_favourite),
+                        contentDescription = stringResource(Res.string.feature_composer_favourite),
                         selected = meta.favorite,
                         onClick = { c.toggleFavorite() },
                     )
@@ -322,21 +325,21 @@ fun DesktopFindBar(
         }
         ChromeIconButton(
             icon = AppIcons.ChevronUp,
-            description = stringResource(Res.string.feature_composer_search_previous),
+            contentDescription = stringResource(Res.string.feature_composer_search_previous),
             shortcut = c.env.registry.shortcutText(CommandIds.FindPrevious),
             enabled = c.searchNavigator.canBackward,
             onClick = c::findPrevious,
         )
         ChromeIconButton(
             icon = AppIcons.ChevronDown,
-            description = stringResource(Res.string.feature_composer_search_next),
+            contentDescription = stringResource(Res.string.feature_composer_search_next),
             shortcut = c.env.registry.shortcutText(CommandIds.FindNext),
             enabled = c.searchNavigator.canForward,
             onClick = c::findNext,
         )
         ChromeIconButton(
             icon = AppIcons.Close,
-            description = stringResource(Res.string.feature_composer_close),
+            contentDescription = stringResource(Res.string.feature_composer_close),
             shortcut = "Esc",
             onClick = c::closeFind,
         )
@@ -650,4 +653,15 @@ private fun PenToolBtn(
             }
         }
     }
+}
+
+/** Tooltip over a toolbar control (desktop-ux.md 5.6): shown above, since the mode toolbar sits at the bottom. */
+@Composable
+internal fun WithTooltip(
+    label: String,
+    shortcut: String? = null,
+    placement: TooltipPlacement = TooltipPlacement.Above,
+    content: @Composable () -> Unit,
+) {
+    AppTooltipArea(label, shortcut = shortcut, placement = placement, content = content)
 }

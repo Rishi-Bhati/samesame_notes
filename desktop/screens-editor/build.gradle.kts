@@ -7,6 +7,7 @@ plugins {
 // for D3b (wet ink capture), D4 (body text input/IME), pdf:api, and media/voice playback.
 dependencies {
     api(projects.feature.composer)
+    api(projects.desktop.editorApi)
     api(projects.core.data)
     api(projects.core.commands)
     api(projects.core.designsystem)

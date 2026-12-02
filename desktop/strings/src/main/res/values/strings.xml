@@ -103,11 +103,12 @@
     <string name="desktop_editor_voice_object">Voice recording</string>
     <string name="desktop_editor_file_object">Attached file</string>
     <string name="desktop_editor_pdf_page">PDF page</string>
-    <string name="desktop_editor_ink_not_ready">Live ink capture is not available on desktop yet (D3b)</string>
-    <string name="desktop_editor_text_readonly">Rich-text editing arrives in D4 (body shown read-only)</string>
+    <string name="desktop_editor_ink_not_ready">Writing with the mouse or a pen isn't available on desktop yet</string>
+    <string name="desktop_editor_text_readonly">Editing text isn't available on desktop yet. The text is shown read-only.</string>
     <string name="desktop_editor_all_pages">All</string>
     <string name="desktop_editor_page_mode">Page mode</string>
     <string name="desktop_editor_page_mode_pages">Pages</string>
     <string name="desktop_editor_page_mode_infinite">Infinite</string>
     <string name="desktop_editor_page_ratio">Page aspect ratio</string>
+    <string name="desktop_editor_locked_banner">This note is locked</string>
 </resources>

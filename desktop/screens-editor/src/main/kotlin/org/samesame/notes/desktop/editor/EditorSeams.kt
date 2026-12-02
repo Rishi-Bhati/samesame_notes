@@ -16,41 +16,13 @@ import org.samesame.notes.desktop.notes.ports.LockGate
 import org.samesame.notes.desktop.notes.ports.NoteExporter
 import org.samesame.notes.desktop.notes.ports.NoteFileImporter
 import org.samesame.notes.desktop.strings.StringTable
-import org.samesame.notes.feature.composer.history.BodyTextTarget
+import org.samesame.notes.desktop.editor.api.BodyTextBinder
+import org.samesame.notes.desktop.editor.api.InkCapture
+import org.samesame.notes.desktop.editor.api.NoOpInkCapture
+import org.samesame.notes.desktop.editor.api.ReadOnlyBodyTextBinder
 import org.samesame.notes.feature.composer.session.EditorClipboard
 import org.samesame.notes.feature.composer.session.EditorSession
 import org.samesame.notes.platform.api.DesktopFiles
-
-/**
- * Seam for D3b (low-latency wet ink capture + prediction on desktop). Until D3b lands, [isAvailable] is false
- * and mouse/stylus ink drawing uses [NoOpInkCapture].
- */
-interface InkCapture {
-    val isAvailable: Boolean
-
-    fun beginStroke(pageId: String, xPu: Float, yPu: Float, pressure: Float) {}
-    fun moveStroke(xPu: Float, yPu: Float, pressure: Float) {}
-    fun finishStroke(): Boolean = false
-    fun cancelStroke() {}
-}
-
-object NoOpInkCapture : InkCapture {
-    override val isAvailable: Boolean = false
-}
-
-/**
- * Seam for D4 (rich-text desktop editor input/IME bound via `EditorSession.bindBody`). Until D4 lands,
- * [ReadOnlyBodyTextBinder] keeps `EditorSession`'s shared `InMemoryBodyText` and displays note body read-only.
- */
-interface BodyTextBinder {
-    val isEditable: Boolean
-
-    fun bind(session: EditorSession): BodyTextTarget? = null
-}
-
-object ReadOnlyBodyTextBinder : BodyTextBinder {
-    override val isEditable: Boolean = false
-}
 
 /**
  * Seam for desktop PDF page rasterization (`pdf:api`, planned after U4a). Until it lands, PDF backgrounds
