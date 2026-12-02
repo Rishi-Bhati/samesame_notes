@@ -303,3 +303,253 @@ jobs:
             desktop/app/build/compose/binaries/main/msi/*.msi
             desktop/app/build/compose/binaries/main/zip/*.zip
           if-no-files-found: error
+
+  desktop-macos-arm64:
+    name: Desktop (macOS Apple silicon)
+    runs-on: macos-15
+    continue-on-error: true
+    env:
+      # Same floor as the app bundle's LSMinimumSystemVersion: Rust dylibs must load on macOS 11.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      APP_DIR: desktop/app/build/compose/binaries/main/app
+      MAC_OUT: desktop/app/build/compose/binaries/main/mac
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # The runner ships rustup; the toolchain version is pinned in native/rust-toolchain.toml.
+      - name: Set up Rust
+        run: |
+          cd native
+          rustup toolchain install
+          cargo --version
+
+      - name: Native crates tests
+        run: |
+          cd native
+          cargo test --release -j 2
+          cargo test -p ss_search --release -j 2
+
+      # Platform-sensitive modules only (the full desktop test set already runs on Linux and Windows).
+      - name: Desktop tests
+        run: ./gradlew :platform:desktop:test :desktop:app:test :native:probe-rust:test :native:search-rust:test :native:hotkey-rust:test :core:ink:desktopTest
+
+      - name: Build packages (JBR 21, ad-hoc signed .zip and .dmg)
+        run: ./gradlew :desktop:app:createDistributable :desktop:app:packageMacZip :desktop:app:packageMacDmg
+
+      - name: Check the packages (bundle id, document types, minimum macOS, signature, CPU)
+        run: |
+          ls -la "$MAC_OUT"
+          rm -rf "$RUNNER_TEMP/mac-zip" && mkdir -p "$RUNNER_TEMP/mac-zip"
+          ZIP=$(ls "$MAC_OUT"/SameSame-notes-*-macos-arm64.zip)
+          ditto -x -k "$ZIP" "$RUNNER_TEMP/mac-zip"
+          APP="$RUNNER_TEMP/mac-zip/SameSame notes.app"
+          PLIST="$APP/Contents/Info.plist"
+          plutil -lint "$PLIST"
+          [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")" = "org.samesame.notes.desktop" ]
+          [ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$PLIST")" = "11.0" ]
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleDocumentTypes' "$PLIST" | grep -q "org.samesame.notes.ssnote"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleDocumentTypes' "$PLIST" | grep -q "org.samesame.notes.sdocx"
+          /usr/libexec/PlistBuddy -c 'Print :UTExportedTypeDeclarations' "$PLIST" | grep -q "public.filename-extension"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -dv "$APP" 2>&1 | tee codesign.txt
+          lipo -archs "$APP/Contents/MacOS/SameSame notes" | tee lipo.txt
+          grep -q "arm64" lipo.txt
+          # The Rust libraries are bundled in the jar, so they cannot be inspected on disk; the --smoke-native check
+          # below proves they load. The icon must exist.
+          ls "$APP/Contents/Resources/"*.icns
+          # The .dmg opens and carries the signed .app next to the Applications link.
+          DMG=$(ls "$MAC_OUT"/SameSame-notes-*-macos-arm64.dmg)
+          MOUNT=$(hdiutil attach -nobrowse -readonly "$DMG" | awk -F'\t' '/\/Volumes\// {print $NF}' | head -n 1)
+          ls -la "$MOUNT"
+          [ -d "$MOUNT/SameSame notes.app" ] && [ -L "$MOUNT/Applications" ]
+          codesign --verify --deep --strict "$MOUNT/SameSame notes.app"
+          hdiutil detach "$MOUNT"
+
+      - name: Smoke test (launcher from the unzipped .zip)
+        run: |
+          APP="$RUNNER_TEMP/mac-zip/SameSame notes.app"
+          BIN="$APP/Contents/MacOS/SameSame notes"
+          INK="$GITHUB_WORKSPACE/core/ink/src/desktopTest/resources/v1_page.ink"
+          NOTE="$GITHUB_WORKSPACE/core/document/src/desktopTest/resources/fixtures/ssnote/sample.ssnote"
+          "$BIN" --smoke "$INK" | tee smoke.txt
+          grep -q "^strokes: 3$" smoke.txt
+          "$BIN" --smoke-note "$NOTE"
+          # Rust libraries loaded from the jar (falls back to Kotlin otherwise, which --smoke-native rejects).
+          "$BIN" --smoke-native | tee smoke-native.txt
+          grep -q "^native: OK$" smoke-native.txt
+          grep -q "^bound: rust$" smoke-native.txt
+          "$BIN" --smoke-search | tee smoke-search.txt
+          grep -q "^search: OK$" smoke-search.txt
+          grep -q "^bound: rust$" smoke-search.txt
+          # Main-window shell: layouts, menus from the registry, F6 order, window-state restore.
+          "$BIN" --smoke-window | tee smoke-window.txt
+          grep -q "^window: OK$" smoke-window.txt
+          "$BIN" --smoke-features "$NOTE" | tee smoke-features.txt
+          grep -q "^features: OK$" smoke-features.txt
+
+      # Ink renderer headless and the notes list screens (U3).
+      - name: Smoke test (ink render and notes list)
+        run: |
+          APP="$RUNNER_TEMP/mac-zip/SameSame notes.app"
+          BIN="$APP/Contents/MacOS/SameSame notes"
+          NOTE="$GITHUB_WORKSPACE/core/document/src/desktopTest/resources/fixtures/ssnote/sample.ssnote"
+          "$BIN" --smoke-render "$NOTE" "$GITHUB_WORKSPACE/ink-render" | tee smoke-render.txt
+          grep -q "^render: OK$" smoke-render.txt
+          "$BIN" --smoke-list | tee smoke-list.txt
+          grep -q "^list: OK$" smoke-list.txt
+
+      - name: Upload ink renders
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ink-render-macos-arm64
+          path: ink-render/*.png
+          if-no-files-found: ignore
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: samesame-notes-macos-arm64
+          path: |
+            desktop/app/build/compose/binaries/main/mac/*.dmg
+            desktop/app/build/compose/binaries/main/mac/*.zip
+          if-no-files-found: error
+
+  desktop-macos-x64:
+    name: Desktop (macOS Intel)
+    runs-on: macos-15-intel
+    continue-on-error: true
+    env:
+      # Same floor as the app bundle's LSMinimumSystemVersion: Rust dylibs must load on macOS 11.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      APP_DIR: desktop/app/build/compose/binaries/main/app
+      MAC_OUT: desktop/app/build/compose/binaries/main/mac
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # The runner ships rustup; the toolchain version is pinned in native/rust-toolchain.toml.
+      - name: Set up Rust
+        run: |
+          cd native
+          rustup toolchain install
+          cargo --version
+
+      - name: Native crates tests
+        run: |
+          cd native
+          cargo test --release -j 2
+          cargo test -p ss_search --release -j 2
+
+      # Platform-sensitive modules only (the full desktop test set already runs on Linux and Windows).
+      - name: Desktop tests
+        run: ./gradlew :platform:desktop:test :desktop:app:test :native:probe-rust:test :native:search-rust:test :native:hotkey-rust:test :core:ink:desktopTest
+
+      - name: Build packages (JBR 21, ad-hoc signed .zip and .dmg)
+        run: ./gradlew :desktop:app:createDistributable :desktop:app:packageMacZip :desktop:app:packageMacDmg
+
+      - name: Check the packages (bundle id, document types, minimum macOS, signature, CPU)
+        run: |
+          ls -la "$MAC_OUT"
+          rm -rf "$RUNNER_TEMP/mac-zip" && mkdir -p "$RUNNER_TEMP/mac-zip"
+          ZIP=$(ls "$MAC_OUT"/SameSame-notes-*-macos-x86_64.zip)
+          ditto -x -k "$ZIP" "$RUNNER_TEMP/mac-zip"
+          APP="$RUNNER_TEMP/mac-zip/SameSame notes.app"
+          PLIST="$APP/Contents/Info.plist"
+          plutil -lint "$PLIST"
+          [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")" = "org.samesame.notes.desktop" ]
+          [ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$PLIST")" = "11.0" ]
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleDocumentTypes' "$PLIST" | grep -q "org.samesame.notes.ssnote"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleDocumentTypes' "$PLIST" | grep -q "org.samesame.notes.sdocx"
+          /usr/libexec/PlistBuddy -c 'Print :UTExportedTypeDeclarations' "$PLIST" | grep -q "public.filename-extension"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -dv "$APP" 2>&1 | tee codesign.txt
+          lipo -archs "$APP/Contents/MacOS/SameSame notes" | tee lipo.txt
+          grep -q "x86_64" lipo.txt
+          # The Rust libraries are bundled in the jar, so they cannot be inspected on disk; the --smoke-native check
+          # below proves they load. The icon must exist.
+          ls "$APP/Contents/Resources/"*.icns
+          # The .dmg opens and carries the signed .app next to the Applications link.
+          DMG=$(ls "$MAC_OUT"/SameSame-notes-*-macos-x86_64.dmg)
+          MOUNT=$(hdiutil attach -nobrowse -readonly "$DMG" | awk -F'\t' '/\/Volumes\// {print $NF}' | head -n 1)
+          ls -la "$MOUNT"
+          [ -d "$MOUNT/SameSame notes.app" ] && [ -L "$MOUNT/Applications" ]
+          codesign --verify --deep --strict "$MOUNT/SameSame notes.app"
+          hdiutil detach "$MOUNT"
+
+      - name: Smoke test (launcher from the unzipped .zip)
+        run: |
+          APP="$RUNNER_TEMP/mac-zip/SameSame notes.app"
+          BIN="$APP/Contents/MacOS/SameSame notes"
+          INK="$GITHUB_WORKSPACE/core/ink/src/desktopTest/resources/v1_page.ink"
+          NOTE="$GITHUB_WORKSPACE/core/document/src/desktopTest/resources/fixtures/ssnote/sample.ssnote"
+          "$BIN" --smoke "$INK" | tee smoke.txt
+          # Intel Mac has no libink yet (job L1): the app must start read-only and say so, not crash.
+          grep -q "^ink native: unavailable" smoke.txt || grep -q "^strokes: 3$" smoke.txt
+          "$BIN" --smoke-note "$NOTE"
+          # Rust libraries loaded from the jar (falls back to Kotlin otherwise, which --smoke-native rejects).
+          "$BIN" --smoke-native | tee smoke-native.txt
+          grep -q "^native: OK$" smoke-native.txt
+          grep -q "^bound: rust$" smoke-native.txt
+          "$BIN" --smoke-search | tee smoke-search.txt
+          grep -q "^search: OK$" smoke-search.txt
+          grep -q "^bound: rust$" smoke-search.txt
+          # Main-window shell: layouts, menus from the registry, F6 order, window-state restore.
+          "$BIN" --smoke-window | tee smoke-window.txt
+          grep -q "^window: OK$" smoke-window.txt
+          "$BIN" --smoke-features "$NOTE" | tee smoke-features.txt
+          grep -q "^features: OK$" smoke-features.txt
+
+      # Intel Mac has no libink yet (job L1), so ink rendering is allowed to fail here without failing the job.
+      - name: Smoke test (ink render and notes list; may fail until libink exists for Intel Mac)
+        continue-on-error: true
+        run: |
+          APP="$RUNNER_TEMP/mac-zip/SameSame notes.app"
+          BIN="$APP/Contents/MacOS/SameSame notes"
+          NOTE="$GITHUB_WORKSPACE/core/document/src/desktopTest/resources/fixtures/ssnote/sample.ssnote"
+          "$BIN" --smoke-render "$NOTE" "$GITHUB_WORKSPACE/ink-render" | tee smoke-render.txt
+          grep -q "^render: OK$" smoke-render.txt
+          "$BIN" --smoke-list | tee smoke-list.txt
+          grep -q "^list: OK$" smoke-list.txt
+
+      - name: Upload ink renders
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ink-render-macos-x64
+          path: ink-render/*.png
+          if-no-files-found: ignore
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: samesame-notes-macos-x64
+          path: |
+            desktop/app/build/compose/binaries/main/mac/*.dmg
+            desktop/app/build/compose/binaries/main/mac/*.zip
+          if-no-files-found: error

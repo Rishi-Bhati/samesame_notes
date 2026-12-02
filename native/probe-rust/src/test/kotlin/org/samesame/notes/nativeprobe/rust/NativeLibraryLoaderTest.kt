@@ -25,6 +25,22 @@ class NativeLibraryLoaderTest {
     }
 
     @Test
+    fun resolvesMacArm64Paths() {
+        val spec = NativeLibraryLoader.resolveSpec("ss_probe", osName = "Mac OS X", osArch = "aarch64")
+        assertThat(spec.platform).isEqualTo("macos-aarch64")
+        assertThat(spec.fileName).isEqualTo("libss_probe.dylib")
+        assertThat(spec.resourcePath).isEqualTo("/native/macos-aarch64/libss_probe.dylib")
+        assertThat(spec.tempSuffix).isEqualTo(".dylib")
+    }
+
+    @Test
+    fun resolvesMacX64Paths() {
+        val spec = NativeLibraryLoader.resolveSpec("ss_probe", osName = "Mac OS X", osArch = "x86_64")
+        assertThat(spec.platform).isEqualTo("macos-x86_64")
+        assertThat(spec.resourcePath).isEqualTo("/native/macos-x86_64/libss_probe.dylib")
+    }
+
+    @Test
     fun rejectsUnsupportedPlatforms() {
         assertThrows(UnsatisfiedLinkError::class.java) {
             NativeLibraryLoader.resolveSpec("ss_probe", osName = "Windows 11", osArch = "aarch64")

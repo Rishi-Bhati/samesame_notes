@@ -308,7 +308,14 @@ name to that file and use `OuiIcon.<Name>`.
 ./gradlew :desktop:app:packageDeb :desktop:app:packageRpm        # needs dpkg-deb / rpmbuild (built in CI)
 ./gradlew :desktop:app:packageAppImage                           # Linux x86_64 AppImage (downloads pinned appimagetool)
 ./gradlew :desktop:app:run --args="--smoke-native"               # Rust (JNI) and Kotlin BLAKE3 agree; prints which one the app bound
+./gradlew :desktop:app:packageMacZip :desktop:app:packageMacDmg  # on a Mac: ad-hoc signed .zip and .dmg for that Mac's CPU (arm64 or Intel)
 ```
+
+macOS packages (Apple silicon and Intel, macOS 11 or later) are built on a Mac of the same CPU (CI does both) and are
+**unsigned alpha builds, only ad-hoc signed**. On first launch macOS says it can't verify the app: right-click (or
+Control-click) the app in Applications and choose **Open**, then **Open** again; if the menu has no such button, allow
+it under System Settings > Privacy & Security > **Open Anyway**. Intel Macs open and read notes but cannot draw
+yet (the ink library has no Intel Mac build); Apple silicon has full handwriting.
 
 Window positions, pane widths and desktop-only settings live in the config dir (`$XDG_CONFIG_HOME/samesame/`:
 `window-state.properties`, `desktop-settings.properties`; set `useSystemTitleBar=true` there for native decorations
@@ -320,7 +327,7 @@ Native (Rust) pieces live in the Cargo workspace `native/` (toolchain pinned in 
 `cargo` and a C compiler). Each sits behind an `*-api` Kotlin interface with a pure-Kotlin fallback, wired only in
 `DesktopGraph`; a missing or failing library falls back and never crashes the app (`-Dsamesame.native.disable=true`
 forces the fallback). The `samesame.rust.library` convention builds a crate with cargo and bundles the `.so` into the
-module's jar, and `NativeLibraryLoader` extracts and loads it. Linux x86-64 only for now. `cargo test` in `native/`
+module's jar, and `NativeLibraryLoader` extracts and loads it. Linux x86-64, Windows x64 and macOS (arm64, Intel; `.dylib`) for now. `cargo test` in `native/`
 runs the Rust tests.
 
 ### Dependencies
