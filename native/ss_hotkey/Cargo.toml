@@ -11,3 +11,7 @@ crate-type = ["cdylib"]
 [dependencies]
 global-hotkey = "=0.10.0"
 jni = "0.21"
+
+[target.'cfg(windows)'.dependencies]
+# Same version global-hotkey 0.10.0 uses; needed for the message pump on the dedicated worker thread.
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
