@@ -45,8 +45,8 @@ pub fn code_for_key(key: &str) -> Option<Code> {
         }
         return None;
     }
-    if upper.starts_with('F') {
-        let number = upper[1..].parse::<u8>().ok()?;
+    if let Some(stripped) = upper.strip_prefix('F') {
+        let number = stripped.parse::<u8>().ok()?;
         return f_key(number);
     }
     None
