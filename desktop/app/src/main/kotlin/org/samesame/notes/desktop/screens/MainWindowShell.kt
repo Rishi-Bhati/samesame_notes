@@ -41,6 +41,13 @@ class MainWindowSlots(
     val note: @Composable () -> Unit,
     /** Below 900 dp: the Android phone flow (U3 puts `NotesScreen` here). */
     val narrow: @Composable () -> Unit,
+    /**
+     * True while the note pane shows an editor, which hosts its own regions (top bar, body, toolbar); the pane is then
+     * not wrapped in one NoteBody region (nested regions would fight over focus).
+     */
+    val noteOwnsRegions: () -> Boolean = { false },
+    /** Same for the narrow view while it shows an open note. */
+    val narrowOwnsRegions: () -> Boolean = { false },
 )
 
 /**
@@ -67,8 +74,14 @@ fun MainWindowBody(
                 FocusRegionHost(regions, FocusRegion.ListItems, Modifier.fillMaxWidth().weight(1f)) { slots.listItems() }
             }
         },
-        note = { FocusRegionHost(regions, FocusRegion.NoteBody, Modifier.fillMaxSize()) { slots.note() } },
-        narrow = { FocusRegionHost(regions, FocusRegion.ListItems, Modifier.fillMaxSize()) { slots.narrow() } },
+        note = {
+            if (slots.noteOwnsRegions()) Box(Modifier.fillMaxSize()) { slots.note() }
+            else FocusRegionHost(regions, FocusRegion.NoteBody, Modifier.fillMaxSize()) { slots.note() }
+        },
+        narrow = {
+            if (slots.narrowOwnsRegions()) Box(Modifier.fillMaxSize()) { slots.narrow() }
+            else FocusRegionHost(regions, FocusRegion.ListItems, Modifier.fillMaxSize()) { slots.narrow() }
+        },
     )
 }
 

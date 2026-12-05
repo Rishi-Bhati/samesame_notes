@@ -27,7 +27,8 @@ import org.samesame.notes.desktop.files.QuickNoteEditorBody
 import org.samesame.notes.desktop.files.TextDocWindowContent
 import org.samesame.notes.desktop.files.toFileRef
 import org.samesame.notes.desktop.notes.MainNotesWindow
-import org.samesame.notes.desktop.screens.NoteWindowBody
+import org.samesame.notes.desktop.editor.EditorHostActions
+import org.samesame.notes.desktop.notes.NoteEditorPane
 import org.samesame.notes.desktop.screens.QuickNoteBody
 import org.samesame.notes.desktop.settings.DesktopSettingsController
 import org.samesame.notes.desktop.settings.DesktopSettingsScreen
@@ -59,7 +60,18 @@ fun WindowBody(shell: DesktopShell, w: ShellWindow, ownRowDrag: Modifier = Modif
                 shell.registry.notifyStateChanged()
             })
         }
-        is WindowKind.Note -> NoteWindowBody(w.title, w.regions, inkAvailable = g.inkSupport.isAvailable)
+        is WindowKind.Note -> {
+            val actions = remember(w) {
+                object : EditorHostActions {
+                    override fun onLeave() = shell.close(w)
+                    override fun onDeleted(noteId: String) = shell.close(w)
+                    override fun onTextInputFocus(focused: Boolean) { w.textInputFocused = focused }
+                    override fun onOpenInFiles(fileId: String) { shell.openMain().filesMode = true }
+                }
+            }
+            // The editor hosts the window's three note regions itself (top bar, body, toolbar).
+            NoteEditorPane(g, shell.registry, w.regions, kind.noteId, actions)
+        }
         WindowKind.Settings -> {
             val initialTab = when (w.settingsSection) {
                 SettingsSection.General -> SettingsTab.General

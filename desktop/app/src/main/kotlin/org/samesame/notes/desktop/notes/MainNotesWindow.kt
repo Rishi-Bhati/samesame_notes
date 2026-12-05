@@ -27,7 +27,8 @@ import org.samesame.notes.desktop.notes.ports.NoteOpener
 import org.samesame.notes.desktop.notes.state.WindowViewState
 import org.samesame.notes.desktop.notes.ui.NarrowNotes
 import org.samesame.notes.desktop.notes.ui.NoteEmptyPane
-import org.samesame.notes.desktop.notes.ui.NotePanePlaceholder
+import org.samesame.notes.desktop.notes.model.ItemKey
+import org.samesame.notes.desktop.editor.EditorHostActions
 import org.samesame.notes.desktop.notes.ui.NotesCommands
 import org.samesame.notes.desktop.notes.ui.NotesController
 import org.samesame.notes.desktop.notes.ui.NotesEnvironment
@@ -35,8 +36,6 @@ import org.samesame.notes.desktop.notes.ui.NotesListHeader
 import org.samesame.notes.desktop.notes.ui.NotesListItems
 import org.samesame.notes.desktop.notes.ui.NotesOverlays
 import org.samesame.notes.desktop.notes.ui.NotesPaneContent
-import org.samesame.notes.desktop.notes.ui.NotesText
-import org.samesame.notes.desktop.notes.ui.PaneTopBar
 import org.samesame.notes.desktop.notes.ui.SidebarPane
 import org.samesame.notes.desktop.notes.ui.SidebarRail
 import org.samesame.notes.desktop.notes.ui.pickPdfFiles
@@ -176,7 +175,7 @@ fun notesSlots(shell: DesktopShell, w: ShellWindow, c: NotesController): MainWin
                 // Rendered inline inside the note pane.
             } else if (!NotesPaneContent(c)) {
                 val id = w.openNote
-                if (id == null) NoteEmptyPane(c) else NotePanePlaceholder(openNoteTitle(c, id))
+                if (id == null) NoteEmptyPane(c) else MainWindowEditor(shell, w, c, id, narrow = false)
             }
         },
         narrow = {
@@ -198,17 +197,32 @@ fun notesSlots(shell: DesktopShell, w: ShellWindow, c: NotesController): MainWin
                     c,
                     note = id?.let { open ->
                         {
-                            Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
-                                PaneTopBar(openNoteTitle(c, open), onBack = { w.openNote = null })
-                                NotePanePlaceholder(openNoteTitle(c, open), Modifier.weight(1f))
-                            }
+                            // The editor's top bar has the back button in the narrow view.
+                            MainWindowEditor(shell, w, c, open, narrow = true)
                         }
                     },
                 )
             }
         },
+        noteOwnsRegions = { !w.filesMode && w.openNote != null },
+        narrowOwnsRegions = { !w.filesMode && w.openNote != null },
     )
 }
 
-private fun openNoteTitle(c: NotesController, id: String): String =
-    c.noteOf(NoteId(id))?.let { NotesText.noteTitle(c.env.strings, it) }.orEmpty()
+/** The editor in the main window's note pane / narrow view (replaces U3's NotePanePlaceholder). */
+@Composable
+private fun MainWindowEditor(shell: DesktopShell, w: ShellWindow, c: NotesController, noteId: String, narrow: Boolean) {
+    val opener = remember(w) { MainWindowNoteOpener(shell, w) }
+    val actions = remember(w, c) {
+        object : EditorHostActions {
+            override fun onLeave() { w.openNote = null }
+            override fun onOpenInNewWindow(noteId: String) { opener.openInNewWindow(NoteId(noteId)) }
+            override fun onSaveAsFile(noteId: String) { c.saveAsFile(setOf(ItemKey.OfNote(NoteId(noteId)))) }
+            override fun onShareNote(noteId: String) { c.share(setOf(ItemKey.OfNote(NoteId(noteId)))) }
+            override fun onOpenInFiles(fileId: String) { w.filesMode = true }
+            override fun onTextInputFocus(focused: Boolean) { w.textInputFocused = focused }
+            override fun onDeleted(noteId: String) { if (w.openNote == noteId) w.openNote = null }
+        }
+    }
+    NoteEditorPane(shell.graph, shell.registry, w.regions, noteId, actions, narrow = narrow)
+}

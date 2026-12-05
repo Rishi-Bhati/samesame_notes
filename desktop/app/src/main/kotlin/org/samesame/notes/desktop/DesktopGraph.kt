@@ -87,6 +87,15 @@ import org.samesame.notes.desktop.strings.ResourceStringTable
 import org.samesame.notes.desktop.strings.StringTable
 import org.samesame.notes.feature.onboarding.OnboardingStore
 import java.util.Properties
+import org.samesame.notes.desktop.editor.EditorMediaHost
+import org.samesame.notes.desktop.editor.NoOpEditorMediaHost
+import org.samesame.notes.desktop.editor.NoOpPdfPageSource
+import org.samesame.notes.desktop.editor.PdfPageSource
+import org.samesame.notes.desktop.editor.api.BodyTextBinder
+import org.samesame.notes.desktop.editor.api.InkCapture
+import org.samesame.notes.desktop.editor.api.NoOpInkCapture
+import org.samesame.notes.desktop.editor.api.ReadOnlyBodyTextBinder
+import org.samesame.notes.feature.composer.session.EditorClipboard
 import org.samesame.notes.platform.api.DesktopFiles
 import org.samesame.notes.platform.api.FileDragAndDrop
 import org.samesame.notes.platform.desktop.AwtDesktopFiles
@@ -274,6 +283,22 @@ class DesktopGraph(
 
     /** The identity check before locked-note actions; one per window (inline Lock page). */
     fun lockGate(): LockGate = InlineLockGate(lockRepository)
+
+    // ---- Editor seams (U4a). Each is one binding line: swap the "not yet" object for the real module's class.
+    /** Wet ink capture (D3b `desktop:ink-capture`). */
+    val inkCapture: InkCapture by lazy { NoOpInkCapture }
+
+    /** Body text input (D4 `desktop:text-input`); read-only until then. */
+    val bodyTextBinder: BodyTextBinder by lazy { ReadOnlyBodyTextBinder }
+
+    /** PDF page backgrounds (pdf:api, later); a labelled page box until then. */
+    val pdfPageSource: PdfPageSource by lazy { NoOpPdfPageSource }
+
+    /** Voice recording / playback in notes (later); disabled until then. */
+    val editorMediaHost: EditorMediaHost by lazy { NoOpEditorMediaHost }
+
+    /** Copied ink / objects, shared by every editor of the app (Android: one per process). */
+    val editorClipboard: EditorClipboard by lazy { EditorClipboard() }
 
     /** Closes what the graph opened (search index and database), for smoke runs and tests. */
     fun close() {

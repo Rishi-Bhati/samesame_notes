@@ -40,6 +40,8 @@ import kotlin.system.exitProcess
  *   restore, exits (0 = ok);
  * - `--smoke-list`: drives the notes list screens (keyboard, selection, commands, Recycle bin, drop, search) over
  *   seeded sample notes in a temp data dir and renders them headlessly, prints `list: OK`, exits (0 = ok);
+ * - `--smoke-editor`: opens a seeded note in the desktop editor headless (temp data dir), renders it, runs editor
+ *   commands, adds a page, closes and reopens to check it saved, prints `editor: OK`, exits (0 = ok);
  * - `--gallery`: opens the design-system gallery window (tokens, type, components, icons; light/dark switch);
  * - `--gallery-png <dir>`: renders the gallery pages and the window shells in light and dark to PNGs, exits.
  */
@@ -56,11 +58,13 @@ fun main(args: Array<String>) {
         ListSmokeCheck.FLAG -> exitProcess(ListSmokeCheck.run(System.out, System.err))
         SettingsSmokeCheck.FLAG -> exitProcess(SettingsSmokeCheck.run(System.out, System.err))
         PaletteSmokeCheck.FLAG -> exitProcess(PaletteSmokeCheck.run(System.out, System.err))
+        EditorSmokeCheck.FLAG -> exitProcess(EditorSmokeCheck.run(System.out, System.err))
         GalleryPng.FLAG -> {
             val code = GalleryPng.run(args.drop(1), System.out, System.err)
             val shell = if (code != 0) code else ShellPng.run(args.drop(1), System.out, System.err)
             val notes = if (shell != 0) shell else NotesPng.run(args.drop(1), System.out, System.err)
-            exitProcess(if (notes != 0) notes else U5Png.run(args.drop(1), System.out, System.err))
+            val u5 = if (notes != 0) notes else U5Png.run(args.drop(1), System.out, System.err)
+            exitProcess(if (u5 != 0) u5 else EditorPng.run(args.drop(1), System.out, System.err))
         }
         GALLERY_FLAG -> {
             application {
