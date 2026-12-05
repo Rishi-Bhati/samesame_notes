@@ -11,7 +11,6 @@ import kotlinx.coroutines.withContext
 import org.samesame.notes.desktop.editor.DesktopComposerHost
 import org.samesame.notes.desktop.editor.DesktopEditorController
 import org.samesame.notes.desktop.gallery.GalleryPng
-import org.samesame.notes.desktop.notes.seedNotes
 import org.samesame.notes.desktop.window.WindowChrome
 import org.samesame.notes.feature.composer.toolbar.EditorMode
 import org.samesame.notes.feature.composer.toolbar.PenModeTool
@@ -46,8 +45,7 @@ object EditorPng {
         return ShellPng.withPreviewShell { shell ->
             val g = shell.graph
             val c: DesktopEditorController = runBlocking {
-                val seed = seedNotes(g)
-                EditorSmokeCheck.openReady(g, seed.ids.first().value)
+                EditorSmokeCheck.openReady(g, EditorSmokeCheck.seedEditorNote(g).value)
             }
             try {
                 pages.flatMap { page ->

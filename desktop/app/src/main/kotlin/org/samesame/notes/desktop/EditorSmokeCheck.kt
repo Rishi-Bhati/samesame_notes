@@ -19,7 +19,6 @@ import org.samesame.notes.desktop.editor.DesktopEditorController
 import org.samesame.notes.desktop.editor.EditorHostActions
 import org.samesame.notes.desktop.editor.EditorLoadState
 import org.samesame.notes.desktop.notes.editorEnvironment
-import org.samesame.notes.desktop.notes.seedNotes
 import org.samesame.notes.core.model.NoteId
 import org.samesame.notes.platform.desktop.NioFileAccess
 import java.io.PrintStream
@@ -41,8 +40,7 @@ object EditorSmokeCheck {
         return try {
             runBlocking {
                 withTimeout(TIMEOUT_MS) {
-                    val seed = seedNotes(graph)
-                    drive(graph, seed.ids.first(), out)
+                    drive(graph, seedEditorNote(graph), out)
                 }
             }
             out.println("editor: OK")
@@ -56,6 +54,13 @@ object EditorSmokeCheck {
             root.deleteRecursively()
         }
     }
+
+    /**
+     * A plain text note (`NoteKind.Text`, body in `NoteDocument.body`) for the editor smoke and gallery: the list seed
+     * (`seedNotes`) makes Markdown notes, whose text lives in the Markdown source, not the composer's body.
+     */
+    suspend fun seedEditorNote(graph: DesktopGraph): NoteId =
+        graph.noteRepository.importText("Agenda: launch plan, budget review, next steps for the desktop app.", "Meeting notes")
 
     /** Opens [noteId] in a controller on the UI thread and waits until its session is ready. */
     suspend fun openReady(graph: DesktopGraph, noteId: String): DesktopEditorController {
