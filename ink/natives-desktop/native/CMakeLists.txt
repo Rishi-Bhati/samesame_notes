@@ -160,6 +160,8 @@ target_include_directories(ink PRIVATE
 
 if(MSVC)
   target_compile_options(ink PRIVATE /utf-8 /bigobj /wd4244 /wd4267)
+  # M_PI / M_SQRT2 (ink/types/numbers.h) are behind _USE_MATH_DEFINES on MSVC; NOMINMAX keeps std::min/max usable.
+  target_compile_definitions(ink PRIVATE _USE_MATH_DEFINES NOMINMAX)
 else()
   target_compile_options(ink PRIVATE -fno-exceptions -Wno-sign-compare)
 endif()

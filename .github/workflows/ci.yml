@@ -286,6 +286,17 @@ jobs:
         shell: pwsh
         run: .\gradlew.bat :ink:natives-desktop:test :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:files:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :feature:lock:desktopTest :feature:share:desktopTest :feature:notes:desktopTest :feature:textdoc:desktopTest :feature:files:desktopTest :feature:settings:desktopTest :feature:palette:test :feature:onboarding:test :core:richtext-common:desktopTest :feature:composer:desktopTest :core:render-api:desktopTest :core:render-skia:test :core:commands:test :platform:api:desktopTest :platform:desktop:test :desktop:strings:test :desktop:screens-notes:test :desktop:screens-settings:test :desktop:screens-files:test :desktop:editor-api:test :desktop:ink-capture:test :desktop:screens-editor:test :desktop:text-input-api:test :desktop:text-input:test :desktop:gallery:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test :native:search-api:test :native:search-rust:test :native:search-kotlin:test :native:hotkey-rust:test
 
+      # Test reports of failed desktop tests (assertion details are only in the XML/HTML reports).
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-windows-x64
+          path: |
+            **/build/test-results/**/*.xml
+            **/build/reports/tests/**
+          if-no-files-found: ignore
+
       - name: Build packages (JBR 21, MSI, portable ZIP)
         shell: pwsh
         run: |
@@ -375,6 +386,17 @@ jobs:
       # Platform-sensitive modules only (the full desktop test set already runs on Linux and Windows).
       - name: Desktop tests
         run: ./gradlew :ink:natives-desktop:test :platform:desktop:test :desktop:app:test :native:probe-rust:test :native:search-rust:test :native:hotkey-rust:test :core:ink:desktopTest :desktop:ink-capture:test
+
+      # Test reports of failed desktop tests (assertion details are only in the XML/HTML reports).
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-macos-arm64
+          path: |
+            **/build/test-results/**/*.xml
+            **/build/reports/tests/**
+          if-no-files-found: ignore
 
       - name: Build packages (JBR 21, ad-hoc signed .zip and .dmg)
         run: ./gradlew :desktop:app:createDistributable :desktop:app:packageMacZip :desktop:app:packageMacDmg
@@ -507,6 +529,17 @@ jobs:
       # Platform-sensitive modules only (the full desktop test set already runs on Linux and Windows).
       - name: Desktop tests
         run: ./gradlew :ink:natives-desktop:test :platform:desktop:test :desktop:app:test :native:probe-rust:test :native:search-rust:test :native:hotkey-rust:test :core:ink:desktopTest :desktop:ink-capture:test
+
+      # Test reports of failed desktop tests (assertion details are only in the XML/HTML reports).
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-macos-x64
+          path: |
+            **/build/test-results/**/*.xml
+            **/build/reports/tests/**
+          if-no-files-found: ignore
 
       - name: Build packages (JBR 21, ad-hoc signed .zip and .dmg)
         run: ./gradlew :desktop:app:createDistributable :desktop:app:packageMacZip :desktop:app:packageMacDmg
