@@ -1,11 +1,19 @@
 package org.samesame.notes.desktop.notes
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Modifier
 import org.samesame.notes.core.ink.DarkModeInk
+import org.samesame.notes.desktop.editor.BodyCaret
 import org.samesame.notes.desktop.editor.BodySurfaceParams
 import org.samesame.notes.desktop.editor.BodyTextSurface
 import org.samesame.notes.desktop.textinput.SessionBodyBinder
+import org.samesame.notes.desktop.textinput.keys.TextAction
+import org.samesame.notes.desktop.textinput.keys.TextUnit
 import org.samesame.notes.desktop.textinput.layout.BodyDecorations
 import org.samesame.notes.desktop.textinput.layout.BodyTextStyle
 import org.samesame.notes.desktop.textinput.ui.RichTextEditorSurface
@@ -26,6 +34,23 @@ class TextInputBodySurface(private val binder: SessionBodyBinder) : BodyTextSurf
         val editor = binder.editorFor(session) ?: return
         editor.readOnly = params.readOnly
         val state = rememberRichTextEditorState(editor)
+        val focusRequester = remember { FocusRequester() }
+        // The host asked for the keyboard here (click beside the text, a key typed elsewhere, Text mode entered): run it
+        // once the surface takes input (leaving view mode reaches it a frame or two later).
+        val request = params.focusRequest
+        val accepts = params.interactive && !params.readOnly
+        LaunchedEffect(request?.id, accepts) {
+            if (request == null || !accepts) return@LaunchedEffect
+            withFrameNanos { }
+            when (val caret = request.caret) {
+                BodyCaret.Keep -> Unit
+                BodyCaret.End -> editor.perform(TextAction.Move(TextUnit.Document, forward = true))
+                is BodyCaret.At -> editor.pointerDown(state.layout.offsetAt(caret.xPu, caret.yPu), 1, extend = false)
+            }
+            runCatching { focusRequester.requestFocus() }
+            request.typed?.let { editor.onTyped(it) }
+            params.onFocusRequestDone(request.id)
+        }
         val style = BodyTextStyle(
             textColor = params.textColor,
             colorTransform = if (params.darkInk) DarkTextColours else IdentityColours,
@@ -33,7 +58,7 @@ class TextInputBodySurface(private val binder: SessionBodyBinder) : BodyTextSurf
         RichTextEditorSurface(
             state = state,
             style = style,
-            modifier = modifier,
+            modifier = modifier.testTag(BODY_TEST_TAG),
             columnWidth = params.columnWidthPu,
             scale = params.scale,
             minHeight = params.minHeightPu,
@@ -41,15 +66,19 @@ class TextInputBodySurface(private val binder: SessionBodyBinder) : BodyTextSurf
                 searchMatches = params.searchMatches,
                 searchCurrent = params.searchCurrent?.let { params.searchMatches.indexOf(it) } ?: -1,
             ),
+            focusRequester = focusRequester,
             interactive = params.interactive,
             onFocusChanged = params.onFocusChanged,
         )
     }
 
-    private companion object {
+    companion object {
+        /** Test tag of the editable body. */
+        const val BODY_TEST_TAG = "note-body"
+
         // Stable instances: BodyTextStyle keys the layout cache, so a new lambda each frame would re-lay out the body.
-        val IdentityColours: (Long) -> Long = { it }
-        val DarkTextColours: (Long) -> Long = { argb -> DarkModeInk.invert(argb.toInt()).toLong() and 0xFFFFFFFFL }
+        private val IdentityColours: (Long) -> Long = { it }
+        private val DarkTextColours: (Long) -> Long = { argb -> DarkModeInk.invert(argb.toInt()).toLong() and 0xFFFFFFFFL }
     }
 }
 

@@ -88,7 +88,30 @@ class BodySurfaceParams(
     val searchMatches: List<IntRange>,
     val searchCurrent: IntRange?,
     val onFocusChanged: (Boolean) -> Unit,
+    /**
+     * The host wants the keyboard in the body (a click on the page outside the text, a key typed while the body had no
+     * focus, Text mode entered). The surface runs each request once, when it is interactive and editable, then calls
+     * [onFocusRequestDone] with its id.
+     */
+    val focusRequest: BodyFocusRequest? = null,
+    val onFocusRequestDone: (Long) -> Unit = {},
 )
+
+/** One request to focus the body: where the caret goes, and text typed before the body had the focus. */
+@Immutable
+class BodyFocusRequest(val id: Long, val caret: BodyCaret, val typed: String? = null)
+
+/** Where [BodyFocusRequest] puts the caret. */
+sealed interface BodyCaret {
+    /** Where it was. */
+    data object Keep : BodyCaret
+
+    /** End of the body. */
+    data object End : BodyCaret
+
+    /** The text position nearest to ([xPu], [yPu]), in page units from the top-left of the body column. */
+    data class At(val xPu: Float, val yPu: Float) : BodyCaret
+}
 
 /** Window/shell callbacks invoked by an open [DesktopEditorController]. */
 interface EditorHostActions {

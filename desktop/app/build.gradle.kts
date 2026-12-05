@@ -46,4 +46,6 @@ dependencies {
     // Dispatchers.Main for the shared ViewModels (viewModelScope); the Android app gets it from coroutines-android.
     implementation(libs.kotlinx.coroutines.swing)
     implementation(libs.jbr.api)
+    // Real Compose input in tests (click, focus, keys) through runComposeUiTest.
+    testImplementation(libs.compose.mp.ui.test.junit4)
 }

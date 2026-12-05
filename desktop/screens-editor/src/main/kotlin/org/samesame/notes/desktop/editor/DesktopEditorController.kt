@@ -1010,6 +1010,65 @@ class DesktopEditorController(
     /** The body has a text selection (Cut / Copy enabled while it has focus). */
     val bodyHasTextSelection: Boolean get() = sessionOrNull?.let { env.bodyTextBinder.hasTextSelection(it) } == true
 
+    /** The pending [BodyFocusRequest] the body surface runs next (null: none). */
+    var bodyFocusRequest: BodyFocusRequest? by mutableStateOf(null)
+        private set
+    private var nextBodyFocusId = 1L
+
+    /**
+     * Puts the keyboard in the body: the caret goes to [caret] and [typed] (a key typed before the body had the focus)
+     * is inserted there. False when the body is not editable here.
+     */
+    fun requestBodyFocus(caret: BodyCaret = BodyCaret.Keep, typed: String? = null): Boolean {
+        if (!bodyEditable || sessionOrNull == null) return false
+        bodyFocusRequest = BodyFocusRequest(nextBodyFocusId++, caret, typed)
+        return true
+    }
+
+    fun onBodyFocusRequestDone(id: Long) {
+        if (bodyFocusRequest?.id == id) bodyFocusRequest = null
+    }
+
+    /** Drops a focus request the body never ran (Pen mode: the canvas keeps the keyboard). */
+    fun cancelBodyFocusRequest() {
+        bodyFocusRequest = null
+    }
+
+    /**
+     * A primary click on a page at [docPoint] that the body text did not take: as on the tablet, a tap on the note in
+     * view mode starts editing, and in Text mode a tap anywhere on a page puts the caret in the text nearest to it.
+     * True when it was handled.
+     */
+    fun editBodyAt(docPoint: Offset): Boolean {
+        val tb = toolbarState
+        val viewing = tb.mode == EditorMode.Reading && tb.viewMode
+        if (!viewing && tb.mode != EditorMode.Text) return false
+        if (!bodyEditable || layout.pageAt(docPoint) == null) {
+            if (viewing) dispatch(ToolbarIntent.ExitReading)
+            return viewing
+        }
+        if (viewing) dispatch(ToolbarIntent.ExitReading)
+        val text = layout.contentRect(0)
+        return requestBodyFocus(BodyCaret.At(docPoint.x - text.left, docPoint.y - text.top))
+    }
+
+    /**
+     * A character typed while the body had no keyboard focus: in view mode it starts editing at the end of the text, in
+     * Text mode it goes to the caret. True when the body takes it.
+     */
+    fun typeIntoBody(text: String): Boolean {
+        val tb = toolbarState
+        return when {
+            tb.mode == EditorMode.Reading && tb.viewMode -> {
+                if (!bodyEditable) return false
+                dispatch(ToolbarIntent.ExitReading)
+                requestBodyFocus(BodyCaret.End, text)
+            }
+            tb.mode == EditorMode.Text -> requestBodyFocus(BodyCaret.Keep, text)
+            else -> false
+        }
+    }
+
     fun onBodyFocusChanged(focused: Boolean) {
         bodyTextFocused = focused
         env.actions.onTextInputFocus(focused)

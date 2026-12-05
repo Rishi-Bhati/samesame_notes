@@ -66,6 +66,7 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -124,6 +125,9 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
+/** Test tag of the editor canvas (the scrolling pages). */
+const val CANVAS_TEST_TAG = "editor-canvas"
+
 /**
  * Scrollable, zoomable desktop composer canvas: cached [PageLayerCache] (`GraphicsLayer`) + `drawInk(SkiaStrokeRenderer)`,
  * procedural [TemplatePainter], floating objects (`ImageObject`, `PaintingObject`, `TextBoxObject`, `VoiceObject` placeholder),
@@ -156,6 +160,17 @@ fun DesktopEditorCanvas(
     val bodyTextColor = if (paper.darkInk) Color(0xFFECECEE) else Color(0xFF1F1F23)
     // D4: the editable body replaces the read-only drawing when the environment has one (swappable, desktop-app.md 3a).
     val bodySurface = c.env.bodyTextSurface?.takeIf { c.bodyEditable }
+
+    // Entering Text mode (a new note, the handwriting toggle, leaving view mode) puts the keyboard in the body, so
+    // typing works at once as on the tablet; Pen mode drops a request the body never ran.
+    LaunchedEffect(tb.mode, bodySurface != null) {
+        when {
+            bodySurface == null -> Unit
+            tb.mode == EditorMode.Text -> if (c.bodyFocusRequest == null && !c.bodyTextFocused) c.requestBodyFocus()
+            tb.mode == EditorMode.Pen -> c.cancelBodyFocusRequest()
+            else -> Unit
+        }
+    }
 
     // Preload media thumbnails referenced by visible pages.
     val pages = docUi.pages
@@ -230,6 +245,7 @@ fun DesktopEditorCanvas(
     Box(
         modifier
             .fillMaxSize()
+            .testTag(CANVAS_TEST_TAG)
             .background(if (colors.isDark) Color(0xFF141416) else Color(0xFFEBEBEE))
             .clipToBounds()
             .pointerHoverIcon(canvasCursor)
@@ -392,6 +408,8 @@ fun DesktopEditorCanvas(
                     searchMatches = c.searchNavigator.matches,
                     searchCurrent = (c.searchNavigator.currentHit() as? SearchHit.Body)?.range,
                     onFocusChanged = c::onBodyFocusChanged,
+                    focusRequest = c.bodyFocusRequest,
+                    onFocusRequestDone = c::onBodyFocusRequestDone,
                 ),
                 modifier = Modifier
                     .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
@@ -768,8 +786,15 @@ private fun Modifier.desktopCanvasPointerInput(
                             first.consume()
                             continue
                         }
+                        // View mode: a click starts editing with the caret where it landed (the tablet's tap on a note).
+                        // Text mode: a click on a page outside the text puts the caret in the text nearest to it.
+                        val primary = event.buttons.isPrimaryPressed || event.button == PointerButton.Primary
                         if (c.toolbarState.mode == EditorMode.Reading && c.toolbarState.viewMode) {
-                            c.dispatch(ToolbarIntent.ExitReading)
+                            if (!primary || !c.editBodyAt(viewport.viewToDoc(pos))) c.dispatch(ToolbarIntent.ExitReading)
+                            first.consume()
+                            continue
+                        }
+                        if (primary && c.toolbarState.mode == EditorMode.Text && c.editBodyAt(viewport.viewToDoc(pos))) {
                             first.consume()
                             continue
                         }

@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.awt.awtEventOrNull
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
@@ -180,7 +181,8 @@ fun RichTextEditorSurface(
         .focusRequester(focusRequester)
         .focusable()
         .onKeyEvent { ev ->
-            val awt = ev.nativeKeyEvent as? java.awt.event.KeyEvent
+            // The AWT event behind the Compose one (KEY_TYPED carries the character); `nativeKeyEvent` is a wrapper.
+            val awt = ev.awtEventOrNull
             when {
                 ev.type == KeyEventType.KeyDown -> {
                     val stroke = ev.toKeyStroke(textInputFocused = true, imeComposing = buffer.composition != null) ?: return@onKeyEvent false
@@ -200,7 +202,7 @@ fun RichTextEditorSurface(
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val event = currentEvent
-                val awtMouse = event.nativeEvent as? java.awt.event.MouseEvent
+                val awtMouse = event.awtEventOrNull
                 val clicks = awtMouse?.clickCount ?: 1
                 focusRequester.requestFocus()
                 val pu = Offset(down.position.x / state.scale, down.position.y / state.scale)

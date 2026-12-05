@@ -1,5 +1,6 @@
 package org.samesame.notes.core.designsystem.input
 
+import androidx.compose.ui.awt.awtEventOrNull
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -22,7 +23,7 @@ fun Key.toComposeKey(): CKey? = reverseKeyMap[this]
  * read from the AWT event; [textInputFocused] and [imeComposing] come from the caller (the focused field knows).
  */
 fun KeyEvent.toKeyStroke(textInputFocused: Boolean = false, imeComposing: Boolean = false): KeyStroke? {
-    val awt = nativeKeyEvent as? java.awt.event.KeyEvent
+    val awt = awtEventOrNull
     return keyStrokeOf(
         key, isCtrlPressed, isAltPressed, isShiftPressed, isMetaPressed, awt?.isAltGraphDown == true, utf16CodePoint,
         textInputFocused, imeComposing,

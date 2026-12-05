@@ -2,6 +2,7 @@ package org.samesame.notes.desktop.editor
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,14 +26,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.awtEventOrNull
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
@@ -82,6 +86,12 @@ fun DesktopComposerHost(
             onActiveControllerChanged?.invoke(null)
             cmdHandle.close()
         }
+    }
+
+    // An opened note takes the keyboard (the list or wherever the click came from loses it): typing goes to the note.
+    val ready = c.loadState is EditorLoadState.Ready
+    LaunchedEffect(c, ready) {
+        if (ready) runCatching { bodyFocus.requestFocus() }
     }
 
     // Debounce persisted scroll + zoom ViewState when viewport stops moving
@@ -148,7 +158,11 @@ fun DesktopComposerHost(
                             .fillMaxWidth()
                             .weight(1f)
                             .then(regionModifier(EditorRegion.Body))
-                            .focusRequester(bodyFocus),
+                            .focusRequester(bodyFocus)
+                            // The editor itself takes the keyboard when the body text does not have it (view mode, Pen
+                            // mode, a click beside the text): a character typed here goes into the body (typeIntoBody).
+                            .onKeyEvent { e -> typedCharacter(e)?.let { c.typeIntoBody(it) } ?: false }
+                            .focusable(),
                     ) {
                         Box(Modifier.fillMaxSize()) {
                             DesktopEditorCanvas(
@@ -212,4 +226,17 @@ fun DesktopComposerHost(
             }
         }
     }
+}
+
+/**
+ * The printable character of a key-typed event that no text field took (AWT delivers characters as KEY_TYPED after the
+ * key press), or null: command chords (Ctrl / Cmd, not AltGr) and control characters are not text.
+ */
+internal fun typedCharacter(e: KeyEvent): String? {
+    val awt = e.awtEventOrNull ?: return null
+    if (awt.id != java.awt.event.KeyEvent.KEY_TYPED) return null
+    val ch = awt.keyChar
+    if (ch == java.awt.event.KeyEvent.CHAR_UNDEFINED || Character.isISOControl(ch)) return null
+    if ((awt.isControlDown || awt.isMetaDown) && !awt.isAltGraphDown) return null
+    return ch.toString()
 }
