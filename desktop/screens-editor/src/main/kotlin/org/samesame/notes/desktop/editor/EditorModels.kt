@@ -327,7 +327,8 @@ fun wheelScrollDeltaPx(
 ): Offset {
     val rawX = if (shiftHeld && deltaX == 0f) deltaY else deltaX
     val rawY = if (shiftHeld && deltaX == 0f) 0f else deltaY
-    return Offset(-rawX * stepPx, -rawY * stepPx)
+    // `0f - x` (not `-x`) so a zero delta stays +0f: -0f breaks equality with Offset.Zero.
+    return Offset(0f - rawX * stepPx, 0f - rawY * stepPx)
 }
 
 /** Computes paper surface color & dark-ink flag for a note's [NoteStyle] and theme [dark]. */
