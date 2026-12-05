@@ -46,7 +46,7 @@ class DesktopInkCaptureTest {
 
     @Test
     fun wetStrokeIsPublishedWhileOpenAndClearedAfter() = runTest {
-        val session = editorSession(pages = arrayOf("p1", "p2"))
+        val session = editorSession(FakeEditorPreferences(), "p1", "p2")
         runCurrent()
         val capture = capture()
         assertThat(capture.wetStroke).isNull()
