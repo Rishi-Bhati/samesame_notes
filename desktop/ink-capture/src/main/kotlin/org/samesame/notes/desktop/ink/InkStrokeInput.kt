@@ -4,31 +4,26 @@ import androidx.ink.brush.InputToolType
 import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.StrokeInput
 import androidx.ink.strokes.StrokeInputBatch
+import org.samesame.notes.desktop.editor.api.InkSource
 
-/** The pointer source of a stroke; maps to the same androidx.ink tool types Android's StrokeInputPool uses. */
-enum class InkPointerSource {
-    Mouse,
-    Touch,
-    Stylus;
-
-    val toolType: InputToolType
-        get() = when (this) {
-            Mouse -> InputToolType.MOUSE
-            Touch -> InputToolType.TOUCH
-            Stylus -> InputToolType.STYLUS
-        }
-}
+/** The `androidx.ink` tool type of a pointer source: the same mapping Android's StrokeInputPool uses. */
+val InkSource.toolType: InputToolType
+    get() = when (this) {
+        InkSource.Mouse -> InputToolType.MOUSE
+        InkSource.Touch -> InputToolType.TOUCH
+        InkSource.Pen -> InputToolType.STYLUS
+    }
 
 /**
  * Builds one stroke's `androidx.ink` input batch from page-space pointer samples.
  *
- * Mirrors Android's `StrokeInputPool`: only a stylus carries pressure / tilt / orientation; a mouse or finger input
+ * Mirrors Android's `StrokeInputPool`: only a pen (stylus) carries pressure / tilt / orientation; a mouse or finger input
  * always uses [StrokeInput.NO_PRESSURE], [StrokeInput.NO_TILT] and [StrokeInput.NO_ORIENTATION] (the brush's
  * no-pressure response, the same as a finger on Android). Elapsed times start at 0 on the first sample and never
  * decrease. Exact duplicate samples are dropped because `InProgressStroke.enqueueInputs` rejects them.
  */
 class InkStrokeInput(
-    val source: InkPointerSource = InkPointerSource.Mouse,
+    val source: InkSource = InkSource.Mouse,
     private val clockMillis: () -> Long = { System.nanoTime() / 1_000_000L },
     /** Drop exact duplicate samples (live input); replaying a recorded batch keeps them. */
     private val deduplicate: Boolean = true,
@@ -49,6 +44,11 @@ class InkStrokeInput(
     val inputs: StrokeInputBatch get() = batch
     val size: Int get() = batch.size
     val toolType: InputToolType get() = source.toolType
+
+    /** Copies a recorded stroke's native noise seed (stored in the file), so a replayed stroke encodes identically. */
+    fun setNoiseSeed(seed: Int) {
+        batch.setNoiseSeed(seed)
+    }
 
     /** Starts a stroke at [xPu], [yPu]; the first sample's elapsed time is always 0. */
     fun begin(
@@ -124,8 +124,8 @@ class InkStrokeInput(
         orientationRadians: Float,
     ): StrokeInput? {
         val p = pressureFor(pressure)
-        val tilt = stylusOnly(tiltRadians)
-        val orientation = stylusOnly(orientationRadians)
+        val tilt = stylusOnly(tiltRadians, StrokeInput.NO_TILT)
+        val orientation = stylusOnly(orientationRadians, StrokeInput.NO_ORIENTATION)
         if (deduplicate && batch.size > 0 &&
             xPu == lastX && yPu == lastY && elapsedTimeMillis == lastTimeMillis &&
             p == lastPressure && tilt == lastTilt && orientation == lastOrientation
@@ -143,12 +143,12 @@ class InkStrokeInput(
     }
 
     private fun pressureFor(pressure: Float): Float =
-        if (source == InkPointerSource.Stylus && pressure.isFinite() && pressure >= 0f) {
+        if (source == InkSource.Pen && pressure.isFinite() && pressure >= 0f) {
             pressure.coerceIn(0f, 1f)
         } else {
             StrokeInput.NO_PRESSURE
         }
 
-    private fun stylusOnly(value: Float): Float =
-        if (source == InkPointerSource.Stylus && value.isFinite() && value >= 0f) value else StrokeInput.NO_TILT
+    private fun stylusOnly(value: Float, none: Float): Float =
+        if (source == InkSource.Pen && value.isFinite() && value >= 0f) value else none
 }

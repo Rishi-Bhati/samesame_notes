@@ -8,6 +8,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.samesame.notes.core.ink.StrokeCodec
+import org.samesame.notes.desktop.editor.api.InkSource
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -52,9 +53,9 @@ class FixtureEncodingTest {
         if (inputs.size == 0) return null
         val first = inputs.get(0)
         val source = when (first.toolType) {
-            InputToolType.MOUSE -> InkPointerSource.Mouse
-            InputToolType.TOUCH -> InkPointerSource.Touch
-            InputToolType.STYLUS -> InkPointerSource.Stylus
+            InputToolType.MOUSE -> InkSource.Mouse
+            InputToolType.TOUCH -> InkSource.Touch
+            InputToolType.STYLUS -> InkSource.Pen
             else -> return null
         }
         for (i in 1 until inputs.size) {
@@ -77,7 +78,7 @@ class FixtureEncodingTest {
             )
         }
         // The proto stores the per-stroke noise seed; the rebuilt batch must carry the Android one.
-        builder.inputs.setNoiseSeed(inputs.getNoiseSeed())
+        builder.setNoiseSeed(inputs.getNoiseSeed())
         return Stroke(stroke.brush, builder.inputs)
     }
 

@@ -4,13 +4,14 @@ import androidx.ink.brush.InputToolType
 import androidx.ink.strokes.StrokeInput
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
+import org.samesame.notes.desktop.editor.api.InkSource
 
 class InkStrokeInputTest {
     private val clock = FakeClock()
 
     @Test
     fun mouseCarriesNoPressureAndMouseToolType() {
-        val input = InkStrokeInput(InkPointerSource.Mouse, clock::now)
+        val input = InkStrokeInput(InkSource.Mouse, clock::now)
         input.begin(10f, 20f)
         clock.advance(16)
         input.add(12f, 22f, pressure = 0.7f)
@@ -33,7 +34,7 @@ class InkStrokeInputTest {
 
     @Test
     fun stylusKeepsPressureTiltAndOrientation() {
-        val input = InkStrokeInput(InkPointerSource.Stylus, clock::now)
+        val input = InkStrokeInput(InkSource.Pen, clock::now)
         input.begin(1f, 2f, pressure = 0.25f, tiltRadians = 0.4f, orientationRadians = 1.2f)
         clock.advance(8)
         input.add(3f, 4f, pressure = 1.4f, tiltRadians = 0.5f, orientationRadians = 2f)
@@ -50,7 +51,7 @@ class InkStrokeInputTest {
 
     @Test
     fun exactDuplicateSamplesAreDropped() {
-        val input = InkStrokeInput(InkPointerSource.Touch, clock::now)
+        val input = InkStrokeInput(InkSource.Touch, clock::now)
         input.begin(5f, 6f)
         clock.advance(4)
         assertThat(input.add(5f, 6f)).isNull()
@@ -63,7 +64,7 @@ class InkStrokeInputTest {
 
     @Test
     fun elapsedTimeNeverGoesBackwards() {
-        val input = InkStrokeInput(InkPointerSource.Mouse, clock::now)
+        val input = InkStrokeInput(InkSource.Mouse, clock::now)
         input.begin(0f, 0f)
         clock.advance(20)
         input.add(1f, 0f)
@@ -75,7 +76,7 @@ class InkStrokeInputTest {
 
     @Test
     fun replayTimesAreExplicit() {
-        val input = InkStrokeInput(InkPointerSource.Stylus)
+        val input = InkStrokeInput(InkSource.Pen)
         input.beginAt(5L, 0f, 0f, pressure = 0.5f)
         input.addAt(21L, 9f, 9f, pressure = 0.5f)
         assertThat(input.inputs.get(0).elapsedTimeMillis).isEqualTo(5L)

@@ -2,20 +2,20 @@ plugins {
     alias(libs.plugins.samesame.desktop.library)
 }
 
-// Desktop ink capture (desktop-app.md 4, D3b): pointer samples -> androidx.ink input batch -> live InProgressStroke
-// drawn in its own wet layer -> finished Stroke committed through the shared EditorSession. Eraser and lasso move stay
-// in :feature:composer's SessionToolHandlers; this module only supplies capture and validates those paths.
-// Only desktop:app's DesktopGraph constructs it.
+// Desktop ink capture (desktop-app.md 4, D3b): implements desktop:editor-api's InkCapture. Pointer samples ->
+// androidx.ink input batch -> live InProgressStroke published as the wet Stroke -> finished Stroke committed through the
+// shared EditorSession. Eraser and lasso move stay in :feature:composer's SessionToolHandlers; this module only supplies
+// capture and validates those paths. Only desktop:app's DesktopGraph constructs it.
 dependencies {
+    api(projects.desktop.editorApi)
     implementation(projects.feature.composer)
     implementation(projects.core.ink)
-    implementation(projects.core.model)
     implementation(projects.core.data)
-    implementation(projects.core.renderApi)
-    implementation(libs.kotlinx.coroutines.core)
 
-    // The wet-layer pixel/latency test renders through the real Skia renderer.
+    testImplementation(projects.core.model)
+    // The wet-layer pixel/latency test draws through the real Skia renderer, like the editor canvas.
     testImplementation(projects.core.renderSkia)
+    testImplementation(libs.kotlinx.coroutines.core)
     testImplementation(libs.kotlinx.coroutines.test)
 }
 

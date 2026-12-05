@@ -3,7 +3,6 @@ package org.samesame.notes.core.render.skia
 import androidx.ink.brush.BrushPaint
 import androidx.ink.geometry.MutableVec
 import androidx.ink.geometry.PartitionedMesh
-import androidx.ink.strokes.InProgressStroke
 import androidx.ink.strokes.Stroke
 import org.jetbrains.skia.BlendMode
 import org.jetbrains.skia.Canvas
@@ -27,7 +26,6 @@ import org.samesame.notes.core.render.PageRaster
 import org.samesame.notes.core.render.PageStyle
 import org.samesame.notes.core.render.RenderSink
 import org.samesame.notes.core.render.StrokeRenderer
-import org.samesame.notes.core.render.WetInkRenderer
 
 /** A Skia canvas to draw ink into: an off-screen surface, or Compose Desktop's canvas ([drawInk]). */
 class SkiaCanvasSink(val canvas: Canvas) : RenderSink
@@ -44,7 +42,7 @@ class SkiaCanvasSink(val canvas: Canvas) : RenderSink
  *
  * Thread safety: one instance may be used from one thread at a time (scratch vectors are reused).
  */
-class SkiaStrokeRenderer : StrokeRenderer, WetInkRenderer {
+class SkiaStrokeRenderer : StrokeRenderer {
     private val grain: Image by lazy { grainImage() }
     private val scratch = MutableVec()
 
@@ -70,31 +68,6 @@ class SkiaStrokeRenderer : StrokeRenderer, WetInkRenderer {
                     paint.color = argb
                     if (brushPaint != null) applyGrain(paint, argb, brushPaint, shaders)
                     outlinePath(shape, group, outlines).use { canvas.drawPath(it, paint) }
-                }
-            } finally {
-                shaders.forEach { it.close() }
-            }
-        }
-    }
-
-    /** Draws the live mesh of [stroke] (one fill per brush coat) without making it immutable. */
-    override fun drawWet(sink: RenderSink, stroke: InProgressStroke, darkInk: Boolean) {
-        require(sink is SkiaCanvasSink) { "SkiaStrokeRenderer draws into a SkiaCanvasSink, not ${sink::class.simpleName}" }
-        val brush = stroke.brush ?: return
-        val argb = if (darkInk) DarkModeInk.invert(brush.colorIntArgb) else brush.colorIntArgb
-        val coats = brush.family.coats
-        for (group in 0 until stroke.getBrushCoatCount()) {
-            val outlines = stroke.getOutlineCount(group)
-            if (outlines == 0) continue
-            val brushPaint = coats.getOrNull(group)?.paintPreferences?.firstOrNull()
-            val shaders = ArrayList<Shader>(3)
-            try {
-                Paint().use { paint ->
-                    paint.isAntiAlias = true
-                    paint.mode = PaintMode.FILL
-                    paint.color = argb
-                    if (brushPaint != null) applyGrain(paint, argb, brushPaint, shaders)
-                    wetOutlinePath(stroke, group, outlines).use { sink.canvas.drawPath(it, paint) }
                 }
             } finally {
                 shaders.forEach { it.close() }
@@ -144,26 +117,6 @@ class SkiaStrokeRenderer : StrokeRenderer, WetInkRenderer {
                 builder.moveTo(scratch.x, scratch.y)
                 for (v in 1 until count) {
                     shape.populateOutlinePosition(group, outline, v, scratch)
-                    builder.lineTo(scratch.x, scratch.y)
-                }
-                builder.closePath()
-            }
-            return builder.detach()
-        } finally {
-            builder.close()
-        }
-    }
-
-    private fun wetOutlinePath(stroke: InProgressStroke, group: Int, outlines: Int): Path {
-        val builder = PathBuilder(PathFillMode.WINDING)
-        try {
-            for (outline in 0 until outlines) {
-                val count = stroke.getOutlineVertexCount(group, outline)
-                if (count < 3) continue
-                stroke.populateOutlinePosition(group, outline, 0, scratch)
-                builder.moveTo(scratch.x, scratch.y)
-                for (v in 1 until count) {
-                    stroke.populateOutlinePosition(group, outline, v, scratch)
                     builder.lineTo(scratch.x, scratch.y)
                 }
                 builder.closePath()
