@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+
 package org.samesame.notes.desktop.textinput.ime
 
 import androidx.compose.ui.text.TextRange

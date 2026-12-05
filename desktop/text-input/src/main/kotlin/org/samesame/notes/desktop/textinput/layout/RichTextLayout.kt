@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import org.samesame.notes.core.model.Limits
 import org.samesame.notes.core.model.richtext.CharStyle
 import org.samesame.notes.core.model.richtext.ListKind
 import org.samesame.notes.core.model.richtext.OBJECT_CHAR
@@ -189,7 +190,8 @@ class RichTextLayout(
         }
         val base = TextStyle(
             color = if (checked) style.textColor.copy(alpha = BodyTextMetrics.CHECKED_ALPHA) else style.textColor,
-            fontSize = BodyTextMetrics.fontSizePu(emptySize).sp,
+            // The line height is relative to this size: the paragraph's largest run, like Android's per-line multiplier.
+            fontSize = BodyTextMetrics.fontSizePu(if (runs.isEmpty()) emptySize else runs.maxOf { it.style.fontSize ?: Limits.DEFAULT_FONT_SIZE }).sp,
             fontFamily = style.fontFamily,
             textAlign = when (ps.align) {
                 TextAlign.Left -> ComposeTextAlign.Start
@@ -417,8 +419,8 @@ class RichTextLayout(
 
     companion object {
         /**
-         * Line height as a multiple of each run's size: Android's natural Roboto line (~1.17 em) x
-         * [BodyTextMetrics.LINE_SPACING_MULT]. Compose applies an em line height per run, like Android's multiplier.
+         * Line height as a multiple of the paragraph's largest text size: Android's natural Roboto line (~1.17 em) x
+         * [BodyTextMetrics.LINE_SPACING_MULT]. Compose resolves an em line height against the paragraph style's size.
          */
         const val LINE_HEIGHT_EM = 1.17f * BodyTextMetrics.LINE_SPACING_MULT
 

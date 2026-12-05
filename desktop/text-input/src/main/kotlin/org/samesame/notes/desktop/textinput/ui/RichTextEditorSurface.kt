@@ -29,6 +29,9 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.input.pointer.isCtrlPressed as isCtrlModifier
+import androidx.compose.ui.input.pointer.isMetaPressed as isMetaModifier
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
@@ -201,7 +204,7 @@ fun RichTextEditorSurface(
                         return@awaitEachGesture
                     }
                 }
-                if (clicks == 1 && primaryClick(mods.isCtrlPressed, mods.isMetaPressed)) {
+                if (clicks == 1 && primaryClick(mods.isCtrlModifier, mods.isMetaModifier)) {
                     buffer.charStyleAt(offset).link?.let { url ->
                         editor.host.openLink(url)
                         down.consume()
