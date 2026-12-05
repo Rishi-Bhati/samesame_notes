@@ -68,6 +68,7 @@ include(":core:commands")
 include(":core:render-api")
 include(":core:render-skia")
 include(":core:render-android")
+include(":ink:natives-desktop")
 
 include(":feature:notes")
 include(":feature:notes-android")
