@@ -17,6 +17,7 @@ import org.samesame.buildlogic.macBundleVersion
 import org.samesame.buildlogic.macInfoPlistExtraKeys
 import org.samesame.buildlogic.registerMacIconTask
 import org.samesame.buildlogic.registerWindowsIconTask
+import org.samesame.buildlogic.useDesktopInkNatives
 
 /**
  * Compose Desktop application (`desktop:app`): Kotlin/JVM + JetBrains Compose, `main()` in
@@ -125,6 +126,9 @@ class DesktopApplicationConventionPlugin : Plugin<Project> {
         tasks.withType(org.gradle.api.tasks.testing.Test::class.java).configureEach {
             failOnNoDiscoveredTests.set(false)
         }
+
+        // libink for every desktop OS/CPU (the stock androidx.ink loader has linux-x86_64 + macos-arm64 only).
+        useDesktopInkNatives("implementation")
 
         dependencies {
             add("implementation", composeDesktopRuntime(libs))

@@ -4,11 +4,10 @@ package androidx.ink.nativeloader
 
 import androidx.ink.strokes.MutableStrokeInputBatch
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import org.junit.Assert.assertThrows
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
-import java.util.Locale
 
 class NativeLoaderTest {
     @Test
@@ -66,15 +65,16 @@ class NativeLoaderTest {
         assertThat(opened.readBytes()).isEqualTo(byteArrayOf(1, 2, 3))
     }
 
-    @OptIn(InkInternalOnlyApi::class)
+    /**
+     * The guard every desktop CI job runs: libink must load on this host. A platform without its libink fails here,
+     * loudly, instead of the ink tests elsewhere skipping themselves.
+     */
     @Test
-    fun loadsBundledNativeLibAndInitializesInkOnLinuxX64() {
-        val os = System.getProperty("os.name").orEmpty().lowercase(Locale.US)
-        val arch = System.getProperty("os.arch").orEmpty().lowercase(Locale.US)
-        assumeTrue("Linux x64 only", os.contains("linux") && (arch == "amd64" || arch == "x86_64"))
-
-        // Confirm our replacement NativeLoader is the one loaded (resolvePlatformLib is not in stock).
-        assertThat(NativeLoader.resolvePlatformLib().resourcePath).isEqualTo("linux-x86_64/libink.so")
+    fun loadsLibinkForThisHostAndInitializesInk() {
+        val lib = NativeLoader.resolvePlatformLib()
+        val present = NativeLoader::class.java.classLoader.getResource(lib.resourcePath) != null ||
+            lib.fallbackResourcePath?.let { NativeLoader::class.java.classLoader.getResource(it) } != null
+        assertWithMessage("libink missing from the classpath for this host (${lib.resourcePath})").that(present).isTrue()
 
         NativeLoader.load()
         assertThat(StatusNative.statusCodeOk()).isEqualTo(0)

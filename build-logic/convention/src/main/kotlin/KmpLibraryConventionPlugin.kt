@@ -10,6 +10,7 @@ import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.samesame.buildlogic.library
 import org.samesame.buildlogic.libs
+import org.samesame.buildlogic.useDesktopInkNatives
 import org.samesame.buildlogic.version
 
 /**
@@ -70,6 +71,9 @@ class KmpLibraryConventionPlugin : Plugin<Project> {
                 implementation(libs.library("androidx-test-runner"))
             }
         }
+
+        // The desktop target loads libink through :ink:natives-desktop (every desktop OS/CPU); Android is untouched.
+        useDesktopInkNatives("desktopMainImplementation") { it.startsWith("desktop") }
 
         // Not every module has tests in every source set.
         tasks.withType<Test>().configureEach { failOnNoDiscoveredTests.set(false) }

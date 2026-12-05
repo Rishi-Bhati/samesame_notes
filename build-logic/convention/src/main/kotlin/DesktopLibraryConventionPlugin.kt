@@ -7,6 +7,7 @@ import org.samesame.buildlogic.composeDesktopRuntime
 import org.samesame.buildlogic.configureKotlinJvm
 import org.samesame.buildlogic.library
 import org.samesame.buildlogic.libs
+import org.samesame.buildlogic.useDesktopInkNatives
 
 /**
  * Desktop-only Compose library (Kotlin/JVM, e.g. `desktop:gallery`): Compose compiler + stability config, Compose UI
@@ -25,6 +26,9 @@ class DesktopLibraryConventionPlugin : Plugin<Project> {
         tasks.withType(org.gradle.api.tasks.testing.Test::class.java).configureEach {
             failOnNoDiscoveredTests.set(false)
         }
+
+        // libink for every desktop OS/CPU (the stock androidx.ink loader has linux-x86_64 + macos-arm64 only).
+        useDesktopInkNatives("implementation")
 
         dependencies {
             add("implementation", libs.library("compose-mp-ui"))

@@ -2,15 +2,8 @@ plugins {
     alias(libs.plugins.samesame.desktop.application)
 }
 
-// Replace stock ink-nativeloader-jvm (linux-x86_64/macos-arm64 only) with :ink:natives-desktop for all desktop targets.
-configurations.configureEach {
-    exclude(group = "androidx.ink", module = "ink-nativeloader")
-    exclude(group = "androidx.ink", module = "ink-nativeloader-jvm")
-}
-
 // Windows, menus and wiring only (desktop-app.md 3a rule 5); everything else comes from shared or platform modules.
 dependencies {
-    implementation(projects.ink.nativesDesktop)
     implementation(projects.core.designsystem)
     implementation(projects.desktop.gallery)
     implementation(projects.desktop.strings)

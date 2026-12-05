@@ -3,6 +3,8 @@
 .kotlin/
 build/
 native/target/
+# libink built by CI (.github/workflows/libink.yml), downloaded before desktop builds
+ink/natives-desktop/prebuilt/
 captures/
 *.apk
 *.aab

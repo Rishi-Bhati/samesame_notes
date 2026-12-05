@@ -67,8 +67,12 @@ val extractStockInkNatives = tasks.register<ExtractStockInkNativesTask>("extract
     outDir.set(layout.buildDirectory.dir("generated/stock-natives"))
 }
 
+// libink for the other desktop platforms is built from source by .github/workflows/libink.yml (CMake recipe in
+// native/). CI downloads those artifacts into prebuilt/<os>-<arch>/libink.<ext> before the desktop build; locally the
+// directory is usually empty (Linux x64 and macOS arm64 come from the stock jar above). Not committed (.gitignore).
 sourceSets.main {
     resources.srcDir(extractStockInkNatives.flatMap { it.outDir })
+    resources.srcDir(layout.projectDirectory.dir("prebuilt"))
 }
 
 dependencies {
