@@ -133,10 +133,14 @@ internal fun Project.registerMacIconTask(sourcePng: File): Provider<RegularFile>
  * Registers `packageMacZip` / `packageMacDmg` (and the `packageMac` lifecycle): the jpackage app bundle of
  * `createDistributable`, ad-hoc signed, as `SameSame-notes-<version>-macos-<arch>.zip` / `.dmg` under
  * `build/compose/binaries/main/mac/`. The work is in `desktop/packaging/macos/package-mac.sh` (codesign, ditto, hdiutil).
+ *
+ * The bundle is found in `createDistributable`'s output directory (jpackage names it after the top-level
+ * `packageName`, e.g. `samesame-notes.app`); the script ships it as `SameSame notes.app` ([MacApp.APP_NAME]).
  */
 internal fun Project.configureMacPackageTasks(packageVersion: String) {
     val script = rootProject.layout.projectDirectory.file("desktop/packaging/macos/package-mac.sh")
-    val appBundle = layout.buildDirectory.dir("compose/binaries/main/app/${MacApp.APP_NAME}.app")
+    // The directory createDistributable writes the .app into (not a hard-coded bundle name).
+    val appDir = tasks.named("createDistributable", AbstractJPackageTask::class.java).flatMap { it.destinationDir }
     val outDir = layout.buildDirectory.dir("compose/binaries/main/mac")
     val arch = macArchLabel()
 
@@ -145,25 +149,26 @@ internal fun Project.configureMacPackageTasks(packageVersion: String) {
             group = "compose desktop"
             description = "Ad-hoc signs the macOS app bundle and builds the $what ($arch)."
             dependsOn("createDistributable")
-            inputs.dir(appBundle)
+            inputs.dir(appDir)
             inputs.file(script)
             outputs.file(outDir.map { it.file("SameSame-notes-$packageVersion-macos-$arch.$extension") })
             executable = "bash"
             argumentProviders.add {
                 listOf(
                     script.asFile.absolutePath,
-                    appBundle.get().asFile.absolutePath,
+                    appDir.get().asFile.absolutePath,
                     packageVersion,
                     arch,
                     outDir.get().asFile.absolutePath,
                     kind,
+                    MacApp.APP_NAME,
                 )
             }
         }
 
     val zip = register("packageMacZip", "zip", "zip", "plain .zip of the .app")
     val dmg = register("packageMacDmg", "dmg", "dmg", ".dmg disk image")
-    // Both tasks sign the same bundle in place; never at the same time.
+    // Each task signs its own staged copy; keep them in a fixed order anyway.
     dmg.configure { mustRunAfter(zip) }
     tasks.register("packageMac") {
         group = "compose desktop"
