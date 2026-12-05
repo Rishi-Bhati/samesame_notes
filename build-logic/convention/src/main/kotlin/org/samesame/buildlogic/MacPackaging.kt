@@ -139,8 +139,6 @@ internal fun Project.registerMacIconTask(sourcePng: File): Provider<RegularFile>
  */
 internal fun Project.configureMacPackageTasks(packageVersion: String) {
     val script = rootProject.layout.projectDirectory.file("desktop/packaging/macos/package-mac.sh")
-    // The directory createDistributable writes the .app into (not a hard-coded bundle name).
-    val appDir = tasks.named("createDistributable", AbstractJPackageTask::class.java).flatMap { it.destinationDir }
     val outDir = layout.buildDirectory.dir("compose/binaries/main/mac")
     val arch = macArchLabel()
 
@@ -149,6 +147,9 @@ internal fun Project.configureMacPackageTasks(packageVersion: String) {
             group = "compose desktop"
             description = "Ad-hoc signs the macOS app bundle and builds the $what ($arch)."
             dependsOn("createDistributable")
+            // The directory createDistributable writes the .app into (not a hard-coded bundle name). Looked up here,
+            // lazily: Compose registers createDistributable only after the build script has been evaluated.
+            val appDir = project.tasks.named("createDistributable", AbstractJPackageTask::class.java).flatMap { it.destinationDir }
             inputs.dir(appDir)
             inputs.file(script)
             outputs.file(outDir.map { it.file("SameSame-notes-$packageVersion-macos-$arch.$extension") })

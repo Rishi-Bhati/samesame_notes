@@ -132,6 +132,8 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
         shell: pwsh
         run: |
+          # FindJNI (CMake 4.x) parses JAVA_HOME as CMake code: backslashes break it ("Invalid character escape").
+          $javaHome = $env:JAVA_HOME -replace '\\', '/'
           # Default generator = the newest Visual Studio on the runner (multi-config: output in build\Release).
           cmake -A "${{ matrix.cmake_arch }}" `
             -S ink/natives-desktop/native `
@@ -139,7 +141,7 @@ jobs:
             -DINK_USE_SYSTEM_DEPS=OFF `
             -DINK_SOURCE_DIR="$env:RUNNER_TEMP\deps\ink" `
             -DLIBTESS2_SOURCE_DIR="$env:RUNNER_TEMP\deps\libtess2" `
-            -DJAVA_HOME="$env:JAVA_HOME"
+            -DJAVA_HOME="$javaHome"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build "$env:RUNNER_TEMP\build" --config Release --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
