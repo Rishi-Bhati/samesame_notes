@@ -12,6 +12,7 @@ dependencies {
     implementation(projects.desktop.screensFiles)
     implementation(projects.desktop.screensEditor)
     implementation(projects.desktop.editorApi)
+    implementation(projects.desktop.textInput)
     implementation(projects.feature.composer)
     implementation(projects.core.exportApi)
     implementation(projects.core.files)

@@ -16,6 +16,8 @@ import org.samesame.notes.feature.composer.toolbar.EditorMode
 import org.samesame.notes.feature.composer.toolbar.Panel
 import org.samesame.notes.feature.composer.toolbar.PenModeTool
 import org.samesame.notes.feature.composer.toolbar.ToolbarIntent
+import org.samesame.notes.desktop.editor.api.BodyTextCommand
+import org.samesame.notes.core.model.richtext.TextAlign
 
 /**
  * Binds all editor, text, and pen commands (`desktop-ux.md` 4.1) for an active [DesktopEditorController]
@@ -44,12 +46,26 @@ object EditorCommands {
         bind(CommandIds.SaveAsFile, inEditor) { c.env.actions.onSaveAsFile(c.noteId) }
         bind(CommandIds.Undo, { CommandState(enabled = ready() && c.chromeState.undo.canUndo) }) { c.undo() }
         bind(CommandIds.Redo, { CommandState(enabled = ready() && c.chromeState.undo.canRedo) }) { c.redo() }
-        bind(CommandIds.Cut, { CommandState(enabled = ready() && !c.selectionState.isEmpty) }) { c.sessionOrNull?.cutSelection() }
-        bind(CommandIds.Copy, { CommandState(enabled = ready() && !c.selectionState.isEmpty) }) { c.sessionOrNull?.copySelection() }
-        bind(CommandIds.Paste, { CommandState(enabled = ready() && c.chromeState.canPaste) }) {
-            val pid = c.documentState?.pages?.getOrNull(c.currentPageIndex)?.id
-            if (pid != null) c.sessionOrNull?.paste(pid, false, androidx.compose.ui.geometry.Offset.Zero)
+        // While the editable body has focus, the clipboard commands act on its text (D4), else on selected objects.
+        val inBody: () -> Boolean = { c.bodyTextFocused && c.bodyEditable }
+        bind(CommandIds.Cut, {
+            CommandState(enabled = ready() && if (inBody()) c.bodyHasTextSelection else !c.selectionState.isEmpty)
+        }) { if (inBody()) c.performText(BodyTextCommand.Cut) else c.sessionOrNull?.cutSelection() }
+        bind(CommandIds.Copy, {
+            CommandState(enabled = ready() && if (inBody()) c.bodyHasTextSelection else !c.selectionState.isEmpty)
+        }) { if (inBody()) c.performText(BodyTextCommand.Copy) else c.sessionOrNull?.copySelection() }
+        bind(CommandIds.Paste, { CommandState(enabled = ready() && (inBody() || c.chromeState.canPaste)) }) {
+            if (inBody()) {
+                c.performText(BodyTextCommand.Paste)
+            } else {
+                val pid = c.documentState?.pages?.getOrNull(c.currentPageIndex)?.id
+                if (pid != null) c.sessionOrNull?.paste(pid, false, androidx.compose.ui.geometry.Offset.Zero)
+            }
         }
+        bind(CommandIds.PastePlain, { CommandState(enabled = ready() && inBody()) }) { c.performText(BodyTextCommand.PastePlain) }
+        // Select all is not bound here: the notes list binds it in the same window and the registry runs only the top
+        // handler, so an editor binding would shadow the list's. With the list's disabled, Ctrl/Cmd+A falls through to
+        // the focused body surface, whose own keymap selects the text.
         bind(CommandIds.Delete, { CommandState(enabled = ready() && !c.selectionState.isEmpty) }) { c.sessionOrNull?.deleteSelection() }
         bind(CommandIds.Find, inEditor) { if (c.findOpen) c.closeFind() else c.openFind() }
         bind(CommandIds.FindNext, { CommandState(enabled = ready() && c.findOpen && c.searchNavigator.canForward) }) { c.findNext() }
@@ -99,17 +115,27 @@ object EditorCommands {
         bind(CommandIds.DeleteNote, inEditor) { c.openDialog(DialogKind.DeleteNote) }
         bind(CommandIds.InsertImage, inEditor) { c.insertImageFromPicker() }
 
-        // Text formatting (opens panels / informs read-only status until D4)
+        // Text formatting: panels, and the body's formats through the binder (read-only status when not editable)
         bind(CommandIds.FontColour, inText) { c.dispatch(ToolbarIntent.TogglePanel(Panel.FontColor)) }
         bind(CommandIds.HighlightColour, inText) { c.dispatch(ToolbarIntent.TogglePanel(Panel.Highlight)) }
         bind(CommandIds.TextOptions, inText) { c.dispatch(ToolbarIntent.TogglePanel(Panel.TextOptions)) }
         listOf(
-            CommandIds.Bold, CommandIds.Italic, CommandIds.Underline, CommandIds.Strikethrough,
-            CommandIds.Checklist, CommandIds.Bullets, CommandIds.Numbering,
-            CommandIds.Indent, CommandIds.Outdent, CommandIds.FontBigger, CommandIds.FontSmaller,
-            CommandIds.AlignLeft, CommandIds.AlignCentre, CommandIds.AlignRight,
-        ).forEach { id ->
-            bind(id, inText) { c.showStatus(c.env.strings.string(Res.string.desktop_editor_text_readonly)) }
+            CommandIds.Bold to BodyTextCommand.Bold,
+            CommandIds.Italic to BodyTextCommand.Italic,
+            CommandIds.Underline to BodyTextCommand.Underline,
+            CommandIds.Strikethrough to BodyTextCommand.Strikethrough,
+            CommandIds.Checklist to BodyTextCommand.Checklist,
+            CommandIds.Bullets to BodyTextCommand.Bullets,
+            CommandIds.Numbering to BodyTextCommand.Numbering,
+            CommandIds.Indent to BodyTextCommand.Indent,
+            CommandIds.Outdent to BodyTextCommand.Outdent,
+            CommandIds.FontBigger to BodyTextCommand.FontBigger,
+            CommandIds.FontSmaller to BodyTextCommand.FontSmaller,
+            CommandIds.AlignLeft to BodyTextCommand.Align(TextAlign.Left),
+            CommandIds.AlignCentre to BodyTextCommand.Align(TextAlign.Center),
+            CommandIds.AlignRight to BodyTextCommand.Align(TextAlign.Right),
+        ).forEach { (id, command) ->
+            bind(id, inText) { c.performText(command) }
         }
 
         // Pen tools & shortcuts
@@ -170,9 +196,7 @@ object EditorCommands {
     /** Populates `MenuSlot.FontSizes` in menu bar. */
     fun fontSizeMenuEntries(c: DesktopEditorController): List<MenuEntry> =
         TextSizeCatalog.SIZES.map { pt ->
-            MenuItem("$pt", onClick = {
-                c.showStatus(c.env.strings.string(Res.string.desktop_editor_text_readonly))
-            })
+            MenuItem("$pt", onClick = { c.performText(BodyTextCommand.FontSize(pt.toFloat())) })
         }
 
     /** Populates `MenuSlot.InsertItems` in Android order (`desktop-ux.md` 2.4). */

@@ -47,6 +47,8 @@ import org.samesame.notes.core.model.files.LibraryFile
 import org.samesame.notes.core.model.richtext.RichText
 import org.samesame.notes.core.security.LockToken
 import org.samesame.notes.desktop.strings.Res
+import org.samesame.notes.desktop.editor.api.BodyTextCommand
+import org.samesame.notes.core.model.NoteKind
 import org.samesame.notes.feature.composer.canvas.DocumentLayout
 import org.samesame.notes.feature.composer.canvas.Viewport
 import org.samesame.notes.feature.composer.panels.EraserMode
@@ -178,6 +180,9 @@ class DesktopEditorController(
     var spaceHeld: Boolean by mutableStateOf(false)
     var eyedropperActive: Boolean by mutableStateOf(false)
     var hoverPointView: Offset? by mutableStateOf(null)
+
+    /** The editable body (D4 surface) has the keyboard focus: Cut / Copy / Paste / Select all go to the text. */
+    var bodyTextFocused: Boolean by mutableStateOf(false)
     var statusMessage: String? by mutableStateOf(null)
         private set
 
@@ -285,7 +290,10 @@ class DesktopEditorController(
                 viewStateSink = { state -> env.notes.saveViewState(id, state) },
             ).also { it.autoSave = appSettings?.autoSaveNotes ?: true }
 
-            env.bodyTextBinder.bind(session)?.let { session.bindBody(it) }
+            // Markdown notes keep their text in the note's Markdown, not the body: Android edits them in the text
+            // document editor. The desktop has no note-backed one yet, so their body stays read-only here (D4 gap).
+            markdownNote = runCatching { env.notes.observeNote(id).first()?.kind }.getOrNull() == NoteKind.Markdown
+            if (!markdownNote) env.bodyTextBinder.bind(session)?.let { session.bindBody(it) }
             val handlers = SessionToolHandlers(
                 session = session,
                 locator = PageLocator { docPt ->
@@ -977,7 +985,35 @@ class DesktopEditorController(
     }
 
     private fun toggleTodoOnSelectionOrMessage() {
-        showStatus(env.strings.string(Res.string.desktop_editor_text_readonly))
+        performText(BodyTextCommand.Checklist)
+    }
+
+    /** A Markdown note (text in the note's Markdown): never bound for editing in the composer. */
+    var markdownNote: Boolean by mutableStateOf(false)
+        private set
+
+    /** The body is edited through a [BodyTextSurface] (D4); false = drawn read-only. */
+    val bodyEditable: Boolean get() = env.bodyTextBinder.isEditable && env.bodyTextSurface != null && !markdownNote
+
+    /**
+     * Runs a text command on the note body through [EditorEnvironment.bodyTextBinder]; when the body is read-only
+     * (no editable binder, Reading mode) it says so in the status line instead. True when the body took it.
+     */
+    fun performText(command: BodyTextCommand): Boolean {
+        val s = sessionOrNull
+        val done = s != null && bodyEditable && env.bodyTextBinder.perform(s, command)
+        if (!done) showStatus(env.strings.string(Res.string.desktop_editor_text_readonly))
+        env.registry.notifyStateChanged()
+        return done
+    }
+
+    /** The body has a text selection (Cut / Copy enabled while it has focus). */
+    val bodyHasTextSelection: Boolean get() = sessionOrNull?.let { env.bodyTextBinder.hasTextSelection(it) } == true
+
+    fun onBodyFocusChanged(focused: Boolean) {
+        bodyTextFocused = focused
+        env.actions.onTextInputFocus(focused)
+        env.registry.notifyStateChanged()
     }
 
     fun flushAndClose() {
@@ -990,7 +1026,11 @@ class DesktopEditorController(
         metaJob?.cancel()
         val s = sessionOrNull
         if (s != null) {
-            val job = env.uiScope.launch { runCatching { s.finish() } }
+            val job = env.uiScope.launch {
+                runCatching { s.finish() }
+                // After the final flush (it reads the body through the binding), release the binder's editor.
+                if (!markdownNote) runCatching { env.bodyTextBinder.unbind(s) }
+            }
             closeGate.register(noteId, job)
         }
         mediaImages.clear()

@@ -108,5 +108,8 @@ include(":desktop:screens-settings")
 include(":desktop:screens-files")
 include(":desktop:editor-api")
 include(":desktop:screens-editor")
+// D4 text input: seams in text-input-api, the editor in text-input (desktop-app.md 3a).
+include(":desktop:text-input-api")
+include(":desktop:text-input")
 include(":desktop:gallery")
 include(":desktop:app")
