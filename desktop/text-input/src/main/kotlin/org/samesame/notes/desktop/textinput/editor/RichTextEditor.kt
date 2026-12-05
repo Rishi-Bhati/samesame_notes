@@ -115,6 +115,17 @@ class RichTextEditor(
         }
     }
 
+    /**
+     * A character-style change at the selection (or the typing style at a caret) from a panel: text colour, highlight,
+     * size. Ends the typing burst first like the toolbar formats. False when read-only.
+     */
+    fun applyCharStyle(transform: (CharStyle) -> CharStyle): Boolean {
+        if (readOnly) return false
+        return buffer.batch { format { buffer.applyCharStyle(transform) } }
+    }
+
+    val hasSelection: Boolean get() = !buffer.selection.collapsed
+
     private fun TextAction.allowedReadOnly(): Boolean =
         this is TextAction.Move || this == TextAction.Copy || this == TextAction.SelectAll
 

@@ -81,6 +81,8 @@ import org.samesame.notes.feature.composer.toolbar.ColorTarget
 import org.samesame.notes.feature.composer.toolbar.Menu
 import org.samesame.notes.feature.composer.toolbar.Panel
 import org.samesame.notes.feature.composer.toolbar.ToolbarIntent
+import org.samesame.notes.core.model.Limits
+import org.samesame.notes.desktop.editor.api.BodyTextCommand
 
 /** Renders anchored popover panels above the toolbar, Insert/Overflow top-bar menus, and canvas right-click menu. */
 @Composable
@@ -611,7 +613,9 @@ private fun TextOptionsPopover(c: DesktopEditorController) {
                 )
             }
         }
-        Text(stringResource(Res.string.desktop_editor_text_readonly), color = colors.textSecondary, fontSize = 11.sp)
+        if (!c.bodyEditable) {
+            Text(stringResource(Res.string.desktop_editor_text_readonly), color = colors.textSecondary, fontSize = 11.sp)
+        }
     }
 }
 
@@ -630,7 +634,10 @@ private fun TextColorPopover(c: DesktopEditorController, isHighlight: Boolean) {
             recentColors = c.toolsState.prefs.recentColors,
             paletteSets = c.toolsState.prefs.paletteSets,
             dark = colors.isDark,
-            onPick = { c.showStatus(c.env.strings.string(Res.string.desktop_editor_text_readonly)) },
+            onPick = { argb ->
+                c.performText(if (isHighlight) BodyTextCommand.Highlight(argb) else BodyTextCommand.FontColour(argb))
+                c.sessionOrNull?.toolController?.addRecentColor(argb)
+            },
             onCustom = {
                 c.dispatch(ToolbarIntent.OpenColorPicker(if (isHighlight) ColorTarget.Highlight else ColorTarget.FontColor))
             },
@@ -643,15 +650,15 @@ private fun FontSizePopover(c: DesktopEditorController) {
     val colors = SameSameTheme.colors
     Column(Modifier.width(180.dp).heightIn(max = 320.dp).verticalScroll(rememberScrollState()).padding(8.dp)) {
         listOf(
-            stringResource(Res.string.feature_composer_heading_1),
-            stringResource(Res.string.feature_composer_heading_2),
-            stringResource(Res.string.feature_composer_heading_3),
-            stringResource(Res.string.feature_composer_body),
-        ).forEach { h ->
+            stringResource(Res.string.feature_composer_heading_1) to BodyTextCommand.FontSize(TextSizeCatalog.Heading.H1.size.toFloat(), bold = true),
+            stringResource(Res.string.feature_composer_heading_2) to BodyTextCommand.FontSize(TextSizeCatalog.Heading.H2.size.toFloat(), bold = true),
+            stringResource(Res.string.feature_composer_heading_3) to BodyTextCommand.FontSize(TextSizeCatalog.Heading.H3.size.toFloat(), bold = true),
+            stringResource(Res.string.feature_composer_body) to BodyTextCommand.FontSize(Limits.DEFAULT_FONT_SIZE),
+        ).forEach { (h, pick) ->
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable {
-                    c.showStatus(c.env.strings.string(Res.string.desktop_editor_text_readonly))
                     c.dispatch(ToolbarIntent.ClosePanel)
+                    c.performText(pick)
                 }.padding(horizontal = 10.dp, vertical = 6.dp),
             ) {
                 Text(h, color = colors.textPrimary, fontSize = 13.sp)
@@ -661,8 +668,8 @@ private fun FontSizePopover(c: DesktopEditorController) {
         TextSizeCatalog.SIZES.forEach { pt ->
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable {
-                    c.showStatus(c.env.strings.string(Res.string.desktop_editor_text_readonly))
                     c.dispatch(ToolbarIntent.ClosePanel)
+                    c.performText(BodyTextCommand.FontSize(pt.toFloat()))
                 }.padding(horizontal = 10.dp, vertical = 5.dp),
             ) {
                 Text("$pt", color = colors.textPrimary, fontSize = 13.sp)
@@ -790,7 +797,8 @@ private fun DesktopColorPickerDialog(
                                 ColorTarget.Pen -> s.toolController.updatePrefs { it.copy(penColor = argb) }
                                 ColorTarget.Highlighter -> s.toolController.updatePrefs { it.copy(highlighterColor = argb) }
                                 ColorTarget.ChangeStyle -> s.restyleSelection(colorArgb = argb.toInt())
-                                else -> c.showStatus(c.env.strings.string(Res.string.desktop_editor_text_readonly))
+                                ColorTarget.FontColor -> c.performText(BodyTextCommand.FontColour(argb))
+                                ColorTarget.Highlight -> c.performText(BodyTextCommand.Highlight(argb))
                             }
                             s.toolController.addRecentColor(argb)
                         }

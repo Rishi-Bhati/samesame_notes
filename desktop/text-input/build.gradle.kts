@@ -8,6 +8,7 @@ plugins {
 // Paragraph). Interfaces it implements live in desktop:text-input-api and feature:composer; DesktopGraph wires it.
 dependencies {
     api(projects.desktop.textInputApi)
+    api(projects.desktop.editorApi)
     api(projects.feature.composer)
     api(projects.core.commands)
     api(projects.core.model)

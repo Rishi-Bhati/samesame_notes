@@ -3,6 +3,9 @@ package org.samesame.notes.desktop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import org.samesame.notes.core.data.Clock
 import org.samesame.notes.core.data.DesktopData
 import org.samesame.notes.core.data.lock.LockVaults
@@ -94,7 +97,13 @@ import org.samesame.notes.desktop.editor.PdfPageSource
 import org.samesame.notes.desktop.editor.api.BodyTextBinder
 import org.samesame.notes.desktop.editor.api.InkCapture
 import org.samesame.notes.desktop.editor.api.NoOpInkCapture
-import org.samesame.notes.desktop.editor.api.ReadOnlyBodyTextBinder
+import org.samesame.notes.desktop.editor.BodyTextSurface
+import org.samesame.notes.desktop.notes.TextInputBodySurface
+import org.samesame.notes.desktop.notes.openExternalLink
+import org.samesame.notes.desktop.textinput.DesktopTextInput
+import org.samesame.notes.desktop.textinput.SessionBodyBinder
+import org.samesame.notes.desktop.textinput.clipboard.AwtTextClipboard
+import java.awt.Toolkit
 import org.samesame.notes.feature.composer.session.EditorClipboard
 import org.samesame.notes.platform.api.DesktopFiles
 import org.samesame.notes.platform.api.FileDragAndDrop
@@ -288,8 +297,26 @@ class DesktopGraph(
     /** Wet ink capture (D3b `desktop:ink-capture`). */
     val inkCapture: InkCapture by lazy { NoOpInkCapture }
 
-    /** Body text input (D4 `desktop:text-input`); read-only until then. */
-    val bodyTextBinder: BodyTextBinder by lazy { ReadOnlyBodyTextBinder }
+    /** Main-thread scope of the editors: outlives a closing editor's composition so its final save completes. */
+    val editorUiScope: CoroutineScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main) }
+
+    /** Body text input (D4 `desktop:text-input`): one editor per open note, the OS clipboard (rich + plain). */
+    internal val sessionBodyBinder: SessionBodyBinder by lazy {
+        val moveChecked = appSettings.settings.map { it.moveCheckedToBottom }
+            .stateIn(editorUiScope, SharingStarted.Eagerly, true)
+        SessionBodyBinder(
+            textInput = DesktopTextInput(AwtTextClipboard { runCatching { Toolkit.getDefaultToolkit().systemClipboard }.getOrNull() }, os),
+            uiScope = editorUiScope,
+            moveCheckedToBottom = { moveChecked.value },
+            openLink = ::openExternalLink,
+        )
+    }
+
+    /** The body binder; `ReadOnlyBodyTextBinder` (with a null [bodyTextSurface]) is the read-only fallback. */
+    val bodyTextBinder: BodyTextBinder get() = sessionBodyBinder
+
+    /** The editable body the editor shows over the page (D4); null draws the body read-only. */
+    val bodyTextSurface: BodyTextSurface? by lazy { TextInputBodySurface(sessionBodyBinder) }
 
     /** PDF page backgrounds (pdf:api, later); a labelled page box until then. */
     val pdfPageSource: PdfPageSource by lazy { NoOpPdfPageSource }

@@ -1,5 +1,9 @@
 package org.samesame.notes.desktop.editor
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -55,6 +59,37 @@ object NoOpEditorMediaHost : EditorMediaHost {
     override val playbackAvailable: Boolean = false
 }
 
+/**
+ * The editable note body (D4), shown over the first page's text area in place of the read-only body drawing when
+ * [EditorEnvironment.bodyTextBinder] is editable. It draws and edits the body the binder bound to the session; the
+ * implementation lives outside this module and is picked in `DesktopGraph` (desktop-app.md 3a). Null in
+ * [EditorEnvironment.bodyTextSurface] keeps the read-only drawing.
+ */
+interface BodyTextSurface {
+    /** Lays out at its own size: [BodySurfaceParams.columnWidthPu] x its text height (>= `minHeightPu`) at `scale`. */
+    @Composable
+    fun Content(session: EditorSession, params: BodySurfaceParams, modifier: Modifier)
+}
+
+/** How the editor host shows the body surface now. Page units (pu) scale to px by [scale]. */
+@Immutable
+class BodySurfaceParams(
+    val scale: Float,
+    val columnWidthPu: Float,
+    val minHeightPu: Float,
+    /** The page is dark (dark mode paper): automatic text is light and explicit colours invert like ink. */
+    val darkInk: Boolean,
+    val textColor: Color,
+    /** False: drawn only (pen mode); the canvas keeps the pointer and the keyboard. */
+    val interactive: Boolean,
+    /** Reading mode: caret moves, selection and copy only. */
+    val readOnly: Boolean,
+    /** In-note search hits in the body (`[first, last]`) and the focused one. */
+    val searchMatches: List<IntRange>,
+    val searchCurrent: IntRange?,
+    val onFocusChanged: (Boolean) -> Unit,
+)
+
 /** Window/shell callbacks invoked by an open [DesktopEditorController]. */
 interface EditorHostActions {
     fun onLeave() {}
@@ -88,6 +123,7 @@ class EditorEnvironment(
     val clipboard: EditorClipboard = EditorClipboard(),
     val inkCapture: InkCapture = NoOpInkCapture,
     val bodyTextBinder: BodyTextBinder = ReadOnlyBodyTextBinder,
+    val bodyTextSurface: BodyTextSurface? = null,
     val pdfPageSource: PdfPageSource = NoOpPdfPageSource,
     val mediaHost: EditorMediaHost = NoOpEditorMediaHost,
     val mouseDrawsInPenMode: () -> Boolean = { true },

@@ -119,6 +119,8 @@ fun rememberRichTextEditorState(
  * Shift+click extends, primary+click opens a link, a click on a checkbox ticks it, right-click asks [onContextMenu].
  * Keys go through the editor's [org.samesame.notes.desktop.textinput.keys.TextKeymap]; typed characters and IME
  * compositions through the buffer. Unhandled keys bubble up to the window (shortcuts, Esc).
+ * [interactive] false draws the body only: no focus, keys, input method or pointer handling (pen mode, where the
+ * host's canvas takes the pointer).
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -133,6 +135,8 @@ fun RichTextEditorSurface(
     os: HostOs = HostOs.current(),
     focusRequester: FocusRequester = remember { FocusRequester() },
     onContextMenu: TextContextMenuRequest? = null,
+    interactive: Boolean = true,
+    onFocusChanged: (Boolean) -> Unit = {},
 ) {
     val revision = state.revision
     val editor = state.editor
@@ -152,13 +156,27 @@ fun RichTextEditorSurface(
         }
     }
 
+    LaunchedEffect(interactive) {
+        // Removing the focus target drops focus without a callback; keep the caret and the host in step.
+        if (!interactive && state.focused) {
+            state.focused = false
+            onFocusChanged(false)
+        }
+    }
+
     val primaryClick: (Boolean, Boolean) -> Boolean = { ctrl, meta -> if (os.isMac) meta else ctrl }
 
-    val m = modifier
+    val sized = modifier
         .requiredSize(with(density) { (columnWidth * scale).toDp() }, with(density) { (heightPu * scale).toDp() })
         .onGloballyPositioned { state.coordinates = it }
+    val m = if (!interactive) sized.drawBodyLayer(state, style, decorations) else sized
         .then(TextInputMethodElement(state))
-        .onFocusChanged { state.focused = it.isFocused }
+        .onFocusChanged {
+            if (state.focused != it.isFocused) {
+                state.focused = it.isFocused
+                onFocusChanged(it.isFocused)
+            }
+        }
         .focusRequester(focusRequester)
         .focusable()
         .onKeyEvent { ev ->
@@ -222,17 +240,20 @@ fun RichTextEditorSurface(
                 }
             }
         }
-        .drawBehind {
-            // Reading the revision here invalidates the draw on caret moves without a relayout.
-            @Suppress("UNUSED_EXPRESSION") state.revision
-            scale(state.scale, pivot = Offset.Zero) {
-                drawBody(
-                    state.layout, buffer, style,
-                    decorations.copy(caretVisible = state.focused && state.caretOn && !editor.readOnly),
-                )
-            }
-        }
+        .drawBodyLayer(state, style, decorations)
     androidx.compose.foundation.layout.Box(m)
 }
+
+private fun Modifier.drawBodyLayer(state: RichTextEditorState, style: BodyTextStyle, decorations: BodyDecorations): Modifier =
+    drawBehind {
+        // Reading the revision here invalidates the draw on caret moves without a relayout.
+        @Suppress("UNUSED_EXPRESSION") state.revision
+        scale(state.scale, pivot = Offset.Zero) {
+            drawBody(
+                state.layout, state.editor.buffer, style,
+                decorations.copy(caretVisible = state.focused && state.caretOn && !state.editor.readOnly),
+            )
+        }
+    }
 
 private const val CARET_BLINK_MS = 530L

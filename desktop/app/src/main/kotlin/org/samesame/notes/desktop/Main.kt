@@ -42,6 +42,8 @@ import kotlin.system.exitProcess
  *   seeded sample notes in a temp data dir and renders them headlessly, prints `list: OK`, exits (0 = ok);
  * - `--smoke-editor`: opens a seeded note in the desktop editor headless (temp data dir), renders it, runs editor
  *   commands, adds a page, closes and reopens to check it saved, prints `editor: OK`, exits (0 = ok);
+ * - `--smoke-text`: types into a seeded note's body headless through the text input wiring (burst, undo/redo,
+ *   checklist, bold), closes and reopens to compare the saved body, prints `text: OK`, exits (0 = ok);
  * - `--gallery`: opens the design-system gallery window (tokens, type, components, icons; light/dark switch);
  * - `--gallery-png <dir>`: renders the gallery pages and the window shells in light and dark to PNGs, exits.
  */
@@ -59,6 +61,7 @@ fun main(args: Array<String>) {
         SettingsSmokeCheck.FLAG -> exitProcess(SettingsSmokeCheck.run(System.out, System.err))
         PaletteSmokeCheck.FLAG -> exitProcess(PaletteSmokeCheck.run(System.out, System.err))
         EditorSmokeCheck.FLAG -> exitProcess(EditorSmokeCheck.run(System.out, System.err))
+        TextSmokeCheck.FLAG -> exitProcess(TextSmokeCheck.run(System.out, System.err))
         GalleryPng.FLAG -> {
             val code = GalleryPng.run(args.drop(1), System.out, System.err)
             val shell = if (code != 0) code else ShellPng.run(args.drop(1), System.out, System.err)

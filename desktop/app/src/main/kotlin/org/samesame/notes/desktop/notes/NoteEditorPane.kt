@@ -5,9 +5,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import org.samesame.notes.core.commands.CommandContext
 import org.samesame.notes.desktop.DesktopGraph
 import org.samesame.notes.desktop.editor.DesktopComposerHost
@@ -46,15 +43,14 @@ fun editorEnvironment(g: DesktopGraph, registry: org.samesame.notes.core.command
         clipboard = g.editorClipboard,
         inkCapture = g.inkCapture,
         bodyTextBinder = g.bodyTextBinder,
+        bodyTextSurface = g.bodyTextSurface,
         pdfPageSource = g.pdfPageSource,
         mediaHost = g.editorMediaHost,
         clock = g.clock,
         // App-wide UI scope: a closing editor's final save must outlive its composition (Android uses appScope).
-        uiScope = EditorUiScope,
+        uiScope = g.editorUiScope,
         actions = actions,
     )
-
-private val EditorUiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
 /**
  * One open note in a window (note pane, narrow view or note window): creates the controller for [noteId], binds the

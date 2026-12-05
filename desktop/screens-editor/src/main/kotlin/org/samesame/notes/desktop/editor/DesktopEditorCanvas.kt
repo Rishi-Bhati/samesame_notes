@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -151,6 +153,9 @@ fun DesktopEditorCanvas(
     val tools = c.toolsState
     val sel by session.selectionState.collectAsState()
     val paper = notePaperAppearance(docUi.style, colors.isDark, colors)
+    val bodyTextColor = if (paper.darkInk) Color(0xFFECECEE) else Color(0xFF1F1F23)
+    // D4: the editable body replaces the read-only drawing when the environment has one (swappable, desktop-app.md 3a).
+    val bodySurface = c.env.bodyTextSurface?.takeIf { c.bodyEditable }
 
     // Preload media thumbnails referenced by visible pages.
     val pages = docUi.pages
@@ -306,16 +311,18 @@ fun DesktopEditorCanvas(
                                 )
                             }
 
-                            // 2. Body text for this page (read-only in U4a until D4)
-                            drawReadOnlyPageBody(
-                                specIndex = idx,
-                                pageRect = pageRect,
-                                bodyText = session.holder.current.body.text,
-                                searchMatches = c.searchNavigator.matches,
-                                activeHit = (c.searchNavigator.currentHit() as? SearchHit.Body)?.range,
-                                textColor = if (paper.darkInk) Color(0xFFECECEE) else Color(0xFF1F1F23),
-                                textMeasurer = textMeasurer,
-                            )
+                            // 2. Body text for this page: read-only fallback (the editable surface draws over the canvas)
+                            if (bodySurface == null) {
+                                drawReadOnlyPageBody(
+                                    specIndex = idx,
+                                    pageRect = pageRect,
+                                    bodyText = session.holder.current.body.text,
+                                    searchMatches = c.searchNavigator.matches,
+                                    activeHit = (c.searchNavigator.currentHit() as? SearchHit.Body)?.range,
+                                    textColor = bodyTextColor,
+                                    textMeasurer = textMeasurer,
+                                )
+                            }
 
                             // 3. Floating objects on page
                             if (content != null) {
@@ -366,6 +373,30 @@ fun DesktopEditorCanvas(
             if (hover != null && tb.mode == EditorMode.Pen && !c.spaceHeld) {
                 drawPenHoverCursor(hover, tb.tool, tools, viewport.scale)
             }
+        }
+
+        // Editable body (D4) over the first page's text area. Pen mode and view mode draw it only (the canvas keeps the pointer).
+        if (bodySurface != null && pages.isNotEmpty()) {
+            val content0 = layout.contentRect(0)
+            val tl = viewport.docToView(Offset(content0.left, content0.top))
+            bodySurface.Content(
+                session = session,
+                params = BodySurfaceParams(
+                    scale = viewport.scale,
+                    columnWidthPu = content0.right - content0.left,
+                    minHeightPu = content0.bottom - content0.top,
+                    darkInk = paper.darkInk,
+                    textColor = bodyTextColor,
+                    interactive = tb.mode == EditorMode.Text || (tb.mode == EditorMode.Reading && !tb.viewMode),
+                    readOnly = tb.mode == EditorMode.Reading,
+                    searchMatches = c.searchNavigator.matches,
+                    searchCurrent = (c.searchNavigator.currentHit() as? SearchHit.Body)?.range,
+                    onFocusChanged = c::onBodyFocusChanged,
+                ),
+                modifier = Modifier
+                    .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
+                    .wrapContentSize(Alignment.TopStart, unbounded = true),
+            )
         }
 
         // Shared ToolOverlayLayer (lasso path, rect selection, eraser circle, selection bounding box)
@@ -698,9 +729,18 @@ private fun Modifier.desktopCanvasPointerInput(
 
                     // Right click -> canvas context menu (never erases!)
                     if (event.type == PointerEventType.Press && (event.button == PointerButton.Secondary || event.buttons.isSecondaryPressed)) {
-                        onRequestFocus()
+                        // On the body text the surface placed the caret first and keeps the keyboard focus.
+                        if (!first.isConsumed) onRequestFocus()
                         c.openContextMenuAt(pos, viewport.viewToDoc(pos))
                         event.changes.forEach { it.consume() }
+                        continue
+                    }
+
+                    // A press the body text surface (D4) took: only close menus and panels; the surface owns focus.
+                    if (event.type == PointerEventType.Press && first.isConsumed) {
+                        if (c.contextMenu != null) c.dismissContextMenu()
+                        if (c.toolbarState.menu != null) c.dispatch(ToolbarIntent.CloseMenu)
+                        if (c.toolbarState.panel != null) c.dispatch(ToolbarIntent.ClosePanel)
                         continue
                     }
 
