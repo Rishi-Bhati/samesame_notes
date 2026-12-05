@@ -345,6 +345,8 @@ class DesktopShell(
      * for it comes to the front instead. The title follows the note's title.
      */
     fun openNoteWindow(noteId: String, title: String = "Note"): ShellWindow {
+        // One note, one place: a note moving to its own window leaves the main window's note pane.
+        windows.filter { it.kind == WindowKind.Main && it.openNote == noteId }.forEach { it.openNote = null }
         val w = open(WindowKind.Note(noteId), title)
         graph.applicationScope.launch {
             val note = runCatching { graph.noteRepository.getNote(NoteId(noteId)) }.getOrNull()
