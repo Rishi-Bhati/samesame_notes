@@ -11,6 +11,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import org.samesame.notes.core.commands.CommandId
 import org.samesame.notes.core.commands.CommandIds
 import org.samesame.notes.core.designsystem.theme.SameSameTheme
 import org.samesame.notes.core.model.NoteId
@@ -38,7 +40,9 @@ import java.nio.file.Files
 object TextSmokeCheck {
     const val FLAG = "--smoke-text"
     private const val TIMEOUT_MS = 90_000L
-    private const val TYPED = " Typed on the desktop."
+    /** One word = one typing burst (whitespace after a word closes a burst: undo goes word by word, as on Android). */
+    private const val TYPED = "Typed"
+    private const val MORE = " on the desktop"
     private const val ITEM = "Buy milk"
 
     fun run(out: PrintStream, err: PrintStream): Int {
@@ -75,41 +79,43 @@ object TextSmokeCheck {
         }
         val expected: RichText
         try {
-            withContext(Dispatchers.Main) {
-                toTextMode(c)
-                scene.render(0L).close()
-            }
+            toTextMode(c)
+            withContext(Dispatchers.Main) { scene.render(0L).close() }
             delay(100)
             withContext(Dispatchers.Main) { scene.render(16_000_000L).close() }
             check(editor.layout != null) { "the body surface was not composed (no layout)" }
             out.println("surface: OK (mode ${c.toolbarState.mode})")
 
-            // 1) One typing burst at the end of the body, key by key.
+            // 1) A new line at the end of the body, then one typing burst, key by key.
             withContext(Dispatchers.Main) {
                 check(editor.perform(TextAction.Move(TextUnit.Document, forward = true))) { "Ctrl+End did not move" }
+                check(editor.perform(TextAction.Enter)) { "Enter refused" }
                 TYPED.forEach { ch -> check(editor.onTyped(ch.toString())) { "typing '$ch' refused" } }
             }
+            val afterEnter = before + "\n"
             val afterBurst = editor.buffer.toRichText().text
-            check(afterBurst == before + TYPED) { "typed text wrong: '$afterBurst'" }
+            check(afterBurst == afterEnter + TYPED) { "typed text wrong: '$afterBurst'" }
 
             // 2) Undo removes exactly that burst (session history), redo restores it.
-            withContext(Dispatchers.Main) { check(graph.commands.invoke(CommandIds.Undo)) { "Undo not enabled" } }
-            waitFor("undo") { editor.buffer.toRichText().text == before }
-            withContext(Dispatchers.Main) { check(graph.commands.invoke(CommandIds.Redo)) { "Redo not enabled" } }
-            waitFor("redo") { editor.buffer.toRichText().text == afterBurst }
+            invokeWhenEnabled(graph, CommandIds.Undo)
+            waitFor({ "undo (text now '${editor.buffer.toRichText().text}')" }) { editor.buffer.toRichText().text == afterEnter }
+            invokeWhenEnabled(graph, CommandIds.Redo)
+            waitFor({ "redo (text now '${editor.buffer.toRichText().text}')" }) { editor.buffer.toRichText().text == afterBurst }
             out.println("type + undo/redo: OK")
 
             // 3) A checklist line (Enter, then the command the toolbar uses), and Bold on a word via the registry.
             withContext(Dispatchers.Main) {
+                MORE.forEach { ch -> editor.onTyped(ch.toString()) }
                 check(editor.perform(TextAction.Enter)) { "Enter refused" }
                 check(c.performText(BodyTextCommand.Checklist)) { "Checklist not applied" }
                 ITEM.forEach { ch -> editor.onTyped(ch.toString()) }
                 selectWord(editor, "Typed")
-                check(graph.commands.invoke(CommandIds.Bold)) { "Bold command not enabled in Text mode" }
             }
+            invokeWhenEnabled(graph, CommandIds.Bold)
             expected = RichTextOps.normalise(editor.buffer.toRichText())
-            val p1 = expected.paragraphs.getOrNull(1) ?: error("no second paragraph: $expected")
-            check(p1.checkbox) { "second paragraph is not a checklist item: $p1" }
+            check(expected.text.endsWith("\n$TYPED$MORE\n$ITEM")) { "body text wrong: '${expected.text}'" }
+            val last = expected.paragraphs.last()
+            check(last.checkbox) { "last paragraph is not a checklist item: $last" }
             val boldAt = expected.text.indexOf("Typed")
             check(styleAt(expected, boldAt)?.bold == true) { "\"Typed\" is not bold: ${expected.runs}" }
             out.println("format: OK (checklist + bold)")
@@ -129,16 +135,26 @@ object TextSmokeCheck {
         out.println("save + reopen: OK")
     }
 
-    /** Reading mode (how a note opens) -> its previous mode; Pen -> Text through the handwriting toggle. */
-    private fun toTextMode(c: DesktopEditorController) {
+    /**
+     * Reading mode (how a note opens) -> its previous mode; Pen -> Text through the handwriting toggle. The toolbar
+     * state comes back from the session asynchronously, so each step waits for the mode to change.
+     */
+    private suspend fun toTextMode(c: DesktopEditorController) {
         repeat(3) {
-            when (c.toolbarState.mode) {
-                EditorMode.Text -> return
-                EditorMode.Reading -> c.dispatch(ToolbarIntent.ExitReading)
-                EditorMode.Pen -> c.dispatch(ToolbarIntent.ToggleHandwriting)
+            val mode = withContext(Dispatchers.Main) {
+                val now = c.toolbarState.mode
+                when (now) {
+                    EditorMode.Text -> Unit
+                    EditorMode.Reading -> c.dispatch(ToolbarIntent.ExitReading)
+                    EditorMode.Pen -> c.dispatch(ToolbarIntent.ToggleHandwriting)
+                }
+                now
             }
+            if (mode == EditorMode.Text) return
+            withTimeout(5_000L) { while (withContext(Dispatchers.Main) { c.toolbarState.mode } == mode) delay(10) }
         }
-        check(c.toolbarState.mode == EditorMode.Text) { "could not switch to Text mode: ${c.toolbarState.mode}" }
+        val mode = withContext(Dispatchers.Main) { c.toolbarState.mode }
+        check(mode == EditorMode.Text) { "could not switch to Text mode: $mode" }
     }
 
     /** Character style at [offset] (runs are consecutive lengths). */
@@ -153,8 +169,18 @@ object TextSmokeCheck {
         editor.buffer.setSelection(at, at + word.length)
     }
 
-    private suspend fun waitFor(what: String, done: () -> Boolean) {
-        withTimeout(5_000L) { while (!withContext(Dispatchers.Main) { done() }) delay(10) }
-            .also { check(withContext(Dispatchers.Main) { done() }) { "$what did not apply" } }
+    /** Command states follow the session's chrome flow (undo/redo availability), so wait until [id] is enabled. */
+    private suspend fun invokeWhenEnabled(graph: DesktopGraph, id: CommandId) {
+        val ok = withTimeoutOrNull(5_000L) {
+            while (!withContext(Dispatchers.Main) { graph.commands.state(id).enabled }) delay(10)
+            true
+        }
+        check(ok == true) { "${id.value} never became enabled" }
+        withContext(Dispatchers.Main) { check(graph.commands.invoke(id)) { "${id.value} did not run" } }
+    }
+
+    private suspend fun waitFor(what: () -> String, done: () -> Boolean) {
+        val ok = withTimeoutOrNull(5_000L) { while (!withContext(Dispatchers.Main) { done() }) delay(10); true }
+        if (ok != true) error(withContext(Dispatchers.Main) { what() } + " did not apply")
     }
 }
