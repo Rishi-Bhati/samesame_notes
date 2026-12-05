@@ -31,7 +31,7 @@ class DesktopInkCaptureTest {
         assertThat(elements).hasSize(1)
         val stroke = (elements.single() as InkElement).stroke
         assertThat(stroke.inputs.size).isEqualTo(3)
-        assertThat(stroke.inputs.toolType).isEqualTo(InputToolType.MOUSE)
+        assertThat(stroke.inputs.get(0).toolType).isEqualTo(InputToolType.MOUSE)
         assertThat(stroke.inputs.hasPressure()).isFalse()
         assertThat(stroke.inputs.get(0).x).isEqualTo(10f)
         assertThat(stroke.inputs.get(0).elapsedTimeMillis).isEqualTo(0L)
@@ -150,7 +150,7 @@ class DesktopInkCaptureTest {
         assertThat(capture.finishStroke()).isTrue()
 
         val stroke = (session.content("p1")!!.elements.single() as InkElement).stroke
-        assertThat(stroke.inputs.toolType).isEqualTo(InputToolType.STYLUS)
+        assertThat(stroke.inputs.get(0).toolType).isEqualTo(InputToolType.STYLUS)
         assertThat(stroke.inputs.hasPressure()).isTrue()
         assertThat(stroke.inputs.hasTilt()).isTrue()
         assertThat(stroke.inputs.hasOrientation()).isFalse()

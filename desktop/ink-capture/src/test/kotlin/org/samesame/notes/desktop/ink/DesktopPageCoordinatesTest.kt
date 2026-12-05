@@ -9,9 +9,11 @@ import org.samesame.notes.feature.composer.canvas.Viewport
 class DesktopPageCoordinatesTest {
     @Test
     fun mapsViewPointThroughZoomPanAndPageOrigin() {
-        val viewport = Viewport(initialScroll = Offset(100f, 200f), initialZoom = 2f)
+        val viewport = Viewport(initialZoom = 2f)
         viewport.updateSize(IntSize(1080, 1920))
         viewport.updateContent(androidx.compose.ui.geometry.Size(1080f, 6000f))
+        // Scroll after size and content are known (the viewport clamps scroll to the content).
+        viewport.scrollTo(Offset(100f, 200f))
 
         // scale = 2; origin = -scroll * scale; doc = view / scale + scroll.
         val pageOrigin = Offset(50f, 1000f)

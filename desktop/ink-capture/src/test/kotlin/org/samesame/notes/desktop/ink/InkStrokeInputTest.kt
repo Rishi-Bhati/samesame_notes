@@ -53,7 +53,7 @@ class InkStrokeInputTest {
     fun exactDuplicateSamplesAreDropped() {
         val input = InkStrokeInput(InkSource.Touch, clock::now)
         input.begin(5f, 6f)
-        clock.advance(4)
+        // Same point, same time, same pressure: an exact duplicate.
         assertThat(input.add(5f, 6f)).isNull()
         assertThat(input.size).isEqualTo(1)
         // A later event at the same point is a valid new sample (its time differs).
