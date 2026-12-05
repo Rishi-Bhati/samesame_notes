@@ -103,6 +103,7 @@ include(":native:search-kotlin")
 include(":native:hotkey-rust")
 
 include(":desktop:strings")
+include(":desktop:ink-capture")
 include(":desktop:screens-notes")
 include(":desktop:screens-settings")
 include(":desktop:screens-files")
