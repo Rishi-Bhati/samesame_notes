@@ -1,0 +1,164 @@
+name: Build libink natives
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'ink/natives-desktop/**'
+      - '.github/workflows/libink.yml'
+
+permissions:
+  contents: read
+
+env:
+  INK_PINNED_COMMIT: 75e01632da08c546e1c6b7c54b14b34137927e6a
+  LIBTESS2_PINNED_COMMIT: 446bae6dfb4c3efb43cb2764379574dcb4f0ee6c
+
+jobs:
+  build-libink:
+    name: Build libink (${{ matrix.os_arch }})
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.stretch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            os_arch: windows-x86_64
+            lib_name: libink.dll
+            cmake_arch: x64
+            stretch: false
+          - runner: macos-15-intel
+            os_arch: macos-x86_64
+            lib_name: libink.dylib
+            cmake_arch: ""
+            stretch: false
+          - runner: ubuntu-24.04-arm
+            os_arch: linux-aarch64
+            lib_name: libink.so
+            cmake_arch: ""
+            stretch: false
+          - runner: windows-11-arm
+            os_arch: windows-arm64
+            lib_name: libink.dll
+            cmake_arch: ARM64
+            stretch: true
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (JNI headers)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install build tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+
+      - name: Install build tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+
+      - name: Fetch pinned upstream sources (google/ink and libtess2)
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/deps/ink" "$RUNNER_TEMP/deps/libtess2"
+          git -C "$RUNNER_TEMP/deps/ink" init
+          git -C "$RUNNER_TEMP/deps/ink" fetch --depth 1 https://github.com/google/ink.git "$INK_PINNED_COMMIT"
+          git -C "$RUNNER_TEMP/deps/ink" checkout FETCH_HEAD
+
+          git -C "$RUNNER_TEMP/deps/libtess2" init
+          git -C "$RUNNER_TEMP/deps/libtess2" fetch --depth 1 https://github.com/memononen/libtess2.git "$LIBTESS2_PINNED_COMMIT"
+          git -C "$RUNNER_TEMP/deps/libtess2" checkout FETCH_HEAD
+
+      - name: Configure and build libink (Linux / macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          EXTRA_ARGS=()
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            EXTRA_ARGS+=(-DINK_STATIC_CXX_RUNTIME=ON)
+          fi
+          cmake -G Ninja \
+            -S ink/natives-desktop/native \
+            -B "$RUNNER_TEMP/build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DINK_USE_SYSTEM_DEPS=OFF \
+            -DINK_SOURCE_DIR="$RUNNER_TEMP/deps/ink" \
+            -DLIBTESS2_SOURCE_DIR="$RUNNER_TEMP/deps/libtess2" \
+            -DJAVA_HOME="$JAVA_HOME" \
+            "${EXTRA_ARGS[@]}"
+          cmake --build "$RUNNER_TEMP/build" --parallel
+
+      - name: Configure and build libink (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cmake -G "Visual Studio 17 2022" -A "${{ matrix.cmake_arch }}" `
+            -S ink/natives-desktop/native `
+            -B "$env:RUNNER_TEMP\build" `
+            -DINK_USE_SYSTEM_DEPS=OFF `
+            -DINK_SOURCE_DIR="$env:RUNNER_TEMP\deps\ink" `
+            -DLIBTESS2_SOURCE_DIR="$env:RUNNER_TEMP\deps\libtess2" `
+            -DJAVA_HOME="$env:JAVA_HOME"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build "$env:RUNNER_TEMP\build" --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify exported JNI symbols (Linux / macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          LIB="$RUNNER_TEMP/build/${{ matrix.lib_name }}"
+          test -f "$LIB"
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            nm -D --defined-only "$LIB" | awk '{print $NF}' | grep '^Java_androidx_ink_' | sed 's/@@.*//' | sort -u > "$RUNNER_TEMP/actual-symbols.txt"
+            objdump -T "$LIB" | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -n 1 || true
+          else
+            nm -gU "$LIB" | awk '{print $NF}' | sed 's/^_//' | grep '^Java_androidx_ink_' | sort -u > "$RUNNER_TEMP/actual-symbols.txt"
+          fi
+          diff -u ink/natives-desktop/jni-symbols.txt "$RUNNER_TEMP/actual-symbols.txt"
+
+      - name: Verify exported JNI symbols (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lib = Join-Path $env:RUNNER_TEMP "build\Release\${{ matrix.lib_name }}"
+          if (-not (Test-Path $lib)) { throw "Missing $lib" }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find VC\Tools\MSVC\**\bin\**\dumpbin.exe | Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin.exe not found" }
+          $exports = & $dumpbin /EXPORTS $lib | ForEach-Object {
+            if ($_ -match '\s(Java_androidx_ink_[A-Za-z0-9_]+)$') { $Matches[1] }
+          } | Sort-Object -Unique
+          $actualPath = Join-Path $env:RUNNER_TEMP "actual-symbols.txt"
+          $exports | Set-Content -Path $actualPath -Encoding Ascii
+          $expected = Get-Content -Path "ink/natives-desktop/jni-symbols.txt"
+          $diff = Compare-Object -ReferenceObject $expected -DifferenceObject $exports
+          if ($diff) {
+            $diff | Format-Table -AutoSize
+            throw "Exported JNI symbols do not match ink/natives-desktop/jni-symbols.txt"
+          }
+
+      - name: Stage artifact
+        shell: bash
+        run: |
+          STAGE="$RUNNER_TEMP/stage/${{ matrix.os_arch }}"
+          mkdir -p "$STAGE"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp "$RUNNER_TEMP/build/Release/${{ matrix.lib_name }}" "$STAGE/${{ matrix.lib_name }}"
+          else
+            strip -x "$RUNNER_TEMP/build/${{ matrix.lib_name }}" || true
+            cp "$RUNNER_TEMP/build/${{ matrix.lib_name }}" "$STAGE/${{ matrix.lib_name }}"
+          fi
+          ls -lh "$STAGE/${{ matrix.lib_name }}"
+
+      - name: Upload libink artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libink-${{ matrix.os_arch }}
+          path: ${{ runner.temp }}/stage
+          if-no-files-found: error
