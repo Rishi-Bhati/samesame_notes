@@ -39,7 +39,8 @@ class WetInkRenderTest {
         val surface = Surface.makeRaster(ImageInfo(480, 240, ColorType.BGRA_8888, ColorAlphaType.PREMUL))
         val times = LongArray(FRAMES)
         try {
-            fun sample(i: Int) = InkSample(20f + i * 3f, 120f + sin(i / 8f) * 45f, i * 16L, 0.6f, source = InkSource.Pen)
+            fun sample(i: Int) =
+                InkSample(20f + i * 3f, 120f + sin(i / 8f) * 45f, i * 16L, 0.6f, source = InkSource.Pen)
             for (i in 0 until FRAMES) {
                 val start = System.nanoTime()
                 if (i == 0) {
@@ -67,7 +68,7 @@ class WetInkRenderTest {
                 "wet-ink update+draw: average=${"%.3f".format(average)} ms, p95=${"%.3f".format(p95)} ms, " +
                     "max=${"%.3f".format(max)} ms, frames=${steady.size} (stroke grows to $FRAMES inputs)",
             )
-            // Loose bound: CI and this shared machine run tests at low priority. The measured numbers go in the checkpoint.
+            // Loose bound: CI and shared machines run tests at low priority; the measured numbers go in the checkpoint.
             assertThat(average).isLessThan(33.0)
         } finally {
             surface.close()

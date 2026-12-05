@@ -144,7 +144,8 @@ class DesktopInkCaptureTest {
         runCurrent()
         val capture = capture()
 
-        capture.beginStroke(session, "p1", InkSample(0f, 0f, 0L, pressure = 0.4f, tiltRad = 0.3f, source = InkSource.Pen))
+        val first = InkSample(0f, 0f, 0L, pressure = 0.4f, tiltRad = 0.3f, source = InkSource.Pen)
+        capture.beginStroke(session, "p1", first)
         capture.moveStroke(listOf(InkSample(10f, 10f, 8L, pressure = 0.8f, tiltRad = 0.5f, source = InkSource.Pen)))
         assertThat(capture.finishStroke()).isTrue()
 

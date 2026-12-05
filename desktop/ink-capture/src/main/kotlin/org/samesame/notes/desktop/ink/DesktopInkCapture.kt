@@ -125,7 +125,8 @@ class DesktopInkCapture(
             pending.clear()
         }
         val inputs = input?.inputs
-        inProgress.updateShape(if (inputs == null || inputs.isEmpty()) 0L else inputs.get(inputs.size - 1).elapsedTimeMillis)
+        val lastElapsed = if (inputs == null || inputs.isEmpty()) 0L else inputs.get(inputs.size - 1).elapsedTimeMillis
+        inProgress.updateShape(lastElapsed)
         wet = inProgress.toImmutable()
     }
 

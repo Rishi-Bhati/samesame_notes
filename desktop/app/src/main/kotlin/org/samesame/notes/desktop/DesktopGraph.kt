@@ -97,6 +97,7 @@ import org.samesame.notes.desktop.editor.PdfPageSource
 import org.samesame.notes.desktop.editor.api.BodyTextBinder
 import org.samesame.notes.desktop.editor.api.InkCapture
 import org.samesame.notes.desktop.editor.api.NoOpInkCapture
+import org.samesame.notes.desktop.ink.DesktopInkCapture
 import org.samesame.notes.desktop.editor.BodyTextSurface
 import org.samesame.notes.desktop.notes.TextInputBodySurface
 import org.samesame.notes.desktop.notes.openExternalLink
@@ -294,8 +295,8 @@ class DesktopGraph(
     fun lockGate(): LockGate = InlineLockGate(lockRepository)
 
     // ---- Editor seams (U4a). Each is one binding line: swap the "not yet" object for the real module's class.
-    /** Wet ink capture (D3b `desktop:ink-capture`). */
-    val inkCapture: InkCapture by lazy { NoOpInkCapture }
+    /** Wet ink capture (D3b `desktop:ink-capture`); the "not yet" object when the native Ink library does not load. */
+    val inkCapture: InkCapture by lazy { DesktopInkCapture().takeIf { it.isAvailable } ?: NoOpInkCapture }
 
     /** Main-thread scope of the editors: outlives a closing editor's composition so its final save completes. */
     val editorUiScope: CoroutineScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main) }

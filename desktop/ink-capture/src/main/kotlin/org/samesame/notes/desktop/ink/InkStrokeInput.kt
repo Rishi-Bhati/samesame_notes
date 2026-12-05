@@ -17,8 +17,8 @@ val InkSource.toolType: InputToolType
 /**
  * Builds one stroke's `androidx.ink` input batch from page-space pointer samples.
  *
- * Mirrors Android's `StrokeInputPool`: only a pen (stylus) carries pressure / tilt / orientation; a mouse or finger input
- * always uses [StrokeInput.NO_PRESSURE], [StrokeInput.NO_TILT] and [StrokeInput.NO_ORIENTATION] (the brush's
+ * Mirrors Android's `StrokeInputPool`: only a pen (stylus) carries pressure / tilt / orientation; a mouse or finger
+ * input always uses [StrokeInput.NO_PRESSURE], [StrokeInput.NO_TILT] and [StrokeInput.NO_ORIENTATION] (the brush's
  * no-pressure response, the same as a finger on Android). Elapsed times start at 0 on the first sample and never
  * decrease. Exact duplicate samples are dropped because `InProgressStroke.enqueueInputs` rejects them.
  */
