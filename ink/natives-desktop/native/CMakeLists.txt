@@ -16,7 +16,7 @@ set(LIBTESS2_SOURCE_DIR "" CACHE PATH "Path to libtess2 source checkout")
 include(FetchContent)
 
 # Pinned commits matching androidx.ink 1.1.0-alpha09 (libink.so_20260915_0128_RC00, CL 978630333).
-set(INK_PINNED_COMMIT "75e01632da08c546e1c6b7c54b14b34137927e6a")
+set(INK_PINNED_COMMIT "75e01632da08f661ff3d2c4851ca874b7252632e")
 set(LIBTESS2_PINNED_COMMIT "446bae6dfb4c3efb43cb2764379574dcb4f0ee6c")
 
 if(NOT INK_SOURCE_DIR)

@@ -1,4 +1,4 @@
-# Generated from google/ink //ink/jni:libink.so dependency graph at pinned commit 75e01632da08c546e1c6b7c54b14b34137927e6a.
+# Generated from google/ink //ink/jni:libink.so dependency graph at pinned commit 75e01632da08f661ff3d2c4851ca874b7252632e.
 set(INK_PROTO_FILES
   ink/storage/proto/brush.proto
   ink/storage/proto/brush_family.proto
