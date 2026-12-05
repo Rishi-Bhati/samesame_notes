@@ -1,11 +1,24 @@
 name: Build libink natives
 
+# Builds androidx.ink's native libink from the pinned google/ink sources (CMake recipe in ink/natives-desktop/native)
+# for the desktop platforms the stock androidx.ink JVM jar does not cover. CI (ci.yml) calls it for the platforms its
+# desktop jobs need and downloads the `libink-<os>-<arch>` artifacts into ink/natives-desktop/prebuilt/. A finished
+# build is cached per platform and recipe, so most runs only restore it.
+
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - 'ink/natives-desktop/**'
-      - '.github/workflows/libink.yml'
+    inputs:
+      targets:
+        description: "Comma-separated <os>-<arch> list, or all"
+        required: false
+        default: all
+  workflow_call:
+    inputs:
+      targets:
+        description: "Comma-separated <os>-<arch> list, or all"
+        type: string
+        required: false
+        default: all
 
 permissions:
   contents: read
@@ -15,54 +28,74 @@ env:
   LIBTESS2_PINNED_COMMIT: 446bae6dfb4c3efb43cb2764379574dcb4f0ee6c
 
 jobs:
+  plan:
+    name: Pick libink targets
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - name: Pick targets
+        id: pick
+        shell: bash
+        env:
+          WANT: ${{ inputs.targets || 'all' }}
+        run: |
+          ALL='[
+            {"runner":"windows-latest","os_arch":"windows-x86_64","lib_name":"libink.dll","cmake_arch":"x64","stretch":false},
+            {"runner":"macos-15-intel","os_arch":"macos-x86_64","lib_name":"libink.dylib","cmake_arch":"","stretch":false},
+            {"runner":"ubuntu-24.04-arm","os_arch":"linux-aarch64","lib_name":"libink.so","cmake_arch":"","stretch":false},
+            {"runner":"windows-11-arm","os_arch":"windows-arm64","lib_name":"libink.dll","cmake_arch":"ARM64","stretch":true}
+          ]'
+          if [ "$WANT" = "all" ]; then
+            M=$(jq -c '{include: .}' <<<"$ALL")
+          else
+            M=$(jq -c --arg want "$WANT" '($want | split(",") | map(gsub("^ +| +$"; ""))) as $w
+              | {include: [.[] | select(.os_arch as $a | $w | index($a))]}' <<<"$ALL")
+          fi
+          [ "$(jq '.include | length' <<<"$M")" -gt 0 ] || { echo "no libink target matches '$WANT'" >&2; exit 1; }
+          echo "matrix=$M" >> "$GITHUB_OUTPUT"
+
   build-libink:
     name: Build libink (${{ matrix.os_arch }})
+    needs: plan
     runs-on: ${{ matrix.runner }}
     continue-on-error: ${{ matrix.stretch }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - runner: windows-latest
-            os_arch: windows-x86_64
-            lib_name: libink.dll
-            cmake_arch: x64
-            stretch: false
-          - runner: macos-15-intel
-            os_arch: macos-x86_64
-            lib_name: libink.dylib
-            cmake_arch: ""
-            stretch: false
-          - runner: ubuntu-24.04-arm
-            os_arch: linux-aarch64
-            lib_name: libink.so
-            cmake_arch: ""
-            stretch: false
-          - runner: windows-11-arm
-            os_arch: windows-arm64
-            lib_name: libink.dll
-            cmake_arch: ARM64
-            stretch: true
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      # Same floor as the app bundle's LSMinimumSystemVersion.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
+      # A finished build for this platform + recipe + pinned sources; the build steps below run only on a miss.
+      - name: Restore cached libink
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/stage
+          key: libink-${{ matrix.os_arch }}-${{ env.INK_PINNED_COMMIT }}-${{ env.LIBTESS2_PINNED_COMMIT }}-${{ hashFiles('ink/natives-desktop/native/**', 'ink/natives-desktop/jni-symbols.txt') }}
+
       - name: Set up JDK 21 (JNI headers)
+        if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Install build tools (Linux)
-        if: runner.os == 'Linux'
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
 
       - name: Install build tools (macOS)
-        if: runner.os == 'macOS'
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'macOS'
         run: brew install ninja
 
       - name: Fetch pinned upstream sources (google/ink and libtess2)
+        if: steps.cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/deps/ink" "$RUNNER_TEMP/deps/libtess2"
@@ -75,12 +108,14 @@ jobs:
           git -C "$RUNNER_TEMP/deps/libtess2" checkout FETCH_HEAD
 
       - name: Configure and build libink (Linux / macOS)
-        if: runner.os != 'Windows'
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os != 'Windows'
         shell: bash
         run: |
           EXTRA_ARGS=()
           if [ "${{ runner.os }}" = "Linux" ]; then
             EXTRA_ARGS+=(-DINK_STATIC_CXX_RUNTIME=ON)
+          else
+            EXTRA_ARGS+=(-DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET")
           fi
           cmake -G Ninja \
             -S ink/natives-desktop/native \
@@ -94,10 +129,11 @@ jobs:
           cmake --build "$RUNNER_TEMP/build" --parallel
 
       - name: Configure and build libink (Windows)
-        if: runner.os == 'Windows'
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
         shell: pwsh
         run: |
-          cmake -G "Visual Studio 17 2022" -A "${{ matrix.cmake_arch }}" `
+          # Default generator = the newest Visual Studio on the runner (multi-config: output in build\Release).
+          cmake -A "${{ matrix.cmake_arch }}" `
             -S ink/natives-desktop/native `
             -B "$env:RUNNER_TEMP\build" `
             -DINK_USE_SYSTEM_DEPS=OFF `
@@ -109,7 +145,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify exported JNI symbols (Linux / macOS)
-        if: runner.os != 'Windows'
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os != 'Windows'
         shell: bash
         run: |
           LIB="$RUNNER_TEMP/build/${{ matrix.lib_name }}"
@@ -123,7 +159,7 @@ jobs:
           diff -u ink/natives-desktop/jni-symbols.txt "$RUNNER_TEMP/actual-symbols.txt"
 
       - name: Verify exported JNI symbols (Windows)
-        if: runner.os == 'Windows'
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
         shell: pwsh
         run: |
           $lib = Join-Path $env:RUNNER_TEMP "build\Release\${{ matrix.lib_name }}"
@@ -144,6 +180,7 @@ jobs:
           }
 
       - name: Stage artifact
+        if: steps.cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           STAGE="$RUNNER_TEMP/stage/${{ matrix.os_arch }}"

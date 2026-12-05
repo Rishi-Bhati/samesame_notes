@@ -61,7 +61,7 @@ jobs:
           cargo --version
 
       - name: Desktop tests
-        run: ./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:files:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :feature:lock:desktopTest :feature:share:desktopTest :feature:notes:desktopTest :feature:textdoc:desktopTest :feature:files:desktopTest :feature:settings:desktopTest :feature:palette:test :feature:onboarding:test :core:richtext-common:desktopTest :feature:composer:desktopTest :core:render-api:desktopTest :core:render-skia:test :core:commands:test :platform:api:desktopTest :platform:desktop:test :desktop:strings:test :desktop:screens-notes:test :desktop:screens-settings:test :desktop:screens-files:test :desktop:editor-api:test :desktop:ink-capture:test :desktop:screens-editor:test :desktop:text-input-api:test :desktop:text-input:test :desktop:gallery:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test :native:search-api:test :native:search-rust:test :native:search-kotlin:test :native:hotkey-rust:test
+        run: ./gradlew :ink:natives-desktop:test :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:files:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :feature:lock:desktopTest :feature:share:desktopTest :feature:notes:desktopTest :feature:textdoc:desktopTest :feature:files:desktopTest :feature:settings:desktopTest :feature:palette:test :feature:onboarding:test :core:richtext-common:desktopTest :feature:composer:desktopTest :core:render-api:desktopTest :core:render-skia:test :core:commands:test :platform:api:desktopTest :platform:desktop:test :desktop:strings:test :desktop:screens-notes:test :desktop:screens-settings:test :desktop:screens-files:test :desktop:editor-api:test :desktop:ink-capture:test :desktop:screens-editor:test :desktop:text-input-api:test :desktop:text-input:test :desktop:gallery:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test :native:search-api:test :native:search-rust:test :native:search-kotlin:test :native:hotkey-rust:test
 
       # Ink renderer golden images that did not match (SkiaGoldenTest writes the actual renders there).
       - name: Upload failed ink goldens
@@ -226,13 +226,34 @@ jobs:
             desktop/app/build/compose/binaries/main/appimage/*.AppImage
           if-no-files-found: error
 
+  # libink for the platforms the stock androidx.ink JVM jar lacks (job L1), built from source by libink.yml (cached).
+  libink-windows-x64:
+    name: libink (Windows x64)
+    uses: ./.github/workflows/libink.yml
+    with:
+      targets: windows-x86_64
+
+  libink-macos-x64:
+    name: libink (macOS Intel)
+    uses: ./.github/workflows/libink.yml
+    with:
+      targets: macos-x86_64
+
   desktop-windows:
     name: Desktop (Windows x64)
+    needs: libink-windows-x64
     runs-on: windows-latest
     continue-on-error: true
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+
+      # Loaded by :ink:natives-desktop from prebuilt/<os>-<arch>/ (on the classpath of every desktop module).
+      - name: Download libink
+        uses: actions/download-artifact@v4
+        with:
+          name: libink-windows-x86_64
+          path: ink/natives-desktop/prebuilt
 
       - name: Validate Gradle wrapper
         uses: gradle/actions/wrapper-validation@v4
@@ -263,7 +284,7 @@ jobs:
 
       - name: Desktop tests
         shell: pwsh
-        run: .\gradlew.bat :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:files:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :feature:lock:desktopTest :feature:share:desktopTest :feature:notes:desktopTest :feature:textdoc:desktopTest :feature:files:desktopTest :feature:settings:desktopTest :feature:palette:test :feature:onboarding:test :core:richtext-common:desktopTest :feature:composer:desktopTest :core:render-api:desktopTest :core:render-skia:test :core:commands:test :platform:api:desktopTest :platform:desktop:test :desktop:strings:test :desktop:screens-notes:test :desktop:screens-settings:test :desktop:screens-files:test :desktop:editor-api:test :desktop:ink-capture:test :desktop:screens-editor:test :desktop:text-input-api:test :desktop:text-input:test :desktop:gallery:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test :native:search-api:test :native:search-rust:test :native:search-kotlin:test :native:hotkey-rust:test
+        run: .\gradlew.bat :ink:natives-desktop:test :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest :core:files:desktopTest :core:data:desktopTest :core:designsystem:desktopTest :feature:lock:desktopTest :feature:share:desktopTest :feature:notes:desktopTest :feature:textdoc:desktopTest :feature:files:desktopTest :feature:settings:desktopTest :feature:palette:test :feature:onboarding:test :core:richtext-common:desktopTest :feature:composer:desktopTest :core:render-api:desktopTest :core:render-skia:test :core:commands:test :platform:api:desktopTest :platform:desktop:test :desktop:strings:test :desktop:screens-notes:test :desktop:screens-settings:test :desktop:screens-files:test :desktop:editor-api:test :desktop:ink-capture:test :desktop:screens-editor:test :desktop:text-input-api:test :desktop:text-input:test :desktop:gallery:test :desktop:app:test :native:probe-api:test :native:probe-rust:test :native:probe-kotlin:test :native:search-api:test :native:search-rust:test :native:search-kotlin:test :native:hotkey-rust:test
 
       - name: Build packages (JBR 21, MSI, portable ZIP)
         shell: pwsh
@@ -353,7 +374,7 @@ jobs:
 
       # Platform-sensitive modules only (the full desktop test set already runs on Linux and Windows).
       - name: Desktop tests
-        run: ./gradlew :platform:desktop:test :desktop:app:test :native:probe-rust:test :native:search-rust:test :native:hotkey-rust:test :core:ink:desktopTest :desktop:ink-capture:test
+        run: ./gradlew :ink:natives-desktop:test :platform:desktop:test :desktop:app:test :native:probe-rust:test :native:search-rust:test :native:hotkey-rust:test :core:ink:desktopTest :desktop:ink-capture:test
 
       - name: Build packages (JBR 21, ad-hoc signed .zip and .dmg)
         run: ./gradlew :desktop:app:createDistributable :desktop:app:packageMacZip :desktop:app:packageMacDmg
@@ -374,7 +395,7 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :UTExportedTypeDeclarations' "$PLIST" | grep -q "public.filename-extension"
           codesign --verify --deep --strict --verbose=2 "$APP"
           codesign -dv "$APP" 2>&1 | tee codesign.txt
-          lipo -archs "$APP/Contents/MacOS/SameSame notes" | tee lipo.txt
+          lipo -archs "$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST")" | tee lipo.txt
           grep -q "arm64" lipo.txt
           # The Rust libraries are bundled in the jar, so they cannot be inspected on disk; the --smoke-native check
           # below proves they load. The icon must exist.
@@ -390,7 +411,7 @@ jobs:
       - name: Smoke test (launcher from the unzipped .zip)
         run: |
           APP="$RUNNER_TEMP/mac-zip/SameSame notes.app"
-          BIN="$APP/Contents/MacOS/SameSame notes"
+          BIN="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
           INK="$GITHUB_WORKSPACE/core/ink/src/desktopTest/resources/v1_page.ink"
           NOTE="$GITHUB_WORKSPACE/core/document/src/desktopTest/resources/fixtures/ssnote/sample.ssnote"
           "$BIN" --smoke "$INK" | tee smoke.txt
@@ -413,7 +434,7 @@ jobs:
       - name: Smoke test (ink render and notes list)
         run: |
           APP="$RUNNER_TEMP/mac-zip/SameSame notes.app"
-          BIN="$APP/Contents/MacOS/SameSame notes"
+          BIN="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
           NOTE="$GITHUB_WORKSPACE/core/document/src/desktopTest/resources/fixtures/ssnote/sample.ssnote"
           "$BIN" --smoke-render "$NOTE" "$GITHUB_WORKSPACE/ink-render" | tee smoke-render.txt
           grep -q "^render: OK$" smoke-render.txt
@@ -439,6 +460,7 @@ jobs:
 
   desktop-macos-x64:
     name: Desktop (macOS Intel)
+    needs: libink-macos-x64
     runs-on: macos-15-intel
     continue-on-error: true
     env:
@@ -449,6 +471,13 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+
+      # Loaded by :ink:natives-desktop from prebuilt/<os>-<arch>/ (on the classpath of every desktop module).
+      - name: Download libink
+        uses: actions/download-artifact@v4
+        with:
+          name: libink-macos-x86_64
+          path: ink/natives-desktop/prebuilt
 
       - name: Validate Gradle wrapper
         uses: gradle/actions/wrapper-validation@v4
@@ -477,7 +506,7 @@ jobs:
 
       # Platform-sensitive modules only (the full desktop test set already runs on Linux and Windows).
       - name: Desktop tests
-        run: ./gradlew :platform:desktop:test :desktop:app:test :native:probe-rust:test :native:search-rust:test :native:hotkey-rust:test :core:ink:desktopTest :desktop:ink-capture:test
+        run: ./gradlew :ink:natives-desktop:test :platform:desktop:test :desktop:app:test :native:probe-rust:test :native:search-rust:test :native:hotkey-rust:test :core:ink:desktopTest :desktop:ink-capture:test
 
       - name: Build packages (JBR 21, ad-hoc signed .zip and .dmg)
         run: ./gradlew :desktop:app:createDistributable :desktop:app:packageMacZip :desktop:app:packageMacDmg
@@ -498,7 +527,7 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :UTExportedTypeDeclarations' "$PLIST" | grep -q "public.filename-extension"
           codesign --verify --deep --strict --verbose=2 "$APP"
           codesign -dv "$APP" 2>&1 | tee codesign.txt
-          lipo -archs "$APP/Contents/MacOS/SameSame notes" | tee lipo.txt
+          lipo -archs "$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST")" | tee lipo.txt
           grep -q "x86_64" lipo.txt
           # The Rust libraries are bundled in the jar, so they cannot be inspected on disk; the --smoke-native check
           # below proves they load. The icon must exist.
@@ -514,12 +543,11 @@ jobs:
       - name: Smoke test (launcher from the unzipped .zip)
         run: |
           APP="$RUNNER_TEMP/mac-zip/SameSame notes.app"
-          BIN="$APP/Contents/MacOS/SameSame notes"
+          BIN="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
           INK="$GITHUB_WORKSPACE/core/ink/src/desktopTest/resources/v1_page.ink"
           NOTE="$GITHUB_WORKSPACE/core/document/src/desktopTest/resources/fixtures/ssnote/sample.ssnote"
           "$BIN" --smoke "$INK" | tee smoke.txt
-          # Intel Mac has no libink yet (job L1): the app must start read-only and say so, not crash.
-          grep -q "^ink native: unavailable" smoke.txt || grep -q "^strokes: 3$" smoke.txt
+          grep -q "^strokes: 3$" smoke.txt
           "$BIN" --smoke-note "$NOTE"
           # Rust libraries loaded from the jar (falls back to Kotlin otherwise, which --smoke-native rejects).
           "$BIN" --smoke-native | tee smoke-native.txt
@@ -534,12 +562,11 @@ jobs:
           "$BIN" --smoke-features "$NOTE" | tee smoke-features.txt
           grep -q "^features: OK$" smoke-features.txt
 
-      # Intel Mac has no libink yet (job L1), so ink rendering is allowed to fail here without failing the job.
-      - name: Smoke test (ink render and notes list; may fail until libink exists for Intel Mac)
-        continue-on-error: true
+      # Ink renderer headless and the notes list screens (U3).
+      - name: Smoke test (ink render and notes list)
         run: |
           APP="$RUNNER_TEMP/mac-zip/SameSame notes.app"
-          BIN="$APP/Contents/MacOS/SameSame notes"
+          BIN="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
           NOTE="$GITHUB_WORKSPACE/core/document/src/desktopTest/resources/fixtures/ssnote/sample.ssnote"
           "$BIN" --smoke-render "$NOTE" "$GITHUB_WORKSPACE/ink-render" | tee smoke-render.txt
           grep -q "^render: OK$" smoke-render.txt
