@@ -52,6 +52,9 @@ navigation3 = "1.2.0"
 profileInstaller = "1.4.1"
 room = "2.8.5"
 sqlite = "2.7.1"
+# sqlite-bundled 2.7+ ships no macOS x64 native; this release's osx_x64 libsqliteJni.dylib (same SQLite build and the
+# same JNI registrations as 2.7.1) is added to core:database's desktop resources by samesame.kmp.room.
+sqliteMacX64Native = "2.6.2"
 work = "2.12.0"
 
 # Third party
@@ -143,6 +146,7 @@ androidx-room-ktx = { module = "androidx.room:room-ktx", version.ref = "room" }
 androidx-room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
 androidx-room-testing = { module = "androidx.room:room-testing", version.ref = "room" }
 androidx-sqlite-bundled = { module = "androidx.sqlite:sqlite-bundled", version.ref = "sqlite" }
+androidx-sqlite-bundled-jvm-macx64-native = { module = "androidx.sqlite:sqlite-bundled-jvm", version.ref = "sqliteMacX64Native" }
 
 # Hilt
 hilt-android = { module = "com.google.dagger:hilt-android", version.ref = "hilt" }
