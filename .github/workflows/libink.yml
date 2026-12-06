@@ -135,7 +135,8 @@ jobs:
           # FindJNI (CMake 4.x) parses JAVA_HOME as CMake code: backslashes break it ("Invalid character escape").
           $javaHome = $env:JAVA_HOME -replace '\\', '/'
           # Default generator = the newest Visual Studio on the runner (multi-config: output in build\Release).
-          cmake -A "${{ matrix.cmake_arch }}" `
+          # -T ClangCL: google/ink relies on clang's constexpr evaluation (MSVC rejects ink::Quad's constexpr ctor, C3615).
+          cmake -A "${{ matrix.cmake_arch }}" -T ClangCL `
             -S ink/natives-desktop/native `
             -B "$env:RUNNER_TEMP\build" `
             -DINK_USE_SYSTEM_DEPS=OFF `

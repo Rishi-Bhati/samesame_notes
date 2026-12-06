@@ -45,7 +45,32 @@ class FixtureEncodingTest {
     fun wholeFixtureReencodesByteForByte() {
         val bytes = fixture.readBytes()
         val strokes = FileInputStream(fixture).use { StrokeCodec.decode(it) }
-        assertThat(encode(strokes)).isEqualTo(bytes)
+        val reencoded = encode(strokes)
+        // The inputs are compressed by the platform's zlib inside libink, whose output is byte-identical to the Android
+        // fixture only where the zlib matches (Linux). Everywhere else the content must still round-trip exactly.
+        if (System.getProperty("os.name").orEmpty().startsWith("Linux")) {
+            assertThat(reencoded).isEqualTo(bytes)
+        } else {
+            val again = reencoded.inputStream().use { StrokeCodec.decode(it) }
+            assertThat(again.map { signature(it) }).isEqualTo(strokes.map { signature(it) })
+        }
+    }
+
+    private fun signature(stroke: Stroke): List<Any> {
+        val inputs = stroke.inputs
+        val out = ArrayList<Any>()
+        out += stroke.brush.family.developerComment
+        out += inputs.size
+        out += inputs.getNoiseSeed()
+        out += inputs.getStrokeUnitLengthCm()
+        for (i in 0 until inputs.size) {
+            val input = inputs.get(i)
+            out += listOf(
+                input.toolType, input.elapsedTimeMillis, input.x, input.y,
+                input.pressure, input.tiltRadians, input.orientationRadians,
+            )
+        }
+        return out
     }
 
     private fun replay(stroke: Stroke): Stroke? {
