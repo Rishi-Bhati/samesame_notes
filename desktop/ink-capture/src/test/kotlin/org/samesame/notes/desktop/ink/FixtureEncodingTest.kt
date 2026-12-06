@@ -59,15 +59,17 @@ class FixtureEncodingTest {
     private fun signature(stroke: Stroke): List<Any> {
         val inputs = stroke.inputs
         val out = ArrayList<Any>()
-        out += stroke.brush.family.developerComment
-        out += inputs.size
-        out += inputs.getNoiseSeed()
-        out += inputs.getStrokeUnitLengthCm()
+        out.add(stroke.brush.family.developerComment)
+        out.add(inputs.size)
+        out.add(inputs.getNoiseSeed())
+        out.add(inputs.getStrokeUnitLengthCm())
         for (i in 0 until inputs.size) {
             val input = inputs.get(i)
-            out += listOf(
-                input.toolType, input.elapsedTimeMillis, input.x, input.y,
-                input.pressure, input.tiltRadians, input.orientationRadians,
+            out.add(
+                listOf(
+                    input.toolType, input.elapsedTimeMillis, input.x, input.y,
+                    input.pressure, input.tiltRadians, input.orientationRadians,
+                ),
             )
         }
         return out
