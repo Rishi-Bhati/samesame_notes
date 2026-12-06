@@ -12,7 +12,7 @@ class PathFileRefTest {
         val ref = PathFileRef(tmp.root.toPath().resolve("sub/note.txt"))
         ref.openOutput().use { it.write("hi".toByteArray()) }
         assertThat(ref.displayName).isEqualTo("note.txt")
-        assertThat(ref.path).endsWith("sub/note.txt")
+        assertThat(ref.path.replace('\\', '/')).endsWith("sub/note.txt")
         assertThat(ref.openInput().use { String(it.readBytes()) }).isEqualTo("hi")
     }
 }
