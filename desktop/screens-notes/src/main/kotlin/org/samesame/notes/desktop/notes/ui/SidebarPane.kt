@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,6 +26,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,7 +46,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import org.samesame.notes.core.commands.CommandId
 import org.samesame.notes.core.commands.CommandIds
 import org.samesame.notes.core.designsystem.component.AppPillButton
@@ -55,6 +61,7 @@ import org.samesame.notes.core.designsystem.interaction.hoverHighlight
 import org.samesame.notes.core.designsystem.interaction.itemPointer
 import org.samesame.notes.core.designsystem.menu.AppContextMenu
 import org.samesame.notes.core.designsystem.theme.FolderColors
+import org.samesame.notes.core.designsystem.theme.ChromeTokens
 import org.samesame.notes.core.designsystem.theme.LocalChromeTokens
 import org.samesame.notes.core.designsystem.theme.SameSameTheme
 import org.samesame.notes.core.designsystem.tooltip.AppTooltipArea
@@ -75,7 +82,17 @@ import org.samesame.notes.feature.notes.orderedFolders
  * dropped notes (move) and OS files (import). [onPicked] runs after a row is chosen (closes the Medium overlay).
  */
 @Composable
-fun SidebarPane(c: NotesController, modifier: Modifier = Modifier, filesCount: Int? = null, onPicked: () -> Unit = {}) {
+fun SidebarPane(
+    c: NotesController,
+    modifier: Modifier = Modifier,
+    filesCount: Int? = null,
+    onPicked: () -> Unit = {},
+    /** The Android tablet drawer's look (UTAB): card panel with rounded end corners, 55 dp rows, 18 sp labels. */
+    drawer: Boolean = false,
+    /** Desktop extra in the drawer's top row: keep the sidebar docked open (true) or floating again (false). */
+    onPin: ((Boolean) -> Unit)? = null,
+    pinned: Boolean = false,
+) {
     val state by c.holder.uiState.collectAsState()
     val s = strings()
     val colors = SameSameTheme.colors
@@ -84,8 +101,27 @@ fun SidebarPane(c: NotesController, modifier: Modifier = Modifier, filesCount: I
         c.selectFilter(filter)
         onPicked()
     }
-    Column(modifier.fillMaxSize().background(colors.background).padding(horizontal = 8.dp)) {
-        Row(Modifier.fillMaxWidth().height(44.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+    val metrics = if (drawer) SidebarMetrics.Drawer else SidebarMetrics.of(LocalChromeTokens.current)
+    val panel = if (drawer) {
+        // NotesDrawer: 16 dp from the top, the card panel with 16 dp rounded end corners, 8 dp side padding.
+        modifier.fillMaxHeight().padding(top = 16.dp)
+            .background(colors.card, RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)).padding(horizontal = 8.dp)
+    } else {
+        modifier.fillMaxSize().background(colors.background).padding(horizontal = 8.dp)
+    }
+    CompositionLocalProvider(LocalSidebarMetrics provides metrics) {
+    Column(panel) {
+        Row(
+            Modifier.fillMaxWidth().height(metrics.topRow).padding(end = if (drawer) 8.dp else 0.dp),
+            horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onPin != null) {
+                ChromeIconButton(
+                    if (pinned) AppIcons.Pin else AppIcons.PinOutline,
+                    s.string(if (pinned) Res.string.desktop_notes_unpin_sidebar else Res.string.desktop_notes_pin_sidebar),
+                    { onPin(!pinned) }, shortcut = registry.shortcutText(CommandIds.PinSidebar), tint = colors.iconMuted, selected = pinned,
+                )
+            }
             ChromeIconButton(AppIcons.Settings, s.string(Res.string.feature_notes_settings), c.env.onOpenSettings, shortcut = registry.shortcutText(CommandIds.Settings), tint = colors.iconMuted)
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
@@ -96,7 +132,8 @@ fun SidebarPane(c: NotesController, modifier: Modifier = Modifier, filesCount: I
                     DrawerEntry.Locked -> SidebarRow(AppIcons.Lock, s.string(Res.string.feature_notes_locked), state.lockedCount, state.filter == NoteFilter.Locked, { pick(NoteFilter.Locked) }, registry.shortcutText(CommandIds.GoLocked))
                     DrawerEntry.Trash -> {
                         SidebarRow(AppIcons.Trash, s.string(Res.string.feature_notes_trash), null, state.filter == NoteFilter.Trash, { pick(NoteFilter.Trash) }, registry.shortcutText(CommandIds.GoRecycleBin))
-                        DottedDivider(Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                        // Ref #11: divider centre 17.1 dp below the Recycle bin row, Folders 1.9 dp below it.
+                        DottedDivider(if (drawer) Modifier.padding(start = 16.dp, end = 16.dp, top = 16.1.dp, bottom = 0.9.dp) else Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
                     }
                     DrawerEntry.Folders -> FoldersRow(c, state) { pick(NoteFilter.Uncategorized) }
                 }
@@ -105,11 +142,37 @@ fun SidebarPane(c: NotesController, modifier: Modifier = Modifier, filesCount: I
             ShowFoldersRow(state.preferences.showFolderCards) { c.holder.setShowFolderCards(it) }
             SidebarRow(AppIcons.Document, s.string(Res.string.feature_notes_files), filesCount?.takeIf { it > 0 }, false, c.env.onOpenFiles, registry.shortcutText(CommandIds.GoFiles))
             Spacer(Modifier.height(12.dp))
-            AppPillButton(s.string(Res.string.feature_notes_manage_folders), { c.page = NotesPage.ManageFolders; onPicked() }, Modifier.align(Alignment.CenterHorizontally).fillMaxWidth(0.9f))
+            AppPillButton(
+                s.string(Res.string.feature_notes_manage_folders), { c.page = NotesPage.ManageFolders; onPicked() },
+                Modifier.align(Alignment.CenterHorizontally).then(if (drawer) Modifier.width(267.dp) else Modifier.fillMaxWidth(0.9f)),
+            )
             Spacer(Modifier.height(16.dp))
         }
     }
+    }
 }
+
+/** Row sizes of the sidebar: the desktop density's, or the Android tablet drawer's ([Drawer], NotesDrawer.DrawerRow). */
+internal class SidebarMetrics(
+    val topRow: Dp,
+    val rowHeight: Dp,
+    val padStart: Dp,
+    val padEnd: Dp,
+    val icon: Dp,
+    val labelGap: Dp,
+    val text: TextUnit,
+    val count: TextUnit,
+    /** The drawer paints the selected row with `elevated` on the card (no hover pill). */
+    val drawerLook: Boolean,
+) {
+    companion object {
+        val Drawer = SidebarMetrics(64.dp, 55.dp, 23.4.dp, 21.5.dp, 24.dp, 15.dp, 18.sp, 13.sp, drawerLook = true)
+
+        fun of(t: ChromeTokens) = SidebarMetrics(44.dp, t.drawerRowHeight, 12.dp, 12.dp, t.barIcon, 10.dp, t.drawerRowText, t.caption, drawerLook = false)
+    }
+}
+
+internal val LocalSidebarMetrics = staticCompositionLocalOf { SidebarMetrics.of(ChromeTokens.Compact) }
 
 /** One drawer row in the compact desktop size (34 dp): icon, label, count; selected = `highlight` background. */
 @Composable
@@ -126,25 +189,26 @@ private fun SidebarRow(
     onContextMenu: ((Offset) -> Unit)? = null,
 ) {
     val colors = SameSameTheme.colors
-    val tokens = LocalChromeTokens.current
+    val m = LocalSidebarMetrics.current
     val source = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(8.dp)
     AppTooltipArea(label, shortcut = shortcut, enabled = shortcut != null) {
         Row(
-            modifier.fillMaxWidth().height(tokens.drawerRowHeight)
+            modifier.fillMaxWidth().height(m.rowHeight)
                 .semantics { contentDescription = if (count != null) "$label, $count" else label }
-                .hoverHighlight(source, shape, selected = selected)
+                .then(if (m.drawerLook && selected) Modifier.background(colors.elevated, shape) else Modifier)
+                .hoverHighlight(source, shape, selected = selected && !m.drawerLook)
                 .itemPointer(source, onClick = onClick, onContextMenu = onContextMenu)
-                .padding(start = (12 + indent * 16).dp, end = 12.dp),
+                .padding(start = m.padStart + (indent * 16).dp, end = m.padEnd),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             leading?.invoke()
-            if (icon != null) Icon(icon, null, tint = colors.icon, modifier = Modifier.size(tokens.barIcon))
+            if (icon != null) Icon(icon, null, tint = colors.icon, modifier = Modifier.size(m.icon))
             Text(
-                label, style = LocalTextStyle.current.merge(TextStyle(fontSize = tokens.drawerRowText, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)),
-                color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 10.dp),
+                label, style = LocalTextStyle.current.merge(TextStyle(fontSize = m.text, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)),
+                color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = m.labelGap),
             )
-            if (count != null) Text(count.toString(), style = LocalTextStyle.current.merge(TextStyle(fontSize = tokens.caption)), color = colors.textTertiary)
+            if (count != null) Text(count.toString(), style = LocalTextStyle.current.merge(TextStyle(fontSize = m.count)), color = colors.textTertiary)
         }
     }
 }
@@ -246,13 +310,14 @@ private fun Modifier.dropHighlight(feedback: DropFeedback): Modifier {
 /** "Show folders": the drawer switch for folder cards in All notes and folders. */
 @Composable
 private fun ShowFoldersRow(checked: Boolean, onChange: (Boolean) -> Unit) {
-    val tokens = LocalChromeTokens.current
+    val m = LocalSidebarMetrics.current
     Row(
-        Modifier.fillMaxWidth().height(tokens.drawerRowHeight).toggleable(checked, role = Role.Switch, onValueChange = onChange).padding(start = 12.dp, end = 12.dp),
+        Modifier.fillMaxWidth().height(m.rowHeight).toggleable(checked, role = Role.Switch, onValueChange = onChange).padding(start = m.padStart, end = m.padEnd),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Spacer(Modifier.width(tokens.barIcon + 10.dp))
-        Text(strings().string(Res.string.feature_notes_show_folders), style = LocalTextStyle.current.merge(TextStyle(fontSize = tokens.drawerRowText)), color = SameSameTheme.colors.textPrimary, modifier = Modifier.weight(1f))
+        // Same column as the other rows' labels.
+        Spacer(Modifier.width(m.icon + m.labelGap))
+        Text(strings().string(Res.string.feature_notes_show_folders), style = LocalTextStyle.current.merge(TextStyle(fontSize = m.text)), color = SameSameTheme.colors.textPrimary, modifier = Modifier.weight(1f))
         AppSwitch(checked, null)
     }
 }

@@ -22,6 +22,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import org.samesame.notes.core.designsystem.theme.ChromeDensity
+import org.samesame.notes.core.designsystem.theme.LocalChromeDensity
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -332,7 +334,8 @@ fun DesktopEditorCanvas(
                                 drawReadOnlyPageBody(
                                     specIndex = idx,
                                     pageRect = pageRect,
-                                    bodyText = session.holder.current.body.text,
+                                    // A Markdown note keeps its text in the note's Markdown (its body is empty): show that.
+                                    bodyText = session.holder.current.let { d -> if (c.markdownNote) d.markdown?.content ?: d.body.text else d.body.text },
                                     searchMatches = c.searchNavigator.matches,
                                     activeHit = (c.searchNavigator.currentHit() as? SearchHit.Body)?.range,
                                     textColor = bodyTextColor,
@@ -504,7 +507,11 @@ fun DesktopEditorCanvas(
                 current = c.currentPageIndex + 1,
                 total = pages.size,
                 dark = colors.isDark,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 14.dp),
+                // Tablet (Android NoteCanvas): text centre ~12 dp above the toolbar, right edge 21 dp in.
+                modifier = Modifier.align(Alignment.BottomEnd).then(
+                    if (LocalChromeDensity.current != ChromeDensity.Compact) Modifier.padding(end = 21.dp, bottom = 4.dp)
+                    else Modifier.padding(end = 18.dp, bottom = 14.dp),
+                ),
             )
         }
 

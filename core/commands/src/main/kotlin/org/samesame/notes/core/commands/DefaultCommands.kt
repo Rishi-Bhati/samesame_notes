@@ -114,6 +114,11 @@ object DefaultCommands {
         (1..9).forEach { add(c(Id.favouritePen(it), "Favourite pen $it", G.Tools, Pen)) }
 
         add(c(Id.ToggleSidebar, "Sidebar", G.View, Global, checkable = true))
+        add(c(Id.PinSidebar, "Keep sidebar open", G.View, Global, checkable = true))
+        add(c(Id.SplitView, "Split view", G.View, Global, checkable = true))
+        add(c(Id.UiZoomIn, "Zoom in", G.View, Global))
+        add(c(Id.UiZoomOut, "Zoom out", G.View, Global))
+        add(c(Id.UiZoomReset, "Actual size", G.View, Global))
         add(c(Id.ExpandNote, "Expand note", G.View, Global, checkable = true))
         add(c(Id.SplitNotePane, "Split note pane", G.View, Editor, checkable = true))
         add(c(Id.CommandPalette, "Command palette…", G.View, Global))

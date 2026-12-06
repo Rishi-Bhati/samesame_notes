@@ -56,6 +56,8 @@ import org.samesame.notes.core.model.Folder
 import org.samesame.notes.core.model.Note
 import org.samesame.notes.core.model.ViewMode
 import org.samesame.notes.desktop.strings.Res
+import org.samesame.notes.core.designsystem.theme.LocalChromeDensity
+import org.samesame.notes.core.designsystem.theme.ChromeDensity
 
 /** How an item looks right now (desktop-ux.md 5.5): selection mode, selected, keyboard focus, menu open on it. */
 data class ItemLook(
@@ -124,6 +126,8 @@ fun NoteGridCard(
     val colors = SameSameTheme.colors
     val tokens = LocalChromeTokens.current
     val base = LocalTextStyle.current
+    // Tablet (Android NoteGridItem): body 16.4 / 16 / 11.9 dp in the card, title 11.7 dp under it, date 3 dp under that.
+    val tablet = LocalChromeDensity.current != ChromeDensity.Compact
     Column(modifier.item(look, callbacks, RoundedCornerShape(CardRadius), title), horizontalAlignment = Alignment.CenterHorizontally) {
         Box {
             Box(
@@ -139,7 +143,10 @@ fun NoteGridCard(
                         style = base.merge(SameSameText.CardBody).merge(TextStyle(fontSize = tokens.cardBody)),
                         color = colors.textPrimary,
                         overflow = TextOverflow.Clip,
-                        modifier = Modifier.fillMaxSize().padding(start = 14.dp, end = 14.dp, top = 11.dp, bottom = if (daysLeft != null) 26.dp else 5.dp),
+                        modifier = Modifier.fillMaxSize().padding(
+                            start = if (tablet) 16.4.dp else 14.dp, end = if (tablet) 16.dp else 14.dp, top = if (tablet) 11.9.dp else 11.dp,
+                            bottom = if (daysLeft != null) (if (tablet) 28.dp else 26.dp) else 5.dp,
+                        ),
                     )
                 }
                 if (daysLeft != null) {
@@ -156,9 +163,9 @@ fun NoteGridCard(
             rememberHighlight(title, query, colors.highlight),
             style = base.merge(SameSameText.CardTitle).merge(TextStyle(fontSize = tokens.cardTitle)),
             color = colors.textPrimary, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 9.dp),
+            modifier = Modifier.padding(top = if (tablet) 11.7.dp else 9.dp),
         )
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = if (tablet) 3.dp else 2.dp)) {
             Text(time, style = base.merge(SameSameText.CardDate).merge(TextStyle(fontSize = tokens.cardDate)), color = colors.textSecondary)
             if (note.isFavorite && !look.selecting) Icon(AppIcons.StarFilled, null, tint = colors.accent, modifier = Modifier.padding(start = 3.dp).size(12.dp))
             ChecklistProgress(note, Modifier.padding(start = 6.dp))

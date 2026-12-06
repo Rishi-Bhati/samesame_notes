@@ -106,14 +106,15 @@ object MenuBarLayout {
             TopMenu(
                 "View", 'V',
                 listOf(
-                    cmd(Id.ToggleSidebar), cmd(Id.ShowNotesList), cmd(Id.SplitNotePane), sep,
+                    cmd(Id.ToggleSidebar), cmd(Id.PinSidebar), cmd(Id.SplitView), cmd(Id.ShowNotesList), cmd(Id.SplitNotePane), sep,
                     MenuGroup("View as", listOf(cmd(Id.ViewGridSmall), cmd(Id.ViewGridMedium), cmd(Id.ViewGridLarge), cmd(Id.ViewList), cmd(Id.ViewSimpleList))),
                     MenuGroup(
                         "Sort by",
                         listOf(cmd(Id.SortTitle), cmd(Id.SortDateCreated), cmd(Id.SortDateModified), sep, cmd(Id.SortAscending), cmd(Id.SortDescending)),
                     ),
                     cmd(Id.PinFavourites), cmd(Id.ShowFolders), sep,
-                    cmd(Id.ZoomIn), cmd(Id.ZoomOut), cmd(Id.FitWidth), sep,
+                    cmd(Id.UiZoomIn), cmd(Id.UiZoomOut), cmd(Id.UiZoomReset), sep,
+                    MenuGroup("Note zoom", listOf(cmd(Id.ZoomIn), cmd(Id.ZoomOut), cmd(Id.FitWidth))), sep,
                     cmd(Id.FullScreen), sep,
                     MenuGroup("Theme", listOf(cmd(Id.ThemeSystem), cmd(Id.ThemeLight), cmd(Id.ThemeDark))),
                     cmd(Id.CommandPalette),

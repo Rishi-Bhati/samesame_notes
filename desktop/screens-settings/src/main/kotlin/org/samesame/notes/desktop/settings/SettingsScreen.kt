@@ -76,6 +76,7 @@ import org.samesame.notes.desktop.strings.StringTable
 import org.samesame.notes.feature.lock.LockStateHolder
 import org.samesame.notes.feature.settings.SettingsStateHolder
 import org.samesame.notes.platform.api.ChromeDensityChoice
+import org.samesame.notes.platform.api.UiZoom
 import org.samesame.notes.platform.api.DesktopFiles
 import org.samesame.notes.platform.api.DesktopSettings
 import org.samesame.notes.platform.api.DesktopSettingsStore
@@ -447,6 +448,19 @@ private fun DesktopTab(c: DesktopSettingsController) {
                 selected = d.chromeDensity,
                 onSelect = { v -> c.updateDesktop { it.copy(chromeDensity = v) } },
             )
+            SettingsRowDivider()
+            // UTAB: UI zoom over the OS display scale (Ctrl+= / Ctrl+- / Ctrl+0); 100 % = the tablet's size.
+            SettingsDropdownRow(
+                title = s.string(Res.string.desktop_settings_zoom),
+                currentLabel = s.string(Res.string.desktop_settings_zoom_percent, d.uiZoomPercent),
+                choices = UiZoom.STEPS.map { it to s.string(Res.string.desktop_settings_zoom_percent, it) },
+                selected = d.uiZoomPercent,
+                onSelect = { v -> c.updateDesktop { it.copy(uiZoomPercent = UiZoom.clamp(v)) } },
+            )
+            SettingsRowDivider()
+            SettingsRow(s.string(Res.string.desktop_settings_pin_sidebar), checked = d.sidebarPinned, onChecked = { v -> c.updateDesktop { it.copy(sidebarPinned = v) } })
+            SettingsRowDivider()
+            SettingsRow(s.string(Res.string.desktop_settings_split_view), checked = d.splitView, onChecked = { v -> c.updateDesktop { it.copy(splitView = v) } })
             SettingsRowDivider()
             SettingsDropdownRow(
                 title = s.string(Res.string.desktop_settings_open_notes_in),

@@ -110,6 +110,7 @@ fun ApplicationScope.AppWindow(shell: DesktopShell, w: ShellWindow, content: @Co
             reduceMotion = shell.reduceMotion,
             font = shell.appSettings.font,
             fontsDir = shell.fontsDir,
+            zoom = shell.uiZoom,
         ) {
             Box(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize().background(SameSameTheme.colors.background)) {

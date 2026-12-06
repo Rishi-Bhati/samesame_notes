@@ -99,6 +99,11 @@ object CommandIds {
 
     // View
     val ToggleSidebar = CommandId("view.toggleSidebar")
+    val PinSidebar = CommandId("view.pinSidebar")
+    val SplitView = CommandId("view.splitView")
+    val UiZoomIn = CommandId("view.uiZoomIn")
+    val UiZoomOut = CommandId("view.uiZoomOut")
+    val UiZoomReset = CommandId("view.uiZoomReset")
     val ExpandNote = CommandId("view.expandNote")
     val SplitNotePane = CommandId("view.splitNotePane")
     val CommandPalette = CommandId("view.commandPalette")

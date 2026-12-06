@@ -6,6 +6,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import org.samesame.notes.core.designsystem.interaction.InputModalityState
 import org.samesame.notes.core.designsystem.interaction.LocalInputModality
 import org.samesame.notes.core.designsystem.interaction.trackInputModality
@@ -32,11 +34,15 @@ fun WindowChrome(
     font: FontSettings = FontSettings(),
     fontsDir: File? = null,
     modifier: Modifier = Modifier,
+    /** UI zoom (1 = the tablet's dp sizes at the OS display scale): multiplies the window's density, text included. */
+    zoom: Float = 1f,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val modality = remember { InputModalityState() }
     val warmth = remember { TooltipWarmth() }
-    CompositionLocalProvider(LocalUserFontsDir provides fontsDir) {
+    val base = LocalDensity.current
+    val zoomed = remember(base, zoom) { if (zoom == 1f) base else Density(base.density * zoom, base.fontScale) }
+    CompositionLocalProvider(LocalDensity provides zoomed, LocalUserFontsDir provides fontsDir) {
         SameSameTheme(darkTheme = dark, font = font) {
             ProvideChromeDensity(density) {
                 ProvideDesktopMotion(reduceMotion) {

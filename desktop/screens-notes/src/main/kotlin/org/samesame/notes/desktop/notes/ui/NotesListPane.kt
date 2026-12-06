@@ -98,6 +98,8 @@ import org.samesame.notes.feature.notes.NotesUiState
 import org.samesame.notes.feature.notes.ScrollEstimateHolder
 import org.samesame.notes.feature.notes.SelectionCounts
 import org.samesame.notes.feature.notes.moreMenuItems
+import org.samesame.notes.core.designsystem.theme.LocalChromeDensity
+import org.samesame.notes.core.designsystem.theme.ChromeDensity
 
 /**
  * The list pane's header for Wide/Medium (desktop-ux.md 2.1): search field, title row (filter title, Import PDF, New
@@ -199,23 +201,24 @@ private fun SortRow(c: NotesController, state: NotesUiState) {
     val s = strings()
     val colors = SameSameTheme.colors
     val tokens = LocalChromeTokens.current
-    Row(Modifier.fillMaxWidth().height(28.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+    val tablet = LocalChromeDensity.current != ChromeDensity.Compact
+    Row(Modifier.fillMaxWidth().height(if (tablet) 26.dp else 28.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
         Box {
             Row(
                 Modifier.clickable { c.menu = OpenMenu(MenuOwner.Sort, Offset.Zero, MenuKind.Sort) }.padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(AppIcons.Sort, null, tint = colors.textTertiary, modifier = Modifier.size(16.dp))
+                Icon(AppIcons.Sort, null, tint = colors.textTertiary, modifier = Modifier.size(if (tablet) 18.dp else 16.dp))
                 Text(
                     NotesText.sortLabel(s, state.preferences.sortField),
-                    style = LocalTextStyle.current.merge(TextStyle(fontSize = tokens.caption)), color = colors.textTertiary,
+                    style = LocalTextStyle.current.merge(TextStyle(fontSize = if (tablet) 13.sp else tokens.caption)), color = colors.textTertiary,
                     modifier = Modifier.padding(start = 6.dp),
                 )
             }
             val open = c.menu?.takeIf { it.owner == MenuOwner.Sort }
             AppContextMenu(open != null, { c.menu = null }, remember(state.preferences.sortField, open) { NotesMenuBuilder(c).sort() }, Offset(0f, 28f))
         }
-        Box(Modifier.padding(horizontal = 8.dp).width(1.dp).height(14.dp).background(colors.divider))
+        Box(Modifier.padding(start = if (tablet) 14.9.dp else 8.dp, end = 8.dp).width(1.dp).height(if (tablet) 16.dp else 14.dp).background(colors.divider))
         ChromeIconButton(
             if (state.preferences.sortDirection == SortDirection.Descending) AppIcons.ArrowDown else AppIcons.ArrowUp,
             s.string(Res.string.feature_notes_sort_direction), { c.holder.toggleSortDirection() }, tint = colors.textTertiary,
@@ -229,7 +232,7 @@ private fun SortRow(c: NotesController, state: NotesUiState) {
  * the bottom, messages, drag and drop, and the list's keyboard (roving focus over the items, one Tab stop).
  */
 @Composable
-fun NotesListItems(c: NotesController, modifier: Modifier = Modifier) {
+fun NotesListItems(c: NotesController, modifier: Modifier = Modifier, showSortRow: Boolean = false) {
     val state by c.holder.uiState.collectAsState()
     val query by c.search.query.collectAsState()
     var feedback by remember { mutableStateOf<DropFeedback>(DropFeedback.None) }
@@ -241,7 +244,7 @@ fun NotesListItems(c: NotesController, modifier: Modifier = Modifier) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     query.isNotBlank() -> SearchResults(c, query)
-                    else -> ListBody(c, state)
+                    else -> ListBody(c, state, showSortRow)
                 }
             }
             SelectionBar(c, state)
@@ -252,13 +255,13 @@ fun NotesListItems(c: NotesController, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun ListBody(c: NotesController, state: NotesUiState) {
+private fun ListBody(c: NotesController, state: NotesUiState, showSortRow: Boolean = false) {
     val s = strings()
     val showSkeleton = rememberShowAfterDelay(!state.loaded)
     when {
         !state.loaded -> if (showSkeleton) SkeletonGrid(state.viewMode, c.noteColumns)
         state.isEmptyList -> FocusableEmpty(c) { EmptyState(NotesText.emptyTitle(s, state.filter), hint = NotesText.emptyHint(s, state.filter)) }
-        else -> NotesGrid(c, state)
+        else -> NotesGrid(c, state, showSortRow)
     }
 }
 
@@ -315,7 +318,8 @@ private fun Modifier.listKeys(c: NotesController): Modifier {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun NotesGrid(c: NotesController, state: NotesUiState) {
+private fun NotesGrid(c: NotesController, state: NotesUiState, showSortRow: Boolean = false) {
+    val tablet = LocalChromeDensity.current != ChromeDensity.Compact
     val s = strings()
     val gridState = rememberLazyGridState()
     val columns = c.noteColumns
@@ -324,23 +328,25 @@ private fun NotesGrid(c: NotesController, state: NotesUiState) {
     val dark = SameSameTheme.colors.isDark
     val query: String? = null
     val folders = state.shownFolders()
-    val headerItems = (if (state.isTrash) 1 else 0) + (if (folders.isNotEmpty()) 1 else 0)
+    val headerItems = (if (state.isTrash) 1 else 0) + (if (folders.isNotEmpty()) 1 else 0) + (if (showSortRow) 1 else 0)
     val layout = remember(state, columns, c.folderColumns) { c.layout(state) }
     LaunchedEffect(layout) { c.reconcileFocus(layout) }
     FocusScroll(c, gridState, layout.keys, headerItems, folders.size)
+    // Tablet (Android NotesGrid): 18.3 dp margins and gutters, 36 dp between grid rows, 25.1 dp between list cards.
     val verticalGap = when (mode) {
-        ViewMode.List -> 14.dp
+        ViewMode.List -> if (tablet) 25.1.dp else 14.dp
         ViewMode.SimpleList -> 0.dp
-        else -> 26.dp
+        else -> if (tablet) 36.dp else 26.dp
     }
+    val side = if (tablet) 18.3.dp else 16.dp
     val estimate = remember(mode) { ScrollEstimateHolder() }
     var hasFocus by remember { mutableStateOf(false) }
     GridScrollBar(gridState, estimate, columns, headerItems) {
         LazyVerticalGrid(
             state = gridState,
             columns = GridCells.Fixed(columns),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(start = side, end = side, top = 4.dp, bottom = if (tablet) 110.dp - verticalGap else 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (tablet) 18.3.dp else 14.dp),
             modifier = Modifier.fillMaxSize()
                 .focusRequester(c.listFocus)
                 .onFocusChanged {
@@ -350,6 +356,12 @@ private fun NotesGrid(c: NotesController, state: NotesUiState) {
                 .listKeys(c)
                 .focusable(),
         ) {
+            if (showSortRow) {
+                item(span = { GridItemSpan(maxLineSpan) }, contentType = "sort") {
+                    // The tablet's sort row scrolls with the cards, 18 dp above the first row.
+                    Box(Modifier.padding(bottom = if (mode == ViewMode.SimpleList) 13.7.dp else 18.dp)) { SortRow(c, state) }
+                }
+            }
             if (state.isTrash) {
                 item(span = { GridItemSpan(maxLineSpan) }, contentType = "hint") {
                     Text(

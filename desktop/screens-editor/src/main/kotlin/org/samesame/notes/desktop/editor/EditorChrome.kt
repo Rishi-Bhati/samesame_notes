@@ -28,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -86,6 +87,14 @@ import org.samesame.notes.feature.composer.toolbar.ToolbarIntent
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.roundToInt
+import org.samesame.notes.core.designsystem.theme.LocalChromeDensity
+import org.samesame.notes.core.designsystem.theme.ChromeDensity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.foundation.layout.fillMaxHeight
+import org.samesame.notes.feature.composer.panels.ToolbarColors
 
 /**
  * Desktop composer top bar (`desktop-ux.md` 2.4): Android action order on the right (Search, Edit / Reading
@@ -106,10 +115,25 @@ fun DesktopComposerTopBar(
     val reading = tb.mode == EditorMode.Reading
     val meta = c.noteMeta
     var metaExpanded by remember { mutableStateOf(false) }
+    // Tablet (Android ComposerTopBar): 21 sp bold title, hint at 40 % of the title colour, no info button (the title
+    // opens the note's info), a hairline under the bar.
+    val tablet = LocalChromeDensity.current != ChromeDensity.Compact
+    val titleSize = if (tablet) 21.sp else 15.sp
+    val titleWeight = if (tablet) FontWeight.Bold else FontWeight.SemiBold
+    val hintColor = if (tablet) colors.textPrimary.copy(alpha = 0.4f) else colors.textSecondary
 
     Column(modifier.fillMaxWidth().background(colors.background)) {
+        val hairline = if (colors.isDark) Color(0x4DDDDDDD) else Color(0x14000000)
         Row(
-            Modifier.fillMaxWidth().height(EditorTopBarHeight).padding(horizontal = 8.dp),
+            Modifier.fillMaxWidth().height(EditorTopBarHeight)
+                .then(
+                    // Android: a 1 dp divider along the bar's bottom edge.
+                    if (tablet) Modifier.drawBehind {
+                        val h = 1.dp.toPx()
+                        drawRect(hairline, topLeft = Offset(0f, size.height - h), size = Size(size.width, h))
+                    } else Modifier,
+                )
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (narrow) {
@@ -119,27 +143,28 @@ fun DesktopComposerTopBar(
                     onClick = { c.env.actions.onLeave() },
                 )
             }
-            Box(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+            // Tablet: the title starts 56 dp from the bar's start (right after the back slot).
+            Box(Modifier.weight(1f).padding(horizontal = if (tablet) 0.dp else 8.dp)) {
                 val title = c.chromeState.title
                 if (reading) {
                     Text(
                         text = title.ifBlank { stringResource(Res.string.feature_composer_title_hint) },
-                        color = if (title.isBlank()) colors.textSecondary else colors.textPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        color = if (title.isBlank()) hintColor else colors.textPrimary,
+                        fontSize = titleSize,
+                        fontWeight = titleWeight,
                         maxLines = 1,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(6.dp))
                             .clickable { metaExpanded = !metaExpanded }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .padding(start = if (tablet) 0.dp else 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                     )
                 } else {
                     BasicTextField(
                         value = title,
                         onValueChange = { c.setTitle(it) },
                         singleLine = true,
-                        textStyle = TextStyle(color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                        textStyle = TextStyle(color = colors.textPrimary, fontSize = titleSize, fontWeight = titleWeight),
                         cursorBrush = SolidColor(colors.accent),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { c.commitTitle() }),
@@ -149,28 +174,31 @@ fun DesktopComposerTopBar(
                                 c.env.actions.onTextInputFocus(fs.isFocused)
                                 if (!fs.isFocused) c.commitTitle()
                             }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .padding(start = if (tablet) 0.dp else 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                         decorationBox = { inner ->
                             if (title.isEmpty()) {
-                                Text(stringResource(Res.string.feature_composer_title_hint), color = colors.textSecondary, fontSize = 15.sp)
+                                Text(stringResource(Res.string.feature_composer_title_hint), color = hintColor, fontSize = titleSize, fontWeight = titleWeight)
                             }
                             inner()
                         },
                     )
                 }
             }
-            // Info / metadata expand toggle
-            ChromeIconButton(
-                icon = if (metaExpanded) AppIcons.ExpandLess else AppIcons.Info,
-                contentDescription = stringResource(Res.string.feature_composer_collapse_info),
-                onClick = { metaExpanded = !metaExpanded },
-            )
-            // Top bar right actions in Android order
-            for (btn in topBarButtons(narrow, tb)) {
+            // Info / metadata expand toggle (desktop layout only; the tablet opens it from the title)
+            if (!tablet || metaExpanded) {
+                ChromeIconButton(
+                    icon = if (metaExpanded) AppIcons.ExpandLess else AppIcons.Info,
+                    contentDescription = stringResource(Res.string.feature_composer_collapse_info),
+                    onClick = { metaExpanded = !metaExpanded },
+                )
+            }
+            // Top bar right actions in Android order (tablet: the Android tablet set at its measured slots)
+            val actionButton: @Composable (TopBarButton, Modifier) -> Unit = { btn, m ->
                 when (btn) {
                     TopBarButton.Back -> Unit
                     TopBarButton.Search -> ChromeIconButton(
                         icon = AppIcons.Search,
+                        modifier = m,
                         contentDescription = stringResource(Res.string.feature_composer_search),
                         shortcut = c.env.registry.shortcutText(CommandIds.Find),
                         onClick = { if (c.findOpen) c.closeFind() else c.openFind() },
@@ -178,6 +206,7 @@ fun DesktopComposerTopBar(
                     )
                     TopBarButton.ReadingMode -> ChromeIconButton(
                         icon = AppIcons.Book,
+                        modifier = m,
                         contentDescription = stringResource(Res.string.feature_composer_reading_mode),
                         shortcut = c.env.registry.shortcutText(CommandIds.ReadingMode),
                         selected = tb.mode == EditorMode.Reading && !tb.viewMode,
@@ -186,7 +215,8 @@ fun DesktopComposerTopBar(
                         },
                     )
                     TopBarButton.Edit -> ChromeIconButton(
-                        icon = AppIcons.Pencil,
+                        icon = if (tablet) AppIcons.EditSquare else AppIcons.Pencil,
+                        modifier = m,
                         contentDescription = stringResource(Res.string.feature_composer_edit),
                         onClick = { c.dispatch(ToolbarIntent.ExitReading) },
                     )
@@ -196,7 +226,7 @@ fun DesktopComposerTopBar(
                             icon = AppIcons.Clip,
                             contentDescription = stringResource(Res.string.feature_composer_insert),
                             selected = tb.menu == Menu.Insert,
-                            modifier = Modifier.onGloballyPositioned { anchor = it.positionInWindow() },
+                            modifier = m.onGloballyPositioned { anchor = it.positionInWindow() },
                             onClick = {
                                 onInsertAnchor(anchor.x.roundToInt(), anchor.y.roundToInt())
                                 c.dispatch(if (tb.menu == Menu.Insert) ToolbarIntent.CloseMenu else ToolbarIntent.OpenMenu(Menu.Insert))
@@ -209,12 +239,25 @@ fun DesktopComposerTopBar(
                             icon = AppIcons.More,
                             contentDescription = stringResource(Res.string.feature_composer_more_options),
                             selected = tb.menu == Menu.Overflow,
-                            modifier = Modifier.onGloballyPositioned { anchor = it.positionInWindow() },
+                            modifier = m.onGloballyPositioned { anchor = it.positionInWindow() },
                             onClick = {
                                 onOverflowAnchor(anchor.x.roundToInt(), anchor.y.roundToInt())
                                 c.dispatch(if (tb.menu == Menu.Overflow) ToolbarIntent.CloseMenu else ToolbarIntent.OpenMenu(Menu.Overflow))
                             },
                         )
+                    }
+                }
+            }
+            val buttons = topBarButtons(narrow, tb, tablet)
+            if (!tablet) {
+                for (btn in buttons) actionButton(btn, Modifier)
+            } else {
+                val target = LocalChromeTokens.current.barIconTarget
+                val slots = buttons.filter { it != TopBarButton.Back }
+                val widest = slots.maxOfOrNull { tabletTopBarSlot(it, tb) } ?: 0.dp
+                Box(Modifier.width(widest + target / 2 - 8.dp).fillMaxHeight()) {
+                    for (btn in slots) {
+                        actionButton(btn, Modifier.align(Alignment.CenterEnd).padding(end = tabletTopBarSlot(btn, tb) - 8.dp - target / 2))
                     }
                 }
             }
@@ -361,35 +404,32 @@ fun DesktopModeToolbar(
     val tc = if (SameSameTheme.colors.isDark) DarkToolbarColors else LightToolbarColors
     val chrome = c.chromeState
     val tools = c.toolsState
+    val tablet = LocalChromeDensity.current != ChromeDensity.Compact
 
+    CompositionLocalProvider(LocalDockedToolbar provides tablet) {
     Box(
         modifier
             .fillMaxWidth()
             .onGloballyPositioned { c.toolbarTopY = it.positionInWindow().y.roundToInt() }
-            .padding(bottom = 10.dp),
-        contentAlignment = Alignment.Center,
+            .then(if (tablet) Modifier else Modifier.padding(bottom = 10.dp)),
+        contentAlignment = if (tablet) Alignment.CenterStart else Alignment.Center,
     ) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = tc.background,
-            shadowElevation = 6.dp,
-            modifier = Modifier.border(1.dp, tc.border, RoundedCornerShape(24.dp)),
-        ) {
+        ToolbarContainer(tablet, tc) {
             Crossfade(
                 targetState = tb.mode,
                 animationSpec = tween(SameSameMotion.ToolbarSwapMs),
             ) { mode ->
                 when (mode) {
                     EditorMode.Text -> Row(
-                        Modifier.height(46.dp).padding(horizontal = 8.dp),
+                        if (tablet) Modifier.height(DockedToolbarHeight) else Modifier.height(46.dp).padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = if (tablet) Arrangement.Start else Arrangement.spacedBy(4.dp),
                     ) {
                         for (btn in textToolbarButtons()) {
                             when (btn) {
                                 TextToolbarButton.Handwriting -> ToolbarBtn(
                                     c, AppIcons.Handwriting, stringResource(Res.string.feature_composer_handwriting),
-                                    btn.commandId, active = false, enabled = true,
+                                    btn.commandId, active = false, enabled = true, modeToggle = true,
                                     onClick = { c.tapToolbarButton(btn) },
                                 )
                                 TextToolbarButton.Todo -> ToolbarBtn(
@@ -431,15 +471,15 @@ fun DesktopModeToolbar(
                     }
 
                     EditorMode.Pen -> Row(
-                        Modifier.height(46.dp).padding(horizontal = 8.dp),
+                        if (tablet) Modifier.height(DockedToolbarHeight) else Modifier.height(46.dp).padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = if (tablet) Arrangement.Start else Arrangement.spacedBy(4.dp),
                     ) {
                         for (btn in penToolbarButtons()) {
                             when (btn) {
                                 PenToolbarButton.Keyboard -> ToolbarBtn(
                                     c, AppIcons.Keyboard, stringResource(Res.string.feature_composer_mode_text),
-                                    btn.commandId, active = false, enabled = true,
+                                    btn.commandId, active = false, enabled = true, modeToggle = true,
                                     onClick = { c.dispatch(ToolbarIntent.ToggleHandwriting) },
                                 )
                                 PenToolbarButton.Pen -> PenToolBtn(
@@ -506,13 +546,59 @@ fun DesktopModeToolbar(
             }
         }
     }
+    }
+}
+
+/** Height of the docked toolbar strip (Android `ToolbarHeight`: 42 dp with its 1 px borders). */
+internal val DockedToolbarHeight = 42.dp
+
+/** True in the tablet density: the mode toolbar is the Android docked strip, its buttons sit in 48.76 dp cells. */
+internal val LocalDockedToolbar = staticCompositionLocalOf { false }
+
+/** The floating pill (desktop Compact) or the docked full-width strip with top and bottom hairlines (tablet). */
+@Composable
+private fun ToolbarContainer(tablet: Boolean, tc: ToolbarColors, content: @Composable () -> Unit) {
+    if (tablet) {
+        Box(
+            Modifier.fillMaxWidth().height(DockedToolbarHeight).background(tc.background).drawBehind {
+                drawRect(tc.border, Offset.Zero, Size(size.width, 1f))
+                drawRect(tc.border, Offset(0f, size.height - 1f), Size(size.width, 1f))
+            },
+            contentAlignment = Alignment.CenterStart,
+        ) { content() }
+    } else {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = tc.background,
+            shadowElevation = 6.dp,
+            modifier = Modifier.border(1.dp, tc.border, RoundedCornerShape(24.dp)),
+        ) { content() }
+    }
+}
+
+/** Android TextToolbar cells: the round toggle 7.2 dp from the edge, the first cell at 54.3 dp, 48.76 dp apart. */
+@Composable
+private fun DockedCell(modeToggle: Boolean, content: @Composable () -> Unit) {
+    if (modeToggle) {
+        Box(Modifier.padding(start = 7.2.dp, end = 9.1.dp).size(38.dp), contentAlignment = Alignment.Center) { content() }
+    } else {
+        Box(Modifier.width(48.76.dp).fillMaxHeight(), contentAlignment = Alignment.Center) { content() }
+    }
 }
 
 @Composable
 private fun FontSizeToolbarPill(c: DesktopEditorController, active: Boolean) {
+    val label = stringResource(Res.string.feature_composer_font_size)
+    val docked = LocalDockedToolbar.current
+    // Docked (tablet): one 48.76 dp toolbar cell like Android's, "17" and the caret with no extra padding.
+    if (docked) DockedCell(modeToggle = false) { FontSizePillBody(c, active, label, docked = true) }
+    else FontSizePillBody(c, active, label, docked = false)
+}
+
+@Composable
+private fun FontSizePillBody(c: DesktopEditorController, active: Boolean, label: String, docked: Boolean) {
     val tc = if (SameSameTheme.colors.isDark) DarkToolbarColors else LightToolbarColors
     var centerX = 0
-    val label = stringResource(Res.string.feature_composer_font_size)
     WithTooltip(label) {
         Row(
             Modifier
@@ -539,12 +625,18 @@ private fun FontSizeToolbarPill(c: DesktopEditorController, active: Boolean) {
                     c.activeToolAnchorX = centerX
                     c.dispatch(ToolbarIntent.TogglePanel(Panel.FontSize))
                 }
-                .padding(horizontal = 10.dp),
+                .padding(horizontal = if (docked) 4.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (docked) 0.dp else 4.dp),
         ) {
-            Text("${TextSizeCatalog.BODY_SIZE}", color = tc.icon, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Icon(AppIcons.DropdownCaret, null, Modifier.size(10.dp), tint = tc.icon)
+            if (docked) {
+                // Android TextToolbar: "17" at 17 sp and a 19 dp caret.
+                Text("${TextSizeCatalog.BODY_SIZE}", color = tc.icon, fontSize = 17.sp)
+                Icon(AppIcons.DropdownCaret, null, Modifier.size(19.dp).offset(x = (-1).dp), tint = tc.icon)
+            } else {
+                Text("${TextSizeCatalog.BODY_SIZE}", color = tc.icon, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Icon(AppIcons.DropdownCaret, null, Modifier.size(10.dp), tint = tc.icon)
+            }
         }
     }
 }
@@ -559,6 +651,7 @@ private fun ToolbarBtn(
     active: Boolean,
     enabled: Boolean,
     tooltipOverride: String? = null,
+    modeToggle: Boolean = false,
     onClick: () -> Unit,
     onRightClick: (() -> Unit)? = null,
 ) {
@@ -566,13 +659,16 @@ private fun ToolbarBtn(
     var centerX = 0
     val shortcut = commandId?.let { c.env.registry.shortcutText(it) }
     val tip = tooltipOverride ?: if (shortcut != null) "$label  $shortcut" else label
+    val docked = LocalDockedToolbar.current
 
+    MaybeDocked(docked, modeToggle) {
     WithTooltip(tip) {
         Box(
             Modifier
-                .size(36.dp)
+                .size(if (docked) (if (modeToggle) 38.dp else 32.dp) else 36.dp)
                 .clip(CircleShape)
-                .background(if (active) tc.selected else Color.Transparent)
+                .background(if (active) tc.selected else if (docked && modeToggle) tc.toggleFill else Color.Transparent)
+                .then(if (docked && modeToggle) Modifier.border(0.38.dp, tc.toggleStroke, CircleShape) else Modifier)
                 .onGloballyPositioned { centerX = (it.positionInWindow().x + it.size.width / 2f).roundToInt() }
                 .pointerInput(onRightClick, enabled) {
                     detectTapGestures(onTap = {
@@ -598,9 +694,15 @@ private fun ToolbarBtn(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, label, Modifier.size(20.dp), tint = if (enabled) tc.icon else tc.iconDisabled)
+            Icon(icon, label, Modifier.size(if (docked) 24.dp else 20.dp), tint = if (enabled) tc.icon else tc.iconDisabled)
         }
     }
+    }
+}
+
+@Composable
+private fun MaybeDocked(docked: Boolean, modeToggle: Boolean, content: @Composable () -> Unit) {
+    if (docked) DockedCell(modeToggle, content) else content()
 }
 
 @Composable
@@ -619,11 +721,13 @@ private fun PenToolBtn(
     var centerX = 0
     val shortcut = commandId?.let { c.env.registry.shortcutText(it) }
     val tip = if (shortcut != null) "$label  $shortcut" else label
+    val docked = LocalDockedToolbar.current
 
+    MaybeDocked(docked, modeToggle = false) {
     WithTooltip(tip) {
         Box(
             Modifier
-                .size(36.dp)
+                .size(if (docked) 32.dp else 36.dp)
                 .clip(CircleShape)
                 .background(if (active) tc.selected else Color.Transparent)
                 .onGloballyPositioned { centerX = (it.positionInWindow().x + it.size.width / 2f).roundToInt() }
@@ -647,11 +751,13 @@ private fun PenToolBtn(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
-                Icon(fill, null, Modifier.size(22.dp), tint = fillColor)
-                Icon(outline, label, Modifier.size(22.dp), tint = tc.icon)
+            val glyph = if (docked) 24.dp else 22.dp
+            Box(Modifier.size(glyph), contentAlignment = Alignment.Center) {
+                Icon(fill, null, Modifier.size(glyph), tint = fillColor)
+                Icon(outline, label, Modifier.size(glyph), tint = tc.icon)
             }
         }
+    }
     }
 }
 

@@ -26,6 +26,12 @@ import org.samesame.notes.desktop.files.InlineLockGate
 import org.samesame.notes.desktop.notes.ports.NoteOpener
 import org.samesame.notes.desktop.notes.state.WindowViewState
 import org.samesame.notes.desktop.notes.ui.NarrowNotes
+import org.samesame.notes.desktop.notes.ui.TabletNotes
+import org.samesame.notes.desktop.notes.ui.TabletSidebar
+import org.samesame.notes.desktop.focus.FocusRegion
+import org.samesame.notes.desktop.focus.FocusRegionHost
+import org.samesame.notes.desktop.shell.setSidebarPinned
+import org.samesame.notes.desktop.shell.toggleTabletSidebar
 import org.samesame.notes.desktop.notes.ui.NoteEmptyPane
 import org.samesame.notes.desktop.notes.model.ItemKey
 import org.samesame.notes.desktop.editor.EditorHostActions
@@ -125,12 +131,65 @@ fun MainNotesWindow(shell: DesktopShell, w: ShellWindow, panes: PaneLayoutState,
             controller.closeAll()
         }
     }
-    controller.narrow = w.layoutClass == WindowLayoutClass.Narrow
+    val split = shell.desktopSettings.splitView
+    controller.narrow = !split || w.layoutClass == WindowLayoutClass.Narrow
     val slots = remember(controller) { notesSlots(shell, w, controller) }
     Box(Modifier.fillMaxSize()) {
-        MainWindowBody(panes, w.regions, slots, onLayoutClass = onLayoutClass)
+        if (split) {
+            MainWindowBody(panes, w.regions, slots, onLayoutClass = onLayoutClass)
+        } else {
+            // The tablet flow (UTAB): one column like the Android tablet; the old split is View > Split view.
+            LaunchedEffect(Unit) { onLayoutClass(WindowLayoutClass.Narrow) }
+            TabletMainWindow(shell, w, controller, panes)
+        }
         NotesOverlays(controller)
     }
+}
+
+/**
+ * The main window as our Android app on a tablet: the notes screen (big title, toolbar row, sort row, cards, FAB) with
+ * the folders drawer over it, the open note full window (Back returns to the list), Files and the inline lock in
+ * the same single column. "Keep sidebar open" docks the sidebar on wide windows.
+ */
+@Composable
+private fun TabletMainWindow(shell: DesktopShell, w: ShellWindow, c: NotesController, panes: PaneLayoutState) {
+    val filesController = shell.filesController
+    val filesState by filesController.state.collectAsState()
+    val lockGate = c.env.lockGate as? InlineLockGate
+    val sidebar = remember(w, panes) {
+        TabletSidebar(
+            drawerOpen = { w.drawerOpen },
+            setDrawerOpen = { w.drawerOpen = it },
+            docked = { shell.desktopSettings.sidebarPinned && !panes.sidebarCollapsed },
+            onToggle = { toggleTabletSidebar(shell, w); shell.registry.notifyStateChanged() },
+            onPin = { setSidebarPinned(shell, it); shell.registry.notifyStateChanged() },
+            pinned = { shell.desktopSettings.sidebarPinned },
+        )
+    }
+    val openNote = w.openNote
+    val ownsRegions = !w.filesMode && openNote != null
+    val body: @Composable () -> Unit = {
+        when {
+            w.filesMode -> {
+                val viewed = filesController.viewedFile
+                if (viewed != null) {
+                    FileViewerPane(filesController, file = viewed)
+                } else {
+                    Column(Modifier.fillMaxSize()) {
+                        FilesListPaneHeader(filesController, onBackToNotes = { w.filesMode = false })
+                        FilesListPaneBody(filesController, Modifier.weight(1f))
+                    }
+                }
+            }
+            lockGate?.InlinePane() == true -> Unit
+            else -> TabletNotes(
+                c, sidebar, filesCount = filesState.summary.fileCount,
+                note = openNote?.let { id -> { MainWindowEditor(shell, w, c, id, narrow = true) } },
+            )
+        }
+    }
+    if (ownsRegions) Box(Modifier.fillMaxSize()) { body() }
+    else FocusRegionHost(w.regions, FocusRegion.ListItems, Modifier.fillMaxSize()) { body() }
 }
 
 fun notesSlots(shell: DesktopShell, w: ShellWindow, c: NotesController): MainWindowSlots {

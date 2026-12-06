@@ -4,6 +4,7 @@ import org.samesame.notes.core.commands.CommandIds
 import org.samesame.notes.core.commands.CommandState
 import org.samesame.notes.core.commands.commandHandler
 import org.samesame.notes.core.designsystem.pane.WindowLayoutClass
+import org.samesame.notes.platform.api.UiZoom
 import org.samesame.notes.core.model.ThemeMode
 import java.awt.Frame
 
@@ -12,6 +13,26 @@ import java.awt.Frame
  * window (Close window, Minimise, Maximise, window list, Bring all to front), main-window layout (Sidebar, Notes
  * list / Expand note), F6 regions and Theme. Each acts on the active window. Returns one handle closing them all.
  */
+/**
+ * The hamburger / Ctrl+\\ in the tablet flow: with "Keep sidebar open" on a wide window it hides or shows the docked
+ * sidebar (remembered with the panes); otherwise it opens or closes the drawer over the list.
+ */
+fun toggleTabletSidebar(shell: DesktopShell, w: ShellWindow) {
+    val p = w.panes
+    val docked = shell.desktopSettings.sidebarPinned && (w.awt?.width ?: 0) >= 1000 * shell.uiZoom
+    if (docked && p != null) p.toggleSidebar() else w.drawerOpen = !w.drawerOpen
+}
+
+/** "Keep sidebar open": docks the sidebar (and shows it) or lets it float as the drawer again. */
+fun setSidebarPinned(shell: DesktopShell, pinned: Boolean) {
+    shell.updateDesktopSettings { it.copy(sidebarPinned = pinned) }
+    shell.windows.filter { it.kind == WindowKind.Main }.forEach { w ->
+        w.drawerOpen = false
+        val p = w.panes
+        if (pinned && p != null && p.sidebarCollapsed) p.toggleSidebar()
+    }
+}
+
 object ShellCommands {
     fun bind(shell: DesktopShell): AutoCloseable {
         val r = shell.registry
@@ -50,13 +71,45 @@ object ShellCommands {
         if (shell.os.isMac) {
             bind(CommandIds.BringAllToFront) { shell.windows.forEach { it.requestFront() } }
         }
+        fun tablet() = !shell.desktopSettings.splitView
+        fun mainWindow() = active()?.takeIf { it.kind == WindowKind.Main }
         bind(CommandIds.ToggleSidebar, {
-            val p = mainPanes()
-            CommandState(inPanes(), checked = p != null && !p.sidebarCollapsed && active()?.layoutClass == WindowLayoutClass.Wide)
+            val w = mainWindow()
+            val p = w?.panes
+            when {
+                w == null -> CommandState(false)
+                tablet() -> CommandState(true, checked = w.drawerOpen || (shell.desktopSettings.sidebarPinned && p?.sidebarCollapsed == false))
+                else -> CommandState(inPanes(), checked = p != null && !p.sidebarCollapsed && w.layoutClass == WindowLayoutClass.Wide)
+            }
         }) {
-            val w = active() ?: return@bind
-            val p = w.panes ?: return@bind
-            if (w.layoutClass == WindowLayoutClass.Medium) p.sidebarOverlayOpen = !p.sidebarOverlayOpen else p.toggleSidebar()
+            val w = mainWindow() ?: return@bind
+            val p = w.panes
+            when {
+                tablet() -> toggleTabletSidebar(shell, w)
+                p == null -> Unit
+                w.layoutClass == WindowLayoutClass.Medium -> p.sidebarOverlayOpen = !p.sidebarOverlayOpen
+                else -> p.toggleSidebar()
+            }
+            r.notifyStateChanged()
+        }
+        bind(CommandIds.PinSidebar, { CommandState(mainWindow() != null && tablet(), checked = shell.desktopSettings.sidebarPinned) }) {
+            setSidebarPinned(shell, !shell.desktopSettings.sidebarPinned)
+            r.notifyStateChanged()
+        }
+        bind(CommandIds.SplitView, { CommandState(true, checked = shell.desktopSettings.splitView) }) {
+            shell.updateDesktopSettings { it.copy(splitView = !it.splitView) }
+            r.notifyStateChanged()
+        }
+        bind(CommandIds.UiZoomIn, { CommandState(shell.desktopSettings.uiZoomPercent < UiZoom.MAX) }) {
+            shell.setUiZoom(UiZoom.zoomIn(shell.desktopSettings.uiZoomPercent))
+            r.notifyStateChanged()
+        }
+        bind(CommandIds.UiZoomOut, { CommandState(shell.desktopSettings.uiZoomPercent > UiZoom.MIN) }) {
+            shell.setUiZoom(UiZoom.zoomOut(shell.desktopSettings.uiZoomPercent))
+            r.notifyStateChanged()
+        }
+        bind(CommandIds.UiZoomReset, { CommandState(shell.desktopSettings.uiZoomPercent != UiZoom.DEFAULT) }) {
+            shell.setUiZoom(UiZoom.DEFAULT)
             r.notifyStateChanged()
         }
         bind(CommandIds.ExpandNote, { CommandState(inPanes(), checked = mainPanes()?.listHidden == true) }) {

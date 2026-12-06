@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.samesame.notes.core.commands.CommandId
 import org.samesame.notes.core.commands.CommandIds
@@ -61,8 +62,19 @@ fun penToolbarButtons(showStyle: Boolean = true, showEasyPad: Boolean = true): L
 /** Top-bar action buttons in left-to-right visual order (matching Android `ComposerTopBar`). */
 enum class TopBarButton { Back, Search, ReadingMode, Edit, Insert, Overflow }
 
-fun topBarButtons(narrow: Boolean, tb: ToolbarState): List<TopBarButton> = buildList {
+fun topBarButtons(narrow: Boolean, tb: ToolbarState, tablet: Boolean = false): List<TopBarButton> = buildList {
     if (narrow) add(TopBarButton.Back)
+    if (tablet) {
+        // Android tablet ComposerTopBar: view state Edit, Search, More; reading Reading, More; editing Reading, Insert,
+        // More (Find stays on Ctrl+F and the menu bar).
+        when {
+            tb.mode == EditorMode.Reading && tb.viewMode -> { add(TopBarButton.Edit); add(TopBarButton.Search) }
+            tb.mode == EditorMode.Reading -> add(TopBarButton.ReadingMode)
+            else -> { add(TopBarButton.ReadingMode); add(TopBarButton.Insert) }
+        }
+        add(TopBarButton.Overflow)
+        return@buildList
+    }
     when {
         tb.mode == EditorMode.Reading && tb.viewMode -> {
             add(TopBarButton.Search)
@@ -368,3 +380,12 @@ data class NoteMeta(
 
 /** The editor top bar's height (Android's composer app bar, 56 dp). */
 internal val EditorTopBarHeight = 56.dp
+
+/** Android tablet ComposerTopBar slots: each action's icon centre, measured from the bar's end edge. */
+internal fun tabletTopBarSlot(btn: TopBarButton, tb: ToolbarState): Dp = when (btn) {
+    TopBarButton.Edit -> 108.6.dp
+    TopBarButton.Search -> 68.6.dp
+    TopBarButton.ReadingMode -> 114.9.dp
+    TopBarButton.Insert -> 70.7.dp
+    TopBarButton.Overflow, TopBarButton.Back -> 32.8.dp
+}

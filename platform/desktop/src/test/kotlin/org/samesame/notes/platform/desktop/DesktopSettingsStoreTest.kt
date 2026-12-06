@@ -7,6 +7,7 @@ import org.junit.rules.TemporaryFolder
 import org.samesame.notes.platform.api.ChromeDensityChoice
 import org.samesame.notes.platform.api.DesktopSettings
 import org.samesame.notes.platform.api.OpenNotesIn
+import org.samesame.notes.platform.api.UiZoom
 
 class DesktopSettingsStoreTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -35,5 +36,28 @@ class DesktopSettingsStoreTest {
         val file = tmp.root.resolve("s.properties")
         file.writeText("chromeDensity=Huge\nreopenNotes=maybe\nwebSearchEngine=\n")
         assertThat(PropertiesDesktopSettingsStore(file).current).isEqualTo(DesktopSettings())
+    }
+
+    @Test
+    fun tabletDefaultsZoomSidebarAndSplitViewPersist() {
+        assertThat(DesktopSettings().chromeDensity).isEqualTo(ChromeDensityChoice.Comfortable)
+        assertThat(DesktopSettings().uiZoomPercent).isEqualTo(100)
+        val file = tmp.root.resolve("z.properties")
+        PropertiesDesktopSettingsStore(file).update { it.copy(uiZoomPercent = 125, sidebarPinned = true, splitView = true) }
+        val again = PropertiesDesktopSettingsStore(file).current
+        assertThat(again.uiZoomPercent).isEqualTo(125)
+        assertThat(again.sidebarPinned).isTrue()
+        assertThat(again.splitView).isTrue()
+        file.writeText("uiZoomPercent=900\n")
+        assertThat(PropertiesDesktopSettingsStore(file).current.uiZoomPercent).isEqualTo(UiZoom.MAX)
+    }
+
+    @Test
+    fun uiZoomSteps() {
+        assertThat(UiZoom.zoomIn(100)).isEqualTo(110)
+        assertThat(UiZoom.zoomOut(100)).isEqualTo(90)
+        assertThat(UiZoom.zoomIn(UiZoom.MAX)).isEqualTo(UiZoom.MAX)
+        assertThat(UiZoom.zoomOut(UiZoom.MIN)).isEqualTo(UiZoom.MIN)
+        assertThat(UiZoom.zoomIn(105)).isEqualTo(110)
     }
 }

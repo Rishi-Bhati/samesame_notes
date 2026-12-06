@@ -4,6 +4,7 @@ import org.samesame.notes.platform.api.ChromeDensityChoice
 import org.samesame.notes.platform.api.DesktopSettings
 import org.samesame.notes.platform.api.DesktopSettingsStore
 import org.samesame.notes.platform.api.OpenNotesIn
+import org.samesame.notes.platform.api.UiZoom
 import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
 
@@ -45,6 +46,9 @@ class PropertiesDesktopSettingsStore(file: File) : DesktopSettingsStore {
             "quickNoteHotkey" to s.quickNoteHotkey.toString(),
             "useSystemTitleBar" to s.useSystemTitleBar.toString(),
             "webSearchEngine" to s.webSearchEngine,
+            "uiZoomPercent" to s.uiZoomPercent.toString(),
+            "sidebarPinned" to s.sidebarPinned.toString(),
+            "splitView" to s.splitView.toString(),
         )
 
         fun decode(v: Map<String, String>): DesktopSettings {
@@ -58,6 +62,9 @@ class PropertiesDesktopSettingsStore(file: File) : DesktopSettingsStore {
                 quickNoteHotkey = bool("quickNoteHotkey", d.quickNoteHotkey),
                 useSystemTitleBar = bool("useSystemTitleBar", d.useSystemTitleBar),
                 webSearchEngine = v["webSearchEngine"]?.takeIf { it.isNotBlank() } ?: d.webSearchEngine,
+                uiZoomPercent = v["uiZoomPercent"]?.toIntOrNull()?.let(UiZoom::clamp) ?: d.uiZoomPercent,
+                sidebarPinned = bool("sidebarPinned", d.sidebarPinned),
+                splitView = bool("splitView", d.splitView),
             )
         }
     }

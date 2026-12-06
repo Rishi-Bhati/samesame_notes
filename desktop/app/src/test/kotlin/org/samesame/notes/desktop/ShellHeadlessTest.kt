@@ -51,6 +51,16 @@ class ShellHeadlessTest {
         shell.windows += main
         assertThat(r.state(CommandIds.ToggleSidebar).enabled).isFalse()
         shell.activate(main)
+        // Tablet flow (the default): the sidebar command opens and closes the drawer over the list.
+        assertThat(shell.desktopSettings.splitView).isFalse()
+        assertThat(r.state(CommandIds.ToggleSidebar).checked).isFalse()
+        assertThat(r.invoke(CommandIds.ToggleSidebar)).isTrue()
+        assertThat(main.drawerOpen).isTrue()
+        assertThat(r.state(CommandIds.ToggleSidebar).checked).isTrue()
+        r.invoke(CommandIds.ToggleSidebar)
+        assertThat(main.drawerOpen).isFalse()
+        // Split view (View > Split view): the panes as before.
+        shell.desktopSettings = shell.desktopSettings.copy(splitView = true)
         assertThat(r.state(CommandIds.ToggleSidebar).checked).isTrue()
         assertThat(r.invoke(CommandIds.ToggleSidebar)).isTrue()
         assertThat(main.panes!!.sidebarCollapsed).isTrue()

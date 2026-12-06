@@ -111,4 +111,10 @@
     <string name="desktop_editor_page_mode_infinite">Infinite</string>
     <string name="desktop_editor_page_ratio">Page aspect ratio</string>
     <string name="desktop_editor_locked_banner">This note is locked</string>
+    <string name="desktop_notes_pin_sidebar">Keep sidebar open</string>
+    <string name="desktop_notes_unpin_sidebar">Let sidebar float</string>
+    <string name="desktop_settings_zoom">Zoom</string>
+    <string name="desktop_settings_zoom_percent">%1$d%%</string>
+    <string name="desktop_settings_pin_sidebar">Keep sidebar open on wide windows</string>
+    <string name="desktop_settings_split_view">Split view (list and note side by side)</string>
 </resources>

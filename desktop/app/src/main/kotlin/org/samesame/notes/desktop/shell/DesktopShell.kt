@@ -47,6 +47,7 @@ import org.samesame.notes.feature.palette.PaletteSection
 import org.samesame.notes.feature.palette.PaletteSource
 import org.samesame.notes.feature.textdoc.MarkdownDetection
 import org.samesame.notes.platform.api.ChromeDensityChoice
+import org.samesame.notes.platform.api.UiZoom
 import org.samesame.notes.platform.api.DesktopSettings
 import org.samesame.notes.platform.api.FileRef
 import java.awt.EventQueue
@@ -74,7 +75,7 @@ class DesktopShell(
     var reduceMotion by mutableStateOf(graph.reduceMotionSource.reduceMotion)
         private set
     var desktopSettings by mutableStateOf(graph.desktopSettings.current)
-        private set
+        internal set
     var appSettings by mutableStateOf(AppSettings())
 
     val palette = CommandPaletteState()
@@ -138,6 +139,11 @@ class DesktopShell(
         }
 
     val fontsDir: File get() = File(graph.appDirs.dataDir, "fonts")
+
+    /** UI zoom factor from Settings / Ctrl+= / Ctrl+- / Ctrl+0 (1 = tablet size). */
+    val uiZoom: Float get() = UiZoom.clamp(desktopSettings.uiZoomPercent) / 100f
+
+    fun setUiZoom(percent: Int) = updateDesktopSettings { it.copy(uiZoomPercent = UiZoom.clamp(percent)) }
 
     /** Starts listening to the OS sources (posting to the UI thread). */
     fun start() {

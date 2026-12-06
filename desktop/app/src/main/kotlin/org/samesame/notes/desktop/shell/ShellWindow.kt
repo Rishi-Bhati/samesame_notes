@@ -65,6 +65,9 @@ class ShellWindow(val kind: WindowKind, title: String) {
     /** Main window: the note open in the note pane (U4 draws its editor; until then a placeholder). */
     var openNote by mutableStateOf<String?>(null)
 
+    /** Main window, tablet flow: the folders drawer is open over the list (hamburger, Ctrl+\\). */
+    var drawerOpen by mutableStateOf(false)
+
     /** Main window: whether the Files library replaces the notes list & note pane. */
     var filesMode by mutableStateOf(false)
 

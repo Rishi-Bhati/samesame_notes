@@ -47,6 +47,7 @@ import kotlin.system.exitProcess
  * - `--smoke-ink`: draws a stroke headless through the ink capture seam (wet render, commit, undo/redo), closes and
  *   reopens to check it saved, prints `ink: OK`, exits (0 = ok);
  * - `--gallery`: opens the design-system gallery window (tokens, type, components, icons; light/dark switch);
+ * - `--utab-png <dir>`: renders the tablet-flow screens compared with the Android tablet (UTAB) to PNGs, exits;
  * - `--gallery-png <dir>`: renders the gallery pages and the window shells in light and dark to PNGs, exits.
  */
 fun main(args: Array<String>) {
@@ -65,6 +66,7 @@ fun main(args: Array<String>) {
         EditorSmokeCheck.FLAG -> exitProcess(EditorSmokeCheck.run(System.out, System.err))
         TextSmokeCheck.FLAG -> exitProcess(TextSmokeCheck.run(System.out, System.err))
         InkSmokeCheck.FLAG -> exitProcess(InkSmokeCheck.run(System.out, System.err))
+        UtabPng.FLAG -> exitProcess(UtabPng.run(args.drop(1), System.out, System.err))
         GalleryPng.FLAG -> {
             val code = GalleryPng.run(args.drop(1), System.out, System.err)
             val shell = if (code != 0) code else ShellPng.run(args.drop(1), System.out, System.err)
