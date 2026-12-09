@@ -16,10 +16,35 @@ enum class Platform {
 }
 
 @Serializable
+enum class BlobStoreKind {
+    @SerialName("sqlite") SQLITE,
+    @SerialName("r2") R2,
+}
+
+@Serializable
+enum class SharePermission {
+    @SerialName("view") VIEW,
+    @SerialName("edit") EDIT,
+}
+
+@Serializable
+data class HealthResponse(
+    val ok: Boolean,
+    val service: String,
+    val serverVersion: String,
+    val protocolVersion: Long,
+    val minClientVersion: String,
+    val blobStore: BlobStoreKind,
+    val serverTime: Long
+)
+
+@Serializable
 data class ErrorResponse(
     val code: String,
     val message: String,
-    val currentSeq: Long? = null
+    val currentSeq: Long? = null,
+    val retryAfterSeconds: Long? = null,
+    val minClientVersion: String? = null
 )
 
 @Serializable
@@ -54,6 +79,24 @@ data class PairCompleteResponse(
     val accountId: String,
     val deviceId: String,
     val deviceToken: String,
+    val refreshToken: String,
+    val expiresAt: Long,
+    val vaultEpoch: Long,
+    val serverTime: Long
+)
+
+@Serializable
+data class AuthRefreshRequest(
+    val refreshToken: String
+)
+
+@Serializable
+data class AuthRefreshResponse(
+    val accountId: String,
+    val deviceId: String,
+    val deviceToken: String,
+    val refreshToken: String,
+    val expiresAt: Long,
     val vaultEpoch: Long,
     val serverTime: Long
 )
@@ -70,7 +113,87 @@ data class DeviceInfo(
 
 @Serializable
 data class DeviceListResponse(
-    val devices: List<DeviceInfo>
+    val devices: List<DeviceInfo>,
+    val vaultEpoch: Long
+)
+
+@Serializable
+data class DeviceRevokeResponse(
+    val ok: Boolean,
+    val deviceId: String,
+    val vaultEpoch: Long,
+    val revokedAt: Long
+)
+
+@Serializable
+data class ShareCreateRequest(
+    val permission: SharePermission,
+    val label: String? = null,
+    val expiresInSeconds: Long? = null
+)
+
+@Serializable
+data class ShareInfo(
+    val shareId: String,
+    val noteId: String,
+    val permission: SharePermission,
+    val label: String? = null,
+    val createdByDeviceId: String,
+    val createdAt: Long,
+    val expiresAt: Long? = null,
+    val revokedAt: Long? = null
+)
+
+@Serializable
+data class ShareCreateResponse(
+    val shareId: String,
+    val token: String,
+    val noteId: String,
+    val permission: SharePermission,
+    val createdAt: Long,
+    val expiresAt: Long? = null
+)
+
+@Serializable
+data class ShareListResponse(
+    val noteId: String,
+    val shares: List<ShareInfo>
+)
+
+@Serializable
+data class ShareRevokeResponse(
+    val ok: Boolean,
+    val shareId: String,
+    val noteId: String,
+    val revokedAt: Long
+)
+
+@Serializable
+data class QuotaResponse(
+    val accountId: String,
+    val usedBytes: Long,
+    val maxAccountBytes: Long,
+    val maxBlobBytes: Long,
+    val blobBytes: Long,
+    val catalogBytes: Long,
+    val noteBytes: Long,
+    val blobStore: BlobStoreKind
+)
+
+@Serializable
+data class AccountDeleteRequest(
+    val confirm: String = "DELETE_ACCOUNT",
+    val noteIds: List<String>? = null
+)
+
+@Serializable
+data class AccountDeleteResponse(
+    val deleted: Boolean,
+    val accountId: String,
+    val deletedNotes: Long,
+    val deletedBlobs: Long,
+    val deletedBytes: Long,
+    val serverTime: Long
 )
 
 @Serializable
@@ -225,6 +348,42 @@ data class VaultClientPing(
 )
 
 @Serializable
+data class VaultClientCatalogPush(
+    val type: String = "catalog_push",
+    val reqId: String,
+    val expectedVaultSeq: Long? = null,
+    val records: List<CatalogRecordInput>
+)
+
+@Serializable
+data class VaultClientCatalogPull(
+    val type: String = "catalog_pull",
+    val reqId: String,
+    val cursor: Long? = null,
+    val limit: Long? = null
+)
+
+@Serializable
+data class VaultClientNotePush(
+    val type: String = "note_push",
+    val reqId: String,
+    val noteId: String,
+    val updateId: String,
+    val expectedBaseSeq: Long? = null,
+    val ciphertext: String,
+    val nonce: String
+)
+
+@Serializable
+data class VaultClientNotePull(
+    val type: String = "note_pull",
+    val reqId: String,
+    val noteId: String,
+    val cursor: Long? = null,
+    val limit: Long? = null
+)
+
+@Serializable
 data class VaultServerPong(
     val type: String = "pong",
     val ts: Long,
@@ -249,10 +408,62 @@ data class VaultCatalogChangedEvent(
 )
 
 @Serializable
+data class VaultEpochChangedEvent(
+    val type: String = "vault_epoch_changed",
+    val vaultEpoch: Long,
+    val revokedDeviceId: String? = null,
+    val serverTime: Long
+)
+
+@Serializable
+data class VaultCatalogPushAck(
+    val type: String = "catalog_push_ack",
+    val reqId: String,
+    val vaultSeq: Long,
+    val applied: List<CatalogRecordEnvelope>,
+    val serverTime: Long
+)
+
+@Serializable
+data class VaultCatalogPullRes(
+    val type: String = "catalog_pull_res",
+    val reqId: String,
+    val cursor: Long,
+    val nextCursor: Long,
+    val hasMore: Boolean,
+    val vaultSeq: Long,
+    val records: List<CatalogRecordEnvelope>
+)
+
+@Serializable
+data class VaultNotePushAck(
+    val type: String = "note_push_ack",
+    val reqId: String,
+    val noteId: String,
+    val seq: Long,
+    val updateId: String,
+    val serverTime: Long
+)
+
+@Serializable
+data class VaultNotePullRes(
+    val type: String = "note_pull_res",
+    val reqId: String,
+    val noteId: String,
+    val cursor: Long,
+    val latestSeq: Long,
+    val snapshot: NoteSnapshotEnvelope? = null,
+    val updates: List<NoteUpdateEnvelope>,
+    val hasMore: Boolean
+)
+
+@Serializable
 data class VaultServerError(
     val type: String = "error",
+    val reqId: String? = null,
     val code: String,
-    val message: String
+    val message: String,
+    val currentSeq: Long? = null
 )
 
 @Serializable

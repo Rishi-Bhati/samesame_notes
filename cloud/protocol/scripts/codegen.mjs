@@ -88,11 +88,21 @@ function generateTs() {
   }
 
   lines.push(
-    "export type VaultClientMessage = VaultClientPing;",
+    "export type VaultClientMessage =",
+    "  | VaultClientPing",
+    "  | VaultClientCatalogPush",
+    "  | VaultClientCatalogPull",
+    "  | VaultClientNotePush",
+    "  | VaultClientNotePull;",
     "export type VaultServerMessage =",
     "  | VaultServerPong",
     "  | VaultNoteChangedEvent",
     "  | VaultCatalogChangedEvent",
+    "  | VaultEpochChangedEvent",
+    "  | VaultCatalogPushAck",
+    "  | VaultCatalogPullRes",
+    "  | VaultNotePushAck",
+    "  | VaultNotePullRes",
     "  | VaultServerError;",
     "",
     "export type RoomClientMessage =",

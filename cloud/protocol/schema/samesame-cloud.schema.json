@@ -8,6 +8,28 @@
       "type": "string",
       "enum": ["android", "desktop", "web", "jvm-test", "ts-test"]
     },
+    "BlobStoreKind": {
+      "type": "string",
+      "enum": ["sqlite", "r2"]
+    },
+    "SharePermission": {
+      "type": "string",
+      "enum": ["view", "edit"]
+    },
+    "HealthResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "service", "serverVersion", "protocolVersion", "minClientVersion", "blobStore", "serverTime"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "service": { "type": "string" },
+        "serverVersion": { "type": "string" },
+        "protocolVersion": { "type": "integer", "minimum": 1 },
+        "minClientVersion": { "type": "string" },
+        "blobStore": { "$ref": "#/$defs/BlobStoreKind" },
+        "serverTime": { "type": "integer" }
+      }
+    },
     "ErrorResponse": {
       "type": "object",
       "additionalProperties": false,
@@ -15,7 +37,9 @@
       "properties": {
         "code": { "type": "string" },
         "message": { "type": "string" },
-        "currentSeq": { "type": "integer", "minimum": 0 }
+        "currentSeq": { "type": "integer", "minimum": 0 },
+        "retryAfterSeconds": { "type": "integer", "minimum": 0 },
+        "minClientVersion": { "type": "string" }
       }
     },
     "PairBootstrapRequest": {
@@ -33,7 +57,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "ttlSeconds": { "type": "integer", "minimum": 30, "maximum": 900 }
+        "ttlSeconds": { "type": "integer", "minimum": 30, "maximum": 600 }
       }
     },
     "PairCodeCreateResponse": {
@@ -59,11 +83,35 @@
     "PairCompleteResponse": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["accountId", "deviceId", "deviceToken", "vaultEpoch", "serverTime"],
+      "required": ["accountId", "deviceId", "deviceToken", "refreshToken", "expiresAt", "vaultEpoch", "serverTime"],
       "properties": {
         "accountId": { "type": "string" },
         "deviceId": { "type": "string" },
         "deviceToken": { "type": "string" },
+        "refreshToken": { "type": "string" },
+        "expiresAt": { "type": "integer" },
+        "vaultEpoch": { "type": "integer", "minimum": 1 },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "AuthRefreshRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["refreshToken"],
+      "properties": {
+        "refreshToken": { "type": "string", "minLength": 16 }
+      }
+    },
+    "AuthRefreshResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["accountId", "deviceId", "deviceToken", "refreshToken", "expiresAt", "vaultEpoch", "serverTime"],
+      "properties": {
+        "accountId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "deviceToken": { "type": "string" },
+        "refreshToken": { "type": "string" },
+        "expiresAt": { "type": "integer" },
         "vaultEpoch": { "type": "integer", "minimum": 1 },
         "serverTime": { "type": "integer" }
       }
@@ -84,12 +132,125 @@
     "DeviceListResponse": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["devices"],
+      "required": ["devices", "vaultEpoch"],
       "properties": {
         "devices": {
           "type": "array",
           "items": { "$ref": "#/$defs/DeviceInfo" }
+        },
+        "vaultEpoch": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "DeviceRevokeResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "deviceId", "vaultEpoch", "revokedAt"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "deviceId": { "type": "string" },
+        "vaultEpoch": { "type": "integer", "minimum": 1 },
+        "revokedAt": { "type": "integer" }
+      }
+    },
+    "ShareCreateRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["permission"],
+      "properties": {
+        "permission": { "$ref": "#/$defs/SharePermission" },
+        "label": { "type": "string", "maxLength": 120 },
+        "expiresInSeconds": { "type": "integer", "minimum": 60 }
+      }
+    },
+    "ShareInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shareId", "noteId", "permission", "createdByDeviceId", "createdAt"],
+      "properties": {
+        "shareId": { "type": "string" },
+        "noteId": { "type": "string" },
+        "permission": { "$ref": "#/$defs/SharePermission" },
+        "label": { "type": "string" },
+        "createdByDeviceId": { "type": "string" },
+        "createdAt": { "type": "integer" },
+        "expiresAt": { "type": "integer" },
+        "revokedAt": { "type": "integer" }
+      }
+    },
+    "ShareCreateResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shareId", "token", "noteId", "permission", "createdAt"],
+      "properties": {
+        "shareId": { "type": "string" },
+        "token": { "type": "string" },
+        "noteId": { "type": "string" },
+        "permission": { "$ref": "#/$defs/SharePermission" },
+        "createdAt": { "type": "integer" },
+        "expiresAt": { "type": "integer" }
+      }
+    },
+    "ShareListResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["noteId", "shares"],
+      "properties": {
+        "noteId": { "type": "string" },
+        "shares": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ShareInfo" }
         }
+      }
+    },
+    "ShareRevokeResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "shareId", "noteId", "revokedAt"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "shareId": { "type": "string" },
+        "noteId": { "type": "string" },
+        "revokedAt": { "type": "integer" }
+      }
+    },
+    "QuotaResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["accountId", "usedBytes", "maxAccountBytes", "maxBlobBytes", "blobBytes", "catalogBytes", "noteBytes", "blobStore"],
+      "properties": {
+        "accountId": { "type": "string" },
+        "usedBytes": { "type": "integer", "minimum": 0 },
+        "maxAccountBytes": { "type": "integer", "minimum": 1 },
+        "maxBlobBytes": { "type": "integer", "minimum": 1 },
+        "blobBytes": { "type": "integer", "minimum": 0 },
+        "catalogBytes": { "type": "integer", "minimum": 0 },
+        "noteBytes": { "type": "integer", "minimum": 0 },
+        "blobStore": { "$ref": "#/$defs/BlobStoreKind" }
+      }
+    },
+    "AccountDeleteRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["confirm"],
+      "properties": {
+        "confirm": { "const": "DELETE_ACCOUNT" },
+        "noteIds": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "AccountDeleteResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["deleted", "accountId", "deletedNotes", "deletedBlobs", "deletedBytes", "serverTime"],
+      "properties": {
+        "deleted": { "type": "boolean" },
+        "accountId": { "type": "string" },
+        "deletedNotes": { "type": "integer", "minimum": 0 },
+        "deletedBlobs": { "type": "integer", "minimum": 0 },
+        "deletedBytes": { "type": "integer", "minimum": 0 },
+        "serverTime": { "type": "integer" }
       }
     },
     "CatalogRecordInput": {
@@ -309,6 +470,57 @@
         "ts": { "type": "integer" }
       }
     },
+    "VaultClientCatalogPush": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reqId", "records"],
+      "properties": {
+        "type": { "const": "catalog_push" },
+        "reqId": { "type": "string" },
+        "expectedVaultSeq": { "type": "integer", "minimum": 0 },
+        "records": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/CatalogRecordInput" }
+        }
+      }
+    },
+    "VaultClientCatalogPull": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reqId"],
+      "properties": {
+        "type": { "const": "catalog_pull" },
+        "reqId": { "type": "string" },
+        "cursor": { "type": "integer", "minimum": 0 },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
+      }
+    },
+    "VaultClientNotePush": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reqId", "noteId", "updateId", "ciphertext", "nonce"],
+      "properties": {
+        "type": { "const": "note_push" },
+        "reqId": { "type": "string" },
+        "noteId": { "type": "string" },
+        "updateId": { "type": "string" },
+        "expectedBaseSeq": { "type": "integer", "minimum": 0 },
+        "ciphertext": { "type": "string" },
+        "nonce": { "type": "string" }
+      }
+    },
+    "VaultClientNotePull": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reqId", "noteId"],
+      "properties": {
+        "type": { "const": "note_pull" },
+        "reqId": { "type": "string" },
+        "noteId": { "type": "string" },
+        "cursor": { "type": "integer", "minimum": 0 },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
+      }
+    },
     "VaultServerPong": {
       "type": "object",
       "additionalProperties": false,
@@ -342,14 +554,90 @@
         "serverTime": { "type": "integer" }
       }
     },
+    "VaultEpochChangedEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "vaultEpoch", "serverTime"],
+      "properties": {
+        "type": { "const": "vault_epoch_changed" },
+        "vaultEpoch": { "type": "integer", "minimum": 1 },
+        "revokedDeviceId": { "type": "string" },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "VaultCatalogPushAck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reqId", "vaultSeq", "applied", "serverTime"],
+      "properties": {
+        "type": { "const": "catalog_push_ack" },
+        "reqId": { "type": "string" },
+        "vaultSeq": { "type": "integer", "minimum": 0 },
+        "applied": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/CatalogRecordEnvelope" }
+        },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "VaultCatalogPullRes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reqId", "cursor", "nextCursor", "hasMore", "vaultSeq", "records"],
+      "properties": {
+        "type": { "const": "catalog_pull_res" },
+        "reqId": { "type": "string" },
+        "cursor": { "type": "integer", "minimum": 0 },
+        "nextCursor": { "type": "integer", "minimum": 0 },
+        "hasMore": { "type": "boolean" },
+        "vaultSeq": { "type": "integer", "minimum": 0 },
+        "records": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/CatalogRecordEnvelope" }
+        }
+      }
+    },
+    "VaultNotePushAck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reqId", "noteId", "seq", "updateId", "serverTime"],
+      "properties": {
+        "type": { "const": "note_push_ack" },
+        "reqId": { "type": "string" },
+        "noteId": { "type": "string" },
+        "seq": { "type": "integer", "minimum": 1 },
+        "updateId": { "type": "string" },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "VaultNotePullRes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reqId", "noteId", "cursor", "latestSeq", "updates", "hasMore"],
+      "properties": {
+        "type": { "const": "note_pull_res" },
+        "reqId": { "type": "string" },
+        "noteId": { "type": "string" },
+        "cursor": { "type": "integer", "minimum": 0 },
+        "latestSeq": { "type": "integer", "minimum": 0 },
+        "snapshot": { "$ref": "#/$defs/NoteSnapshotEnvelope" },
+        "updates": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/NoteUpdateEnvelope" }
+        },
+        "hasMore": { "type": "boolean" }
+      }
+    },
     "VaultServerError": {
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "code", "message"],
       "properties": {
         "type": { "const": "error" },
+        "reqId": { "type": "string" },
         "code": { "type": "string" },
-        "message": { "type": "string" }
+        "message": { "type": "string" },
+        "currentSeq": { "type": "integer", "minimum": 0 }
       }
     },
     "RoomClientOp": {
