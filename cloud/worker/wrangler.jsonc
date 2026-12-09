@@ -1,0 +1,30 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "samesame-cloud-dev",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-09-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": {
+    "SETUP_CODE": "SAMESAME-DEV-SETUP",
+    "DEFAULT_ACCOUNT_ID": "default"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "VAULT_DO",
+        "class_name": "VaultDO"
+      },
+      {
+        "name": "NOTE_ROOM_DO",
+        "class_name": "NoteRoomDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["VaultDO", "NoteRoomDO"]
+    }
+  ]
+}
