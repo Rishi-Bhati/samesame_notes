@@ -14,7 +14,8 @@ class PageLayerCodecRewriteTest {
     private val old = "0b6f6c1e-2a43-4c35-9a3e-1d2c3b4a5f60"
     private val new = "99999999-8888-4777-8666-555555555555"
 
-    private fun floating(fileId: String?) = FloatingObject(ImageObject("i", "media/a.png", 10f, 10f, libraryFileId = fileId), RectPu(0f, 0f, 10f, 10f))
+    // The object id equals its element id (page layer v3), so the tests build them that way.
+    private fun floating(fileId: String?, id: String = "1") = FloatingObject(ImageObject(id, "media/a.png", 10f, 10f, libraryFileId = fileId), RectPu(0f, 0f, 10f, 10f))
 
     private fun page(vararg json: String): ByteArray {
         val els = json.mapIndexed { i, j -> ObjectElement(ElementId(i + 1L), j, box(0f, 0f, 10f, 10f)) }
@@ -23,7 +24,7 @@ class PageLayerCodecRewriteTest {
 
     @Test fun `the library id of a floating picture is remapped and other objects stay`() {
         val a = floating(old).toJson()
-        val b = floating(null).toJson()
+        val b = floating(null, "2").toJson()
         val out = PageLayerCodec.rewriteObjects(page(a, b)) { FileIdRemap.remapFloatingJson(it, mapOf(old to new)) }
         val els = PageLayerCodec.decode(out.inputStream()).filterIsInstance<ObjectElement>()
         assertEquals(2, els.size)

@@ -19,7 +19,12 @@ import java.io.OutputStream
 import java.util.concurrent.ThreadLocalRandom
 
 /**
- * Page layer file, v2 (reads v1 too). See docs/editor-architecture.md 1.5.
+ * Page layer file, v3 (reads v1 and v2 too). See docs/editor-architecture.md 1.5.
+ *
+ * v3 has the byte layout of v2 and adds the stable-id rule that cloud sync keys on: inside a page every element id is
+ * unique and, for an object, equals the object id in its JSON ([withCanonicalObjectId]). [encode] enforces the rule; a v1
+ * or v2 file is normalised when read (duplicate ids get fresh ones, a mismatching object id is rewritten), so an old note
+ * gets its stable ids on first load and the next save writes them down as v3.
  *
  * ```
  * magic "SSNK" · u16 version = 2 · u16 flags(0) · u32 elementCount
@@ -30,7 +35,7 @@ import java.util.concurrent.ThreadLocalRandom
  */
 object PageLayerCodec {
     private const val MAGIC = 0x53534E4B // "SSNK"
-    const val VERSION = 2
+    const val VERSION = 3
     private const val TAG_STROKE = 1
     private const val TAG_OBJECT = 2
 
@@ -63,7 +68,7 @@ object PageLayerCodec {
                     val b = element.bounds
                     payload.writeFloat(b.xMin); payload.writeFloat(b.yMin)
                     payload.writeFloat(b.xMax); payload.writeFloat(b.yMax)
-                    payload.write(element.json.toByteArray(Charsets.UTF_8))
+                    payload.write(element.withCanonicalObjectId().json.toByteArray(Charsets.UTF_8))
                     TAG_OBJECT
                 }
             }
@@ -75,7 +80,7 @@ object PageLayerCodec {
         data.flush()
     }
 
-    /** Reads v1 and v2 files. Throws [IOException] for bad magic or a version newer than [VERSION]. */
+    /** Reads v1, v2 and v3 files. Throws [IOException] for bad magic or a version newer than [VERSION]. */
     fun decode(
         input: InputStream,
         resolveFamily: (key: String) -> BrushFamily = PenBrushes::familyForKey,
@@ -86,7 +91,7 @@ object PageLayerCodec {
         if (version > VERSION) throw IOException("Ink layer version $version is newer than this app supports")
         if (version == 1) {
             // v1 has no ids: assign fresh random ones.
-            return StrokeCodec.readV1Strokes(data, resolveFamily).map { InkElement(freshId(), it) }
+            return normalise(StrokeCodec.readV1Strokes(data, resolveFamily).map { InkElement(freshId(), it) })
         }
         data.readUnsignedShort() // flags
         val count = checkedCount(data.readInt())
@@ -101,7 +106,26 @@ object PageLayerCodec {
                 else -> Unit // unknown tag: skipped
             }
         }
-        return result
+        return if (version < 3) normalise(result) else result
+    }
+
+    /**
+     * The stable-id rule applied to a list read from an older file: an element whose id was already used earlier in the
+     * list gets a fresh one (the first keeps it), and every object's JSON carries its element id. Nothing else changes.
+     */
+    internal fun normalise(elements: List<PageElement>): List<PageElement> {
+        val seen = HashSet<Long>(elements.size * 2)
+        return elements.map { e ->
+            val unique = if (seen.add(e.id.value)) e else {
+                var fresh = freshId()
+                while (!seen.add(fresh.value)) fresh = freshId()
+                when (e) {
+                    is InkElement -> InkElement(fresh, e.stroke)
+                    is ObjectElement -> ObjectElement(fresh, e.json, e.bounds)
+                }
+            }
+            if (unique is ObjectElement) unique.withCanonicalObjectId() else unique
+        }
     }
 
     /**
@@ -114,7 +138,7 @@ object PageLayerCodec {
             val data = DataInputStream(ByteArrayInputStream(bytes))
             if (data.readInt() != MAGIC) return bytes
             val version = data.readUnsignedShort()
-            if (version != VERSION) return bytes
+            if (version != 2 && version != VERSION) return bytes
             val flags = data.readUnsignedShort()
             val count = checkedCount(data.readInt())
             val out = ByteArrayOutputStream(bytes.size)
