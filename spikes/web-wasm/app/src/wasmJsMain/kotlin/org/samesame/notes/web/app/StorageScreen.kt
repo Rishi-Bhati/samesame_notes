@@ -32,11 +32,13 @@ fun StorageScreen(store: NoteStore) {
         publishText("storedText", saved ?: "")
         persist = storagePersist(request = false)
     }
+    LaunchedEffect(text) { publishText("storageField", text) }
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OutlinedTextField(text, { text = it }, label = { Text("Note saved on this device") }, modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 scope.launch {
+                    logToConsole("save clicked, field has ${text.length} chars")
                     val t0 = nowMs(); store.save("note-1", text)
                     info = "Saved to OPFS in ${(nowMs() - t0).r1()} ms; notes: ${store.list()}"
                     publishText("savedText", text)

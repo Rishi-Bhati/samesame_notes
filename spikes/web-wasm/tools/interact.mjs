@@ -75,20 +75,25 @@ await cdp.send('Input.insertText', { text: ' नमस्ते' });
 await sleep(150);
 const t3 = (await S()).plainText;
 // Select all + copy, then paste at the end.
-await page.keyboard.press('Control+A'); await page.keyboard.press('Control+C'); await sleep(150);
+await page.keyboard.press('Control+A'); await sleep(100); await page.keyboard.press('Control+C'); await sleep(300);
 const clip = await page.evaluate(() => navigator.clipboard.readText().catch(e => 'ERR ' + e));
-await page.keyboard.press('Control+End'); await page.keyboard.press('Control+V'); await sleep(300);
+await page.keyboard.press('Control+End'); await sleep(100); await page.keyboard.press('Control+V'); await sleep(500);
 const t4 = (await S()).plainText;
 // Undo the paste.
-await page.keyboard.press('Control+Z'); await sleep(200);
+await page.keyboard.press('Control+Z'); await sleep(300);
 const t5 = (await S()).plainText;
+// Undo granularity: type a word quickly, one Ctrl+Z.
+await page.keyboard.press('Control+End'); await page.keyboard.type(' word', { delay: 15 }); await sleep(300);
+const t5a = (await S()).plainText;
+await page.keyboard.press('Control+Z'); await sleep(300);
+const t5b = (await S()).plainText;
 // Shift+Left selection then typing replaces it.
 await page.keyboard.press('Control+End');
 for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+ArrowLeft');
 await page.keyboard.type('XYZ'); await sleep(150);
 const t6 = (await S()).plainText;
 await page.screenshot({ path: `${out}/web-text-after.png` });
-res.text = { afterTyping: t1, duringComposition: composing, afterImeCommit: t2, afterHindi: t3, clipboardAfterCopy: clip, afterPaste: t4, afterUndo: t5, afterShiftSelectReplace: t6 };
+res.text = { afterTyping: t1, duringComposition: composing, afterImeCommit: t2, afterHindi: t3, clipboardAfterCopy: clip, afterPaste: t4, afterUndo: t5, typedWord: t5a, oneUndoAfterWord: t5b, afterShiftSelectReplace: t6 };
 
 // ---- Storage (OPFS) across reload ----
 await page.goto(url + '#storage'); await page.reload();
@@ -99,8 +104,8 @@ await page.mouse.click(400, 100); await sleep(150);
 await page.keyboard.press('Control+A');
 const stamp = 'saved ' + Date.now();
 await page.keyboard.type(stamp);
-res.storageButtons = 'Save at (60,160)';
-await page.mouse.click(60, 160); await sleep(500);
+await sleep(300); // Compose Web applies typed text on the next frame; a click in the same frame sees the old value
+await page.mouse.click(55, 164); await sleep(500);
 await page.screenshot({ path: `${out}/web-storage-saved.png` });
 await page.reload();
 await page.waitForFunction(() => window.samesame && window.samesame.storedText !== undefined, null, { timeout: 60000 });

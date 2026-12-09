@@ -47,9 +47,9 @@ private fun jsOpfsWrite(name: String, text: String): Promise<JsAny?> = js("""
     const dir = await root.getDirectoryHandle('notes', { create: true });
     const fh = await dir.getFileHandle(name, { create: true });
     const w = await fh.createWritable();
-    await w.write(text);
+    await w.write(new Blob([String(text)], { type: 'application/json' }));
     await w.close();
-    return null;
+    return String(text).length;
   })()
 """)
 
@@ -83,7 +83,10 @@ private fun jsPersist(request: Boolean): Promise<JsAny?> = js("""
   })()
 """)
 
-suspend fun opfsWrite(name: String, text: String) { jsOpfsWrite(name, text).await<JsAny?>() }
+suspend fun opfsWrite(name: String, text: String) {
+    val written = jsOpfsWrite(name, text).await<JsAny?>()
+    logToConsole("opfs wrote $name: $written chars (kotlin ${text.length})")
+}
 suspend fun opfsRead(name: String): String? = jsOpfsRead(name).await<JsAny?>()?.let { (it as JsString).toString() }
 suspend fun opfsList(): List<String> = (jsOpfsList().await<JsAny?>() as JsString).toString().split('\n').filter { it.isNotEmpty() }
 suspend fun storagePersist(request: Boolean): String = (jsPersist(request).await<JsAny?>() as JsString).toString()

@@ -101,6 +101,7 @@ fun DrawScreen(initialStrokes: Int, initialCache: Boolean = true) {
     var drawing by remember { mutableStateOf(false) }
     var cache by remember { mutableStateOf<ImageBitmap?>(null) }
     var cacheVersion by remember { mutableIntStateOf(-1) }
+    var cacheCount by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
 
@@ -131,7 +132,7 @@ fun DrawScreen(initialStrokes: Int, initialCache: Boolean = true) {
             PENS.forEachIndexed { i, (key, _) ->
                 FilterChip(selected = i == penIndex, onClick = { penIndex = i }, label = { Text(key.split('/')[1]) })
             }
-            FilterChip(selected = cacheMode, onClick = { cacheMode = !cacheMode; version++ }, label = { Text("Bitmap cache") })
+            FilterChip(selected = cacheMode, onClick = { cacheMode = !cacheMode; cacheCount = Int.MAX_VALUE; version++ }, label = { Text("Bitmap cache") })
             Button(onClick = {
                 val t0 = nowMs(); committed += synthetic(painter, 2000); version++
                 status = "Added 2,000 strokes in ${(nowMs() - t0).toInt()} ms; total ${committed.size}"
@@ -185,14 +186,18 @@ fun DrawScreen(initialStrokes: Int, initialCache: Boolean = true) {
                 if (cacheMode) {
                     var bmp = cache
                     if (bmp == null || bmp.width != sz.width || bmp.height != sz.height || cacheVersion != version) {
-                        bmp = ImageBitmap(sz.width.coerceAtLeast(1), sz.height.coerceAtLeast(1))
-                        val canvas = androidx.compose.ui.graphics.Canvas(bmp)
+                        // Only strokes added since the last frame are drawn into the existing bitmap (pen-up stays
+                        // cheap); a resize, clear or mode switch repaints everything.
+                        val full = bmp == null || bmp.width != sz.width || bmp.height != sz.height || committed.size < cacheCount
+                        if (full) bmp = ImageBitmap(sz.width.coerceAtLeast(1), sz.height.coerceAtLeast(1))
+                        val from = if (full) 0 else cacheCount
+                        val canvas = androidx.compose.ui.graphics.Canvas(bmp!!)
                         CanvasDrawScope().draw(this, layoutDirection, canvas, Size(sz.width.toFloat(), sz.height.toFloat())) {
                             scale(density.density, density.density, pivot = androidx.compose.ui.geometry.Offset.Zero) {
-                                with(painter) { committed.forEach { draw(it, false) } }
+                                with(painter) { for (i in from until committed.size) draw(committed[i], false) }
                             }
                         }
-                        cache = bmp; cacheVersion = version
+                        cache = bmp; cacheVersion = version; cacheCount = committed.size
                     }
                     drawImage(bmp)
                 } else {
