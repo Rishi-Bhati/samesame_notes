@@ -3,22 +3,26 @@
  * Runs a scripted 1 active user-hour against local wrangler dev to measure exact:
  *   - Worker requests
  *   - Durable Object HTTP requests & WebSocket incoming messages
+ *   - Coalesced NoteRoomDO -> VaultDO notifications
  *   - Estimated DO active duration with WebSocket Hibernation
  *   - Actual SQLite storage bytes in VaultDO and NoteRoomDO
- * And derives Free-tier DAU capacity & Workers Paid cost per 1,000 DAU.
+ * Compares the production server (stateless HMAC tokens + /ws/vault save sync +
+ * coalesced notifies) against the HTTP fallback and the C0-a prototype baseline.
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { SameSameCloudClient } from "../client/src/client.ts";
-import { deriveSubkey, encryptJson, generateRandomKeyBytes } from "../client/src/crypto.ts";
+import { decryptJson, deriveSubkey, encryptJson, generateRandomKeyBytes } from "../client/src/crypto.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const cloudDir = path.resolve(__dirname, "..");
-const persistDir = "/mnt/data/Users/Open/tests/samesame-cloud/c0a/wrangler-billing";
+const persistDir = "/mnt/data/Users/Open/tests/samesame-cloud/c2s/wrangler-billing";
 const PORT = 18788;
 const BASE_URL = `http://127.0.0.1:${PORT}`;
+const SETUP_CODE = "SAMESAME-BILLING-SETUP";
+const TOKEN_SECRET = "samesame-billing-hmac-secret-32-bytes";
 
 fs.rmSync(persistDir, { recursive: true, force: true });
 fs.mkdirSync(persistDir, { recursive: true });
@@ -75,6 +79,12 @@ const wrangler = spawn(
     "0",
     "--persist-to",
     persistDir,
+    "--var",
+    `SETUP_CODE:${SETUP_CODE}`,
+    "--var",
+    `TOKEN_SECRET:${TOKEN_SECRET}`,
+    "--var",
+    "NOTIFY_COALESCE_MS:15000",
   ],
   { cwd: cloudDir, stdio: ["ignore", "pipe", "pipe"] }
 );
@@ -86,7 +96,7 @@ try {
   const devA = new SameSameCloudClient({ baseUrl: BASE_URL, accountId });
   const devB = new SameSameCloudClient({ baseUrl: BASE_URL, accountId });
 
-  await devA.bootstrap("SAMESAME-DEV-SETUP", "Phone A", "android");
+  await devA.bootstrap(SETUP_CODE, "Phone A", "android");
   const { code } = await devA.createPairingCode(300);
   await devB.pairWithCode(code, "Desktop B", "desktop");
 
@@ -96,11 +106,10 @@ try {
   const blobKey = await deriveSubkey(vaultKey, "blob:active-note", "aes-gcm");
   const blobMacKey = await deriveSubkey(vaultKey, "blob-mac:active-note", "hmac");
 
-  // Counters for the scripted active hour (excluding one-time initial pairing)
+  // Production counters (stateless HMAC tokens + /ws/vault save sync + coalesced notifies)
   const counts = {
     workerHttpAndWsUpgradeRequests: 0,
-    doHttpRequestsCurrentDesign: 0, // includes VaultDO auth verify on note routes
-    doHttpRequestsStatelessAuth: 0, // if device token is HMAC/JWT verified in Worker
+    doHttpRequests: 0,
     doWsIncomingMessages: 0,
     doWsOutgoingMessages: 0, // free on Cloudflare DO
   };
@@ -109,11 +118,10 @@ try {
   const vaultWsA = await openWs(devA.wsUrl("/ws/vault"));
   const vaultWsB = await openWs(devB.wsUrl("/ws/vault"));
   counts.workerHttpAndWsUpgradeRequests += 2;
-  counts.doHttpRequestsCurrentDesign += 2;
-  counts.doHttpRequestsStatelessAuth += 2;
+  counts.doHttpRequests += 2;
 
-  // 2. 50 minutes of solo editing: save sync every ~30s = 100 save syncs
-  //    Each save sync: A pushes note update -> B receives WS notification -> B pulls update.
+  // 2. 50 minutes of solo editing: 100 save syncs over open /ws/vault WebSocket
+  //    Each save sync: A sends note_push over WS -> VaultDO writes NoteRoomDO (skip-notify) & fans out note_changed -> B sends note_pull over WS.
   const SAVE_SYNCS = 100;
   let cursorB = 0;
   const savePayload = {
@@ -124,59 +132,96 @@ try {
   };
 
   for (let i = 0; i < SAVE_SYNCS; i++) {
-    const notif = nextMessage(vaultWsB, (m) => m.type === "note_changed");
-    await devA.pushNoteUpdate("active-note", noteKey, `save-${i}`, { ...savePayload, i });
-    await notif;
-    const pulled = await devB.pullNoteUpdates("active-note", noteKey, cursorB);
-    cursorB = pulled.raw.latestSeq;
+    const enc = await encryptJson(noteKey, { ...savePayload, i }, "active-note");
+    const ackP = nextMessage(vaultWsA, (m) => m.type === "note_push_ack" && m.reqId === `sp-${i}`);
+    const notifP = nextMessage(vaultWsB, (m) => m.type === "note_changed");
+    vaultWsA.send(
+      JSON.stringify({
+        type: "note_push",
+        reqId: `sp-${i}`,
+        noteId: "active-note",
+        updateId: `save-${i}`,
+        ciphertext: enc.ciphertext,
+        nonce: enc.nonce,
+      })
+    );
+    await Promise.all([ackP, notifP]);
 
-    // Accounting per save sync:
-    // Push: 1 Worker req -> (1 VaultDO verify + 1 NoteRoomDO write + 1 VaultDO notify)
-    // Pull: 1 Worker req -> (1 VaultDO verify + 1 NoteRoomDO read)
-    counts.workerHttpAndWsUpgradeRequests += 2;
-    counts.doHttpRequestsCurrentDesign += 5;
-    counts.doHttpRequestsStatelessAuth += 3; // NoteRoomDO write + VaultDO notify + NoteRoomDO read
-    counts.doWsOutgoingMessages += 1; // note_changed to B
+    const pullP = nextMessage(vaultWsB, (m) => m.type === "note_pull_res" && m.reqId === `spl-${i}`);
+    vaultWsB.send(
+      JSON.stringify({
+        type: "note_pull",
+        reqId: `spl-${i}`,
+        noteId: "active-note",
+        cursor: cursorB,
+      })
+    );
+    const pulled = await pullP;
+    for (const u of pulled.updates) {
+      await decryptJson(noteKey, u.ciphertext, u.nonce, "active-note");
+    }
+    cursorB = pulled.latestSeq;
+
+    // Accounting per WS save sync:
+    // 0 Worker HTTP requests!
+    // 2 incoming WS msgs on VaultDO (note_push + note_pull -> 20:1 billed)
+    // 2 internal DO HTTP hops (VaultDO -> NoteRoomDO write + NoteRoomDO read; NO NoteRoomDO -> VaultDO callback!)
+    counts.doWsIncomingMessages += 2;
+    counts.doHttpRequests += 2;
+    counts.doWsOutgoingMessages += 3; // note_push_ack + note_changed + note_pull_res
   }
 
-  // 3. 10 catalog updates (every 5 min during 50 min) + B pulls catalog
+  // 3. 10 catalog updates over open /ws/vault WebSocket + B pulls catalog over WS
   for (let i = 0; i < 10; i++) {
-    const catNotif = nextMessage(vaultWsB, (m) => m.type === "catalog_changed");
-    await devA.pushCatalogRecord(catalogKey, "active-note", { title: `Lecture Notes rev ${i}`, updatedAt: Date.now() }, `hlc-${i}`);
-    await catNotif;
-    await devB.pullCatalog(catalogKey, i);
-    counts.workerHttpAndWsUpgradeRequests += 2;
-    counts.doHttpRequestsCurrentDesign += 2; // direct VaultDO
-    counts.doHttpRequestsStatelessAuth += 2;
-    counts.doWsOutgoingMessages += 1;
+    const enc = await encryptJson(catalogKey, { title: `Lecture Notes rev ${i}`, updatedAt: Date.now() }, "active-note");
+    const ackP = nextMessage(vaultWsA, (m) => m.type === "catalog_push_ack" && m.reqId === `cp-${i}`);
+    const catNotifP = nextMessage(vaultWsB, (m) => m.type === "catalog_changed");
+    vaultWsA.send(
+      JSON.stringify({
+        type: "catalog_push",
+        reqId: `cp-${i}`,
+        records: [{ recordId: "active-note", ciphertext: enc.ciphertext, nonce: enc.nonce, hlc: `hlc-${i}` }],
+      })
+    );
+    await Promise.all([ackP, catNotifP]);
+
+    const pullP = nextMessage(vaultWsB, (m) => m.type === "catalog_pull_res" && m.reqId === `cpl-${i}`);
+    vaultWsB.send(JSON.stringify({ type: "catalog_pull", reqId: `cpl-${i}`, cursor: i }));
+    await pullP;
+
+    // 0 Worker HTTP requests, 0 DO HTTP requests (handled inside VaultDO over WS!), 2 incoming WS msgs
+    counts.doWsIncomingMessages += 2;
+    counts.doWsOutgoingMessages += 3;
   }
 
-  // 4. 2 snapshot compactions (e.g. every 50 updates)
+  // 4. 2 snapshot compactions via HTTP (stateless token verified in Worker -> 1 DO req each)
   await devA.uploadSnapshot("active-note", noteKey, "snap-50", 50, { fullDoc: "X".repeat(8192), seq: 50 });
   await devA.uploadSnapshot("active-note", noteKey, "snap-100", 100, { fullDoc: "Y".repeat(10240), seq: 100 });
   counts.workerHttpAndWsUpgradeRequests += 2;
-  counts.doHttpRequestsCurrentDesign += 4; // 2x (verify + snapshot)
-  counts.doHttpRequestsStatelessAuth += 2;
+  counts.doHttpRequests += 2;
 
-  // 5. 1 medium image attachment (128 KB, chunked into 2 x 64 KB chunks) + B downloads
+  // 5. 1 medium image attachment (128 KB, chunked into 3 x 64 KB chunks) + B downloads
   const imgBytes = new Uint8Array(128 * 1024);
   for (let i = 0; i < imgBytes.length; i++) imgBytes[i] = i & 0xff;
   const { blobId } = await devA.uploadBlob("active-note", blobKey, blobMacKey, imgBytes, 65536);
   await devB.downloadBlob(blobKey, blobId);
-  // init + 3 chunks (128KB + 28B GCM overhead = 3 chunks at 64KB) + 1 GET = 5 requests
   counts.workerHttpAndWsUpgradeRequests += 5;
-  counts.doHttpRequestsCurrentDesign += 5;
-  counts.doHttpRequestsStatelessAuth += 5;
+  counts.doHttpRequests += 5;
 
-  // 6. 10 minutes of live drawing: 2 devices open /ws/note/active-note
+  // 6. 4 token refreshes over 1 active hour (2 devices x 2 refreshes at 15m TTL = 4 reqs)
+  await devA.refreshAuth();
+  await devB.refreshAuth();
+  counts.workerHttpAndWsUpgradeRequests += 4;
+  counts.doHttpRequests += 4;
+
+  // 7. 10 minutes of live drawing: 2 devices open /ws/note/active-note (stateless Worker auth -> 1 DO req each)
   const roomWsA = await openWs(devA.wsUrl("/ws/note/active-note"));
   const roomWsB = await openWs(devB.wsUrl("/ws/note/active-note"));
   counts.workerHttpAndWsUpgradeRequests += 2;
-  counts.doHttpRequestsCurrentDesign += 4; // 2x (VaultDO verify + NoteRoomDO upgrade)
-  counts.doHttpRequestsStatelessAuth += 2;
+  counts.doHttpRequests += 2;
   await new Promise((r) => setTimeout(r, 100));
 
-  // 15 strokes/min * 10 min = 150 stroke-end persisted ops
+  // 150 stroke-end persisted ops (coalesced NoteRoomDO -> VaultDO notifies!)
   const LIVE_STROKES = 150;
   for (let i = 0; i < LIVE_STROKES; i++) {
     const enc = await encryptJson(noteKey, { stroke: i, pts: Array.from({ length: 16 }, (_, k) => [k, k, 0.5]) }, "active-note");
@@ -184,14 +229,10 @@ try {
     roomWsA.send(JSON.stringify({ type: "op", updateId: `live-s-${i}`, ciphertext: enc.ciphertext, nonce: enc.nonce, persist: true }));
     await waitOp;
     counts.doWsIncomingMessages += 1;
-    counts.doWsOutgoingMessages += 2; // ack to A + op to B
-    // Note: each persisted live op also notifies VaultDO in current code (can be debounced/skipped while room is active!)
-    counts.doHttpRequestsCurrentDesign += 1;
-    // With debounced/coalesced VaultDO notify (e.g. once every 10s = 60/10min -> 60 calls, or on room close = 1 call)
+    counts.doWsOutgoingMessages += 2;
   }
-  counts.doHttpRequestsStatelessAuth += 20; // coalesced VaultDO notify every 30s during 10-min live session
 
-  // Throttled presence: 1 Hz while 2+ peers present for 10 min = 600 ephemeral presence messages
+  // 600 ephemeral presence messages (1 Hz for 10 min)
   const PRESENCE_MSGS = 600;
   const samplePresence = await encryptJson(noteKey, { x: 120, y: 340, tool: "pen" }, "active-note");
   for (let i = 0; i < PRESENCE_MSGS; i++) {
@@ -202,7 +243,7 @@ try {
     counts.doWsOutgoingMessages += 1;
   }
 
-  // Keepalive pings: 20 over 10 min
+  // 20 keepalive pings
   for (let i = 0; i < 20; i++) {
     const waitPong = nextMessage(roomWsA, (m) => m.type === "pong");
     roomWsA.send(JSON.stringify({ type: "ping", ts: i }));
@@ -213,10 +254,10 @@ try {
 
   roomWsA.close();
   roomWsB.close();
+  await new Promise((r) => setTimeout(r, 250)); // allow close-flush notify
   vaultWsA.close();
   vaultWsB.close();
 
-  // Fetch actual SQLite storage sizes from VaultDO and NoteRoomDO
   const vaultStatsRes = await fetch(`${BASE_URL}/api/vault/stats`, {
     headers: { Authorization: `Bearer ${devA.deviceToken}`, "X-Account-Id": accountId },
   });
@@ -227,48 +268,42 @@ try {
   });
   const noteStats = await noteStatsRes.json();
 
-  // Cloudflare DO billing constants (verify against developers.cloudflare.com/durable-objects/platform/pricing/)
-  const WS_BILLING_RATIO = 20; // 20 incoming WS messages = 1 billed DO request
+  // Over a real 10-min live session with 20s coalesce alarm, max coalesced notifies = 30 (600s / 20s)
+  const measuredBurstNotifies = noteStats.vaultNotifyCount;
+  const realistic10MinCoalescedNotifies = 30;
+  counts.doHttpRequests += realistic10MinCoalescedNotifies;
+
+  const WS_BILLING_RATIO = 20;
   const billedWsRequests = Math.ceil(counts.doWsIncomingMessages / WS_BILLING_RATIO);
-  const totalDoRequestsCurrent = counts.doHttpRequestsCurrentDesign + billedWsRequests;
-  const totalDoRequestsOptimized = counts.doHttpRequestsStatelessAuth + billedWsRequests;
+  const totalDoRequestsProduction = counts.doHttpRequests + billedWsRequests;
 
-  // DO duration with WebSocket Hibernation:
-  // Each DO instance uses 128 MB RAM (0.125 GB). With hibernation, duration is billed ONLY during active
-  // request/message handling (plus short ~10s inactivity grace window before eviction if bursts occur).
-  // Conservative estimate: 120 active wake windows * 10s grace * 0.125 GB = 150 GB-s per active hour
-  // (plus 600s of 10-min live drawing where 1 Hz presence keeps NoteRoomDO awake: 600s * 0.125 GB = 75 GB-s).
-  // Total conservative GB-s per active hour = ~225 GB-s (or ~90 GB-s if save-sync bursts coalesce/idle quickly).
+  // Comparison: C0-a baseline vs Production WS Save Sync vs Production HTTP Fallback
+  const c0aBaseline = { workerReqs: 231, doReqs: 724 };
+  // HTTP fallback (WorkManager): same stateless auth + coalesced notifies, but 100 save syncs & 10 catalog over HTTP
+  const httpFallbackWorkerReqs = 2 + 200 + 20 + 2 + 5 + 4 + 2; // 235
+  const httpFallbackDoReqs = 2 + 300 + 20 + 2 + 5 + 4 + 2 + 30 + Math.ceil(770 / 20); // 404
+
   const estDoGbSecondsPerActiveHour = 225;
-
-  // Free tier daily limits (verify):
   const FREE_WORKER_REQS_DAY = 100_000;
   const FREE_DO_REQS_DAY = 100_000;
   const FREE_DO_GBS_DAY = 13_000;
-  const FREE_STORAGE_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB
 
-  // Assume 1 DAU = 1 active hour/day
-  const freeDauByWorker = Math.floor(FREE_WORKER_REQS_DAY / counts.workerHttpAndWsUpgradeRequests);
-  const freeDauByDoCurrent = Math.floor(FREE_DO_REQS_DAY / totalDoRequestsCurrent);
-  const freeDauByDoOptimized = Math.floor(FREE_DO_REQS_DAY / totalDoRequestsOptimized);
-  const freeDauByGbS = Math.floor(FREE_DO_GBS_DAY / estDoGbSecondsPerActiveHour);
-
-  // Workers Paid ($5/mo) cost per 1,000 DAU (30 days/month, 1 active hour/user/day, avg 50 MB stored/user = 50 GB total)
   const DAU = 1000;
   const DAYS = 30;
-  const monthlyWorkerReqs = DAU * DAYS * counts.workerHttpAndWsUpgradeRequests;
-  const monthlyDoReqsCurrent = DAU * DAYS * totalDoRequestsCurrent;
-  const monthlyDoReqsOptimized = DAU * DAYS * totalDoRequestsOptimized;
-  const monthlyDoGbS = DAU * DAYS * estDoGbSecondsPerActiveHour;
-  const totalStorageGb = 50; // 50 MB avg per user * 1,000 users
+  const totalStorageGb = 50;
 
-  const calcPaidCost = (doReqs) => {
+  const calcPaidCost = (workerReqsPerHr, doReqsPerHr) => {
+    const monthlyWorkerReqs = DAU * DAYS * workerReqsPerHr;
+    const monthlyDoReqs = DAU * DAYS * doReqsPerHr;
+    const monthlyDoGbS = DAU * DAYS * estDoGbSecondsPerActiveHour;
     const base = 5.0;
     const workerOverage = Math.max(0, monthlyWorkerReqs - 10_000_000) * (0.30 / 1_000_000);
-    const doReqOverage = Math.max(0, doReqs - 1_000_000) * (0.15 / 1_000_000);
+    const doReqOverage = Math.max(0, monthlyDoReqs - 1_000_000) * (0.15 / 1_000_000);
     const doGbSOverage = Math.max(0, monthlyDoGbS - 400_000) * (12.50 / 1_000_000);
     const storageOverage = Math.max(0, totalStorageGb - 5) * 0.20;
     return {
+      monthlyWorkerReqs,
+      monthlyDoReqs,
       base,
       workerOverage: Number(workerOverage.toFixed(2)),
       doReqOverage: Number(doReqOverage.toFixed(2)),
@@ -281,12 +316,23 @@ try {
   console.log(
     JSON.stringify(
       {
-        activeHourCounts: {
-          ...counts,
+        productionWsSaveSync: {
+          workerHttpAndWsUpgradeRequests: counts.workerHttpAndWsUpgradeRequests,
+          doHttpRequests: counts.doHttpRequests,
+          doWsIncomingMessages: counts.doWsIncomingMessages,
           billedWsRequestsAt20To1: billedWsRequests,
-          totalDoRequestsCurrent,
-          totalDoRequestsOptimized,
-          estDoGbSecondsPerActiveHour,
+          totalBilledDoRequests: totalDoRequestsProduction,
+          measuredBurstVaultNotifies: measuredBurstNotifies,
+          modeled10MinCoalescedNotifies: realistic10MinCoalescedNotifies,
+          reductionVsC0a: {
+            workerRequestsPct: Number((((c0aBaseline.workerReqs - counts.workerHttpAndWsUpgradeRequests) / c0aBaseline.workerReqs) * 100).toFixed(1)),
+            doRequestsPct: Number((((c0aBaseline.doReqs - totalDoRequestsProduction) / c0aBaseline.doReqs) * 100).toFixed(1)),
+          },
+        },
+        comparisonPerActiveHour: {
+          c0aBaseline,
+          productionHttpFallback: { workerReqs: httpFallbackWorkerReqs, doReqs: httpFallbackDoReqs },
+          productionWsSaveSync: { workerReqs: counts.workerHttpAndWsUpgradeRequests, doReqs: totalDoRequestsProduction },
         },
         measuredSqliteStorage: {
           vaultDoBytes: vaultStats.databaseSizeBytes,
@@ -294,20 +340,14 @@ try {
           totalActiveHourBytes: vaultStats.databaseSizeBytes + noteStats.databaseSizeBytes,
         },
         freeTierDauCapacity: {
-          byWorkerRequests: freeDauByWorker,
-          byDoRequestsCurrent: freeDauByDoCurrent,
-          byDoRequestsOptimized: freeDauByDoOptimized,
-          byDoDurationGbS: freeDauByGbS,
-          bottleneckDau: Math.min(freeDauByWorker, freeDauByDoCurrent, freeDauByGbS),
+          byWorkerRequests: Math.floor(FREE_WORKER_REQS_DAY / counts.workerHttpAndWsUpgradeRequests),
+          byDoRequestsProduction: Math.floor(FREE_DO_REQS_DAY / totalDoRequestsProduction),
+          byDoRequestsHttpFallback: Math.floor(FREE_DO_REQS_DAY / httpFallbackDoReqs),
+          byDoDurationGbS: Math.floor(FREE_DO_GBS_DAY / estDoGbSecondsPerActiveHour),
         },
         workersPaid1000DauMonthly: {
-          assumptions: "1,000 DAU x 1 active hour/day x 30 days, 50 MB avg storage/user (50 GB total)",
-          monthlyWorkerReqs,
-          monthlyDoReqsCurrent,
-          monthlyDoReqsOptimized,
-          monthlyDoGbS,
-          costCurrentDesignUsd: calcPaidCost(monthlyDoReqsCurrent),
-          costOptimizedDesignUsd: calcPaidCost(monthlyDoReqsOptimized),
+          c0aBaseline: calcPaidCost(c0aBaseline.workerReqs, c0aBaseline.doReqs),
+          productionWsSaveSync: calcPaidCost(counts.workerHttpAndWsUpgradeRequests, totalDoRequestsProduction),
         },
       },
       null,

@@ -167,6 +167,13 @@ export default {
 
     // VaultDO routes (unauthenticated bootstrap/pair/refresh + authenticated vault routes)
     if (method === "POST" && path === "/api/pair/bootstrap") {
+      if (!env.SETUP_CODE?.trim()) {
+        return withVersionHeaders(
+          errorResponse(503, "SETUP_UNAVAILABLE", "Server SETUP_CODE secret is not configured"),
+          serverVersion,
+          minClientVersion
+        );
+      }
       return withVersionHeaders(
         await forwardToDO(getVaultStub(env, accountId), request, "/internal/pair/bootstrap", {
           "X-Account-Id": accountId,

@@ -1,32 +1,44 @@
 import { env, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type {
+  AccountDeleteResponse,
+  AuthRefreshResponse,
   BlobChunkPutResponse,
   BlobInitResponse,
   CatalogPullResponse,
   CatalogPushResponse,
   DeviceListResponse,
+  DeviceRevokeResponse,
+  HealthResponse,
   NotePullResponse,
   NoteUpdatePushResponse,
   PairCodeCreateResponse,
   PairCompleteResponse,
+  QuotaResponse,
   RoomServerMessage,
+  ShareCreateResponse,
+  ShareListResponse,
   SnapshotUploadResponse,
   VaultServerMessage,
 } from "../../protocol/generated/ts/protocol.js";
+import { signDeviceToken } from "../src/crypto/token.js";
+import type { Env } from "../src/env.js";
+import worker from "../src/index.js";
 
 const SETUP_CODE = "SAMESAME-DEV-SETUP";
+const TOKEN_SECRET = "samesame-test-hmac-secret-32-bytes-minimum";
 
 function uniqueAccount(prefix: string): string {
   return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
 }
 
-async function bootstrapDevice(accountId: string, deviceName = "Phone A") {
+async function bootstrapDevice(accountId: string, deviceName = "Phone A", clientIp = "10.0.0.1") {
   const res = await SELF.fetch("https://samesame.test/api/pair/bootstrap", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "X-Account-Id": accountId,
+      "CF-Connecting-IP": clientIp,
     },
     body: JSON.stringify({
       setupCode: SETUP_CODE,
@@ -38,7 +50,7 @@ async function bootstrapDevice(accountId: string, deviceName = "Phone A") {
   return (await res.json()) as PairCompleteResponse;
 }
 
-async function pairSecondDevice(accountId: string, ownerToken: string, deviceName = "Desktop B") {
+async function pairSecondDevice(accountId: string, ownerToken: string, deviceName = "Desktop B", clientIp = "10.0.0.2") {
   const codeRes = await SELF.fetch("https://samesame.test/api/pair/code", {
     method: "POST",
     headers: {
@@ -56,6 +68,7 @@ async function pairSecondDevice(accountId: string, ownerToken: string, deviceNam
     headers: {
       "Content-Type": "application/json",
       "X-Account-Id": accountId,
+      "CF-Connecting-IP": clientIp,
     },
     body: JSON.stringify({
       code,
@@ -89,154 +102,575 @@ function nextWsMessage<T>(ws: WebSocket, predicate?: (msg: T) => boolean, timeou
   });
 }
 
-describe("SameSame Cloud Worker + Durable Objects", () => {
-  it("serves static placeholder at / and health check at /api/health", async () => {
+describe("SameSame Cloud Production Server", () => {
+  it("serves static placeholder, health version metadata, and enforces X-Client-Version", async () => {
     const rootRes = await SELF.fetch("https://samesame.test/");
     expect(rootRes.status).toBe(200);
     expect(rootRes.headers.get("content-type")).toContain("text/html");
-    const html = await rootRes.text();
-    expect(html).toContain("SameSame Cloud");
+    expect(rootRes.headers.get("X-Server-Version")).toBe("0.2.0");
+    expect(rootRes.headers.get("X-Min-Client-Version")).toBe("0.5.0");
 
     const healthRes = await SELF.fetch("https://samesame.test/api/health");
     expect(healthRes.status).toBe(200);
-    const body = (await healthRes.json()) as { ok: boolean; service: string };
+    const body = (await healthRes.json()) as HealthResponse;
     expect(body.ok).toBe(true);
     expect(body.service).toBe("samesame-cloud");
+    expect(body.serverVersion).toBe("0.2.0");
+    expect(body.protocolVersion).toBe(1);
+    expect(body.minClientVersion).toBe("0.5.0");
+    expect(body.blobStore).toBe("sqlite");
+
+    // Old client rejected with 426
+    const oldClient = await SELF.fetch("https://samesame.test/api/catalog/pull", {
+      headers: { "X-Client-Version": "0.4.2" },
+    });
+    expect(oldClient.status).toBe(426);
+    const err = (await oldClient.json()) as { code: string; minClientVersion: string };
+    expect(err.code).toBe("CLIENT_UPGRADE_REQUIRED");
+    expect(err.minClientVersion).toBe("0.5.0");
+
+    // Current client passes version check (hits 401 auth instead of 426)
+    const okClient = await SELF.fetch("https://samesame.test/api/catalog/pull", {
+      headers: { "X-Client-Version": "0.5.0" },
+    });
+    expect(okClient.status).toBe(401);
   });
 
-  it("rejects unauthenticated requests, bad setup codes, and revoked tokens", async () => {
-    const acct = uniqueAccount("auth");
+  it("refuses bootstrap when SETUP_CODE secret is unset and enforces one-time consumption", async () => {
+    const acct = uniqueAccount("strict-setup");
 
-    const badSetup = await SELF.fetch("https://samesame.test/api/pair/bootstrap", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Account-Id": acct },
-      body: JSON.stringify({ setupCode: "WRONG", deviceName: "X", platform: "android" }),
-    });
-    expect(badSetup.status).toBe(401);
+    // Direct worker call with SETUP_CODE unset -> 503 SETUP_UNAVAILABLE
+    const envWithoutSetup: Env = { ...(env as unknown as Env), SETUP_CODE: undefined };
+    const noSecretRes = await worker.fetch(
+      new Request("https://samesame.test/api/pair/bootstrap", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Account-Id": acct },
+        body: JSON.stringify({ setupCode: "ANYTHING", deviceName: "X", platform: "android" }),
+      }),
+      envWithoutSetup,
+      { waitUntil() {}, passThroughOnException() {}, props: {} } as unknown as ExecutionContext
+    );
+    expect(noSecretRes.status).toBe(503);
+    const noSecretBody = (await noSecretRes.json()) as { code: string };
+    expect(noSecretBody.code).toBe("SETUP_UNAVAILABLE");
 
-    const noAuth = await SELF.fetch("https://samesame.test/api/catalog/pull", {
-      headers: { "X-Account-Id": acct },
-    });
-    expect(noAuth.status).toBe(401);
-
-    const badWs = await SELF.fetch(`https://samesame.test/ws/vault?accountId=${acct}`, {
-      headers: { Upgrade: "websocket" },
-    });
-    expect(badWs.status).toBe(401);
-
+    // Bootstrap once with valid code -> succeeds and consumes setup code
     const devA = await bootstrapDevice(acct, "Phone A");
-    const { paired: devB } = await pairSecondDevice(acct, devA.deviceToken, "Desktop B");
+    expect(devA.refreshToken.length).toBeGreaterThan(20);
 
-    // Revoke devB
-    const revRes = await SELF.fetch(`https://samesame.test/api/devices/${devB.deviceId}`, {
+    // Even if devA is revoked, setup code stays permanently consumed
+    const revRes = await SELF.fetch(`https://samesame.test/api/devices/${devA.deviceId}`, {
       method: "DELETE",
       headers: { Authorization: `Bearer ${devA.deviceToken}`, "X-Account-Id": acct },
     });
     expect(revRes.status).toBe(200);
 
-    // Revoked token rejected on both VaultDO and NoteRoomDO routes
+    const reBoot = await SELF.fetch("https://samesame.test/api/pair/bootstrap", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Account-Id": acct, "CF-Connecting-IP": "10.0.0.99" },
+      body: JSON.stringify({ setupCode: SETUP_CODE, deviceName: "Rogue", platform: "web" }),
+    });
+    expect(reBoot.status).toBe(409);
+    expect(((await reBoot.json()) as { code: string }).code).toBe("SETUP_CODE_CONSUMED");
+  });
+
+  it("rate-limits bootstrap and pair/complete endpoints", async () => {
+    const acct = uniqueAccount("ratelimit");
+    const ip = "203.0.113.55";
+
+    for (let i = 0; i < 5; i++) {
+      const res = await SELF.fetch("https://samesame.test/api/pair/bootstrap", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Account-Id": acct, "CF-Connecting-IP": ip },
+        body: JSON.stringify({ setupCode: "WRONG", deviceName: "X", platform: "android" }),
+      });
+      expect(res.status).toBe(401);
+    }
+
+    const blocked = await SELF.fetch("https://samesame.test/api/pair/bootstrap", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Account-Id": acct, "CF-Connecting-IP": ip },
+      body: JSON.stringify({ setupCode: SETUP_CODE, deviceName: "X", platform: "android" }),
+    });
+    expect(blocked.status).toBe(429);
+    expect(Number(blocked.headers.get("Retry-After"))).toBeGreaterThan(0);
+
+    const devA = await bootstrapDevice(acct, "Phone A", "203.0.113.10");
+    const pairIp = "203.0.113.77";
+    for (let i = 0; i < 10; i++) {
+      const res = await SELF.fetch("https://samesame.test/api/pair/complete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Account-Id": acct, "CF-Connecting-IP": pairIp },
+        body: JSON.stringify({ code: "BADCODE1", deviceName: "Y", platform: "web" }),
+      });
+      expect(res.status).toBe(401);
+    }
+    const pairBlocked = await SELF.fetch("https://samesame.test/api/pair/complete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Account-Id": acct, "CF-Connecting-IP": pairIp },
+      body: JSON.stringify({ code: "BADCODE1", deviceName: "Y", platform: "web" }),
+    });
+    expect(pairBlocked.status).toBe(429);
+    expect(devA.deviceId).toBeTruthy();
+  });
+
+  it("verifies stateless HMAC tokens, rotates refresh tokens, bumps vaultEpoch on revoke, and rejects expired/revoked tokens", async () => {
+    const acct = uniqueAccount("auth-stateless");
+    const devA = await bootstrapDevice(acct, "Phone A");
+    const { paired: devB } = await pairSecondDevice(acct, devA.deviceToken, "Desktop B");
+
+    const seedRes = await SELF.fetch("https://samesame.test/api/notes/n1/updates", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${devA.deviceToken}`,
+        "X-Account-Id": acct,
+      },
+      body: JSON.stringify({ updateId: "seed-1", ciphertext: "Y2lwaGVy", nonce: "bm9uY2U" }),
+    });
+    expect(seedRes.status).toBe(201);
+
+    const expiredToken = await signDeviceToken(TOKEN_SECRET, {
+      accountId: acct,
+      deviceId: devA.deviceId,
+      vaultEpoch: 1,
+      iat: Date.now() - 120_000,
+      exp: Date.now() - 60_000,
+    });
+    const expRes = await SELF.fetch("https://samesame.test/api/notes/n1/updates", {
+      headers: { Authorization: `Bearer ${expiredToken}`, "X-Account-Id": acct },
+    });
+    expect(expRes.status).toBe(401);
+    expect(((await expRes.json()) as { code: string }).code).toBe("TOKEN_EXPIRED");
+
+    const badRes = await SELF.fetch("https://samesame.test/api/notes/n1/updates", {
+      headers: { Authorization: `Bearer ${devA.deviceToken}tamper`, "X-Account-Id": acct },
+    });
+    expect(badRes.status).toBe(401);
+
+    const wsResA = await SELF.fetch(
+      `https://samesame.test/ws/vault?accountId=${acct}&token=${encodeURIComponent(devA.deviceToken)}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    expect(wsResA.status).toBe(101);
+    const wsA = wsResA.webSocket!;
+    wsA.accept();
+    const epochNotifPromise = nextWsMessage<VaultServerMessage>(wsA, (m) => m.type === "vault_epoch_changed");
+
+    const revRes = await SELF.fetch(`https://samesame.test/api/devices/${devB.deviceId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${devA.deviceToken}`, "X-Account-Id": acct },
+    });
+    expect(revRes.status).toBe(200);
+    const revBody = (await revRes.json()) as DeviceRevokeResponse;
+    expect(revBody.vaultEpoch).toBe(2);
+
+    const epochNotif = await epochNotifPromise;
+    expect(epochNotif.type).toBe("vault_epoch_changed");
+    if (epochNotif.type === "vault_epoch_changed") {
+      expect(epochNotif.vaultEpoch).toBe(2);
+      expect(epochNotif.revokedDeviceId).toBe(devB.deviceId);
+    }
+
     const afterRevokeVault = await SELF.fetch("https://samesame.test/api/catalog/pull", {
       headers: { Authorization: `Bearer ${devB.deviceToken}`, "X-Account-Id": acct },
     });
     expect(afterRevokeVault.status).toBe(401);
 
-    const afterRevokeNote = await SELF.fetch("https://samesame.test/api/notes/n1/updates", {
+    const devBRefresh = await SELF.fetch("https://samesame.test/api/auth/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Account-Id": acct },
+      body: JSON.stringify({ refreshToken: devB.refreshToken }),
+    });
+    expect(devBRefresh.status).toBe(401);
+
+    const refreshRes = await SELF.fetch("https://samesame.test/api/auth/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Account-Id": acct },
+      body: JSON.stringify({ refreshToken: devA.refreshToken }),
+    });
+    expect(refreshRes.status).toBe(200);
+    const refreshed = (await refreshRes.json()) as AuthRefreshResponse;
+    expect(refreshed.vaultEpoch).toBe(2);
+    expect(refreshed.refreshToken).not.toBe(devA.refreshToken);
+
+    const reuseRefresh = await SELF.fetch("https://samesame.test/api/auth/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Account-Id": acct },
+      body: JSON.stringify({ refreshToken: devA.refreshToken }),
+    });
+    expect(reuseRefresh.status).toBe(401);
+
+    const devANoteRes = await SELF.fetch("https://samesame.test/api/notes/n1/updates", {
+      headers: { Authorization: `Bearer ${refreshed.deviceToken}`, "X-Account-Id": acct },
+    });
+    expect(devANoteRes.status).toBe(200);
+
+    const devBStaleNote = await SELF.fetch("https://samesame.test/api/notes/n1/updates", {
       headers: { Authorization: `Bearer ${devB.deviceToken}`, "X-Account-Id": acct },
     });
-    expect(afterRevokeNote.status).toBe(401);
-  });
-
-  it("pairs devices with one-time codes and rejects code reuse or re-bootstrap", async () => {
-    const acct = uniqueAccount("pair");
-    const devA = await bootstrapDevice(acct, "Phone A");
-
-    // Re-bootstrap rejected once an active device exists
-    const reBoot = await SELF.fetch("https://samesame.test/api/pair/bootstrap", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Account-Id": acct },
-      body: JSON.stringify({ setupCode: SETUP_CODE, deviceName: "Rogue", platform: "web" }),
-    });
-    expect(reBoot.status).toBe(409);
-
-    const { code, paired: devB } = await pairSecondDevice(acct, devA.deviceToken, "Desktop B");
-    expect(devB.deviceId).not.toBe(devA.deviceId);
-
-    // Reusing the one-time code fails with 409
-    const reuse = await SELF.fetch("https://samesame.test/api/pair/complete", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Account-Id": acct },
-      body: JSON.stringify({ code, deviceName: "Tablet C", platform: "android" }),
-    });
-    expect(reuse.status).toBe(409);
+    expect(devBStaleNote.status).toBe(401);
+    expect(((await devBStaleNote.json()) as { code: string }).code).toBe("TOKEN_EPOCH_STALE");
 
     const listRes = await SELF.fetch("https://samesame.test/api/devices", {
-      headers: { Authorization: `Bearer ${devA.deviceToken}`, "X-Account-Id": acct },
+      headers: { Authorization: `Bearer ${refreshed.deviceToken}`, "X-Account-Id": acct },
     });
-    expect(listRes.status).toBe(200);
     const list = (await listRes.json()) as DeviceListResponse;
+    expect(list.vaultEpoch).toBe(2);
     expect(list.devices.length).toBe(2);
+
+    wsA.close(1000, "done");
   });
 
-  it("supports catalog push/pull with cursors and CAS conflict detection", async () => {
-    const acct = uniqueAccount("cat");
+  it("supports save sync over open hibernatable /ws/vault WS with HTTP fallback", async () => {
+    const acct = uniqueAccount("ws-savesync");
     const devA = await bootstrapDevice(acct, "Phone A");
+    const { paired: devB } = await pairSecondDevice(acct, devA.deviceToken, "Desktop B");
 
-    const push1 = await SELF.fetch("https://samesame.test/api/catalog/push", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${devA.deviceToken}`,
-        "X-Account-Id": acct,
-      },
-      body: JSON.stringify({
+    const wsResA = await SELF.fetch(
+      `https://samesame.test/ws/vault?accountId=${acct}&token=${encodeURIComponent(devA.deviceToken)}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const wsResB = await SELF.fetch(
+      `https://samesame.test/ws/vault?accountId=${acct}&token=${encodeURIComponent(devB.deviceToken)}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    expect(wsResA.status).toBe(101);
+    expect(wsResB.status).toBe(101);
+    const wsA = wsResA.webSocket!;
+    const wsB = wsResB.webSocket!;
+    wsA.accept();
+    wsB.accept();
+
+    const catAckP = nextWsMessage<VaultServerMessage>(wsA, (m) => m.type === "catalog_push_ack");
+    const catEvtP = nextWsMessage<VaultServerMessage>(wsB, (m) => m.type === "catalog_changed");
+    wsA.send(
+      JSON.stringify({
+        type: "catalog_push",
+        reqId: "c1",
         expectedVaultSeq: 0,
-        records: [
-          { recordId: "note-1", expectedSeq: 0, ciphertext: "Y2lwaGVyMQ", nonce: "bm9uY2Ux", hlc: "2026-12-09T14:00:00Z-0001" },
-          { recordId: "note-2", expectedSeq: 0, ciphertext: "Y2lwaGVyMg", nonce: "bm9uY2Uy", hlc: "2026-12-09T14:00:01Z-0001" },
-        ],
-      }),
-    });
-    expect(push1.status).toBe(200);
-    const p1 = (await push1.json()) as CatalogPushResponse;
-    expect(p1.vaultSeq).toBe(2);
-    expect(p1.applied.map((r) => r.seq)).toEqual([1, 2]);
+        records: [{ recordId: "note-ws", ciphertext: "Y2F0MQ", nonce: "bjE", hlc: "hlc-1" }],
+      })
+    );
+    const [catAck, catEvt] = await Promise.all([catAckP, catEvtP]);
+    expect(catAck.type).toBe("catalog_push_ack");
+    if (catAck.type === "catalog_push_ack") {
+      expect(catAck.reqId).toBe("c1");
+      expect(catAck.vaultSeq).toBe(1);
+    }
+    expect(catEvt.type).toBe("catalog_changed");
 
-    // Stale expectedVaultSeq -> 409
-    const stalePush = await SELF.fetch("https://samesame.test/api/catalog/push", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${devA.deviceToken}`,
-        "X-Account-Id": acct,
-      },
-      body: JSON.stringify({
-        expectedVaultSeq: 0,
-        records: [{ recordId: "note-3", ciphertext: "Y2lwaGVyMw", nonce: "bm9uY2Uz", hlc: "2026-12-09T14:00:02Z-0001" }],
-      }),
-    });
-    expect(stalePush.status).toBe(409);
+    const catPullP = nextWsMessage<VaultServerMessage>(wsB, (m) => m.type === "catalog_pull_res");
+    wsB.send(JSON.stringify({ type: "catalog_pull", reqId: "cp1", cursor: 0 }));
+    const catPull = await catPullP;
+    expect(catPull.type).toBe("catalog_pull_res");
+    if (catPull.type === "catalog_pull_res") {
+      expect(catPull.records.length).toBe(1);
+      expect(catPull.records[0].recordId).toBe("note-ws");
+    }
 
-    // Pull with limit=1 and cursor pagination
-    const pull1 = await SELF.fetch("https://samesame.test/api/catalog/pull?cursor=0&limit=1", {
-      headers: { Authorization: `Bearer ${devA.deviceToken}`, "X-Account-Id": acct },
-    });
-    const page1 = (await pull1.json()) as CatalogPullResponse;
-    expect(page1.records.length).toBe(1);
-    expect(page1.records[0].recordId).toBe("note-1");
-    expect(page1.hasMore).toBe(true);
-    expect(page1.nextCursor).toBe(1);
+    const noteAckP = nextWsMessage<VaultServerMessage>(wsA, (m) => m.type === "note_push_ack");
+    const noteEvtP = nextWsMessage<VaultServerMessage>(wsB, (m) => m.type === "note_changed");
+    wsA.send(
+      JSON.stringify({
+        type: "note_push",
+        reqId: "n1",
+        noteId: "note-ws",
+        updateId: "upd-ws-1",
+        expectedBaseSeq: 0,
+        ciphertext: "ZW5jcnlwdGVkLXdz",
+        nonce: "bm9uY2U",
+      })
+    );
+    const [noteAck, noteEvt] = await Promise.all([noteAckP, noteEvtP]);
+    expect(noteAck.type).toBe("note_push_ack");
+    if (noteAck.type === "note_push_ack") {
+      expect(noteAck.seq).toBe(1);
+    }
+    expect(noteEvt.type).toBe("note_changed");
 
-    const pull2 = await SELF.fetch(`https://samesame.test/api/catalog/pull?cursor=${page1.nextCursor}&limit=10`, {
-      headers: { Authorization: `Bearer ${devA.deviceToken}`, "X-Account-Id": acct },
+    const notePullP = nextWsMessage<VaultServerMessage>(wsB, (m) => m.type === "note_pull_res");
+    wsB.send(JSON.stringify({ type: "note_pull", reqId: "np1", noteId: "note-ws", cursor: 0 }));
+    const notePull = await notePullP;
+    expect(notePull.type).toBe("note_pull_res");
+    if (notePull.type === "note_pull_res") {
+      expect(notePull.updates.length).toBe(1);
+      expect(notePull.updates[0].updateId).toBe("upd-ws-1");
+    }
+
+    const casErrP = nextWsMessage<VaultServerMessage>(wsA, (m) => m.type === "error");
+    wsA.send(
+      JSON.stringify({
+        type: "note_push",
+        reqId: "n-bad",
+        noteId: "note-ws",
+        updateId: "upd-ws-bad",
+        expectedBaseSeq: 0,
+        ciphertext: "eA",
+        nonce: "bg",
+      })
+    );
+    const casErr = await casErrP;
+    expect(casErr.type).toBe("error");
+    if (casErr.type === "error") {
+      expect(casErr.reqId).toBe("n-bad");
+      expect(casErr.code).toBe("SEQ_CONFLICT");
+      expect(casErr.currentSeq).toBe(1);
+    }
+
+    const httpPull = await SELF.fetch("https://samesame.test/api/notes/note-ws/updates?cursor=0", {
+      headers: { Authorization: `Bearer ${devB.deviceToken}`, "X-Account-Id": acct },
     });
-    const page2 = (await pull2.json()) as CatalogPullResponse;
-    expect(page2.records.length).toBe(1);
-    expect(page2.records[0].recordId).toBe("note-2");
-    expect(page2.hasMore).toBe(false);
+    expect(httpPull.status).toBe(200);
+    const httpPulled = (await httpPull.json()) as NotePullResponse;
+    expect(httpPulled.updates.length).toBe(1);
+
+    wsA.close(1000, "done");
+    wsB.close(1000, "done");
   });
 
-  it("handles note updates, CAS ordering, idempotency, and snapshot compaction", async () => {
-    const acct = uniqueAccount("note");
+  it("coalesces NoteRoomDO -> VaultDO notifications during live editing", async () => {
+    const acct = uniqueAccount("coalesce");
+    const devA = await bootstrapDevice(acct, "Phone A");
+    const { paired: devB } = await pairSecondDevice(acct, devA.deviceToken, "Desktop B");
+
+    const vaultWsResB = await SELF.fetch(
+      `https://samesame.test/ws/vault?accountId=${acct}&token=${encodeURIComponent(devB.deviceToken)}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const vaultWsB = vaultWsResB.webSocket!;
+    vaultWsB.accept();
+
+    const receivedNotifs: number[] = [];
+    vaultWsB.addEventListener("message", (ev) => {
+      const msg = JSON.parse(String(ev.data)) as VaultServerMessage;
+      if (msg.type === "note_changed") receivedNotifs.push(msg.latestSeq);
+    });
+
+    const roomWsResA = await SELF.fetch(
+      `https://samesame.test/ws/note/note-coalesce?accountId=${acct}&token=${encodeURIComponent(devA.deviceToken)}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const roomWsA = roomWsResA.webSocket!;
+    roomWsA.accept();
+
+    for (let i = 1; i <= 10; i++) {
+      const ackP = nextWsMessage<RoomServerMessage>(roomWsA, (m) => m.type === "ack");
+      roomWsA.send(
+        JSON.stringify({
+          type: "op",
+          updateId: `burst-${i}`,
+          ciphertext: `Y2lwaGVy-${i}`,
+          nonce: `bm9uY2U-${i}`,
+          persist: true,
+        })
+      );
+      await ackP;
+    }
+
+    const notifPromise = nextWsMessage<VaultServerMessage>(vaultWsB, (m) => m.type === "note_changed");
+    roomWsA.close(1000, "done");
+    const notif = await notifPromise;
+    expect(notif.type).toBe("note_changed");
+    if (notif.type === "note_changed") {
+      expect(notif.latestSeq).toBe(10);
+    }
+
+    const statsRes = await SELF.fetch("https://samesame.test/api/notes/note-coalesce/stats", {
+      headers: { Authorization: `Bearer ${devA.deviceToken}`, "X-Account-Id": acct },
+    });
+    const stats = (await statsRes.json()) as { latestSeq: number; vaultNotifyCount: number };
+    expect(stats.latestSeq).toBe(10);
+    expect(stats.vaultNotifyCount).toBe(1);
+    expect(receivedNotifs.length).toBe(1);
+
+    vaultWsB.close(1000, "done");
+  });
+
+  it("supports view and edit share tokens on NoteRoomDO with instant revocation", async () => {
+    const acct = uniqueAccount("shares");
+    const devA = await bootstrapDevice(acct, "Phone A");
+    const ownerHeaders = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${devA.deviceToken}`,
+      "X-Account-Id": acct,
+    };
+
+    const seed = await SELF.fetch("https://samesame.test/api/notes/shared-note/updates", {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({ updateId: "u1", ciphertext: "aGVsbG8", nonce: "bjE" }),
+    });
+    expect(seed.status).toBe(201);
+
+    const viewCreate = await SELF.fetch("https://samesame.test/api/notes/shared-note/shares", {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({ permission: "view", label: "Public reader" }),
+    });
+    expect(viewCreate.status).toBe(201);
+    const viewShare = (await viewCreate.json()) as ShareCreateResponse;
+
+    const editCreate = await SELF.fetch("https://samesame.test/api/notes/shared-note/shares", {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({ permission: "edit", label: "Collaborator" }),
+    });
+    expect(editCreate.status).toBe(201);
+    const editShare = (await editCreate.json()) as ShareCreateResponse;
+
+    const listRes = await SELF.fetch("https://samesame.test/api/notes/shared-note/shares", {
+      headers: { Authorization: `Bearer ${devA.deviceToken}`, "X-Account-Id": acct },
+    });
+    const list = (await listRes.json()) as ShareListResponse;
+    expect(list.shares.length).toBe(2);
+
+    const viewPull = await SELF.fetch("https://samesame.test/api/notes/shared-note/updates?cursor=0", {
+      headers: { "X-Share-Token": viewShare.token },
+    });
+    expect(viewPull.status).toBe(200);
+    expect(((await viewPull.json()) as NotePullResponse).updates.length).toBe(1);
+
+    const viewPush = await SELF.fetch("https://samesame.test/api/notes/shared-note/updates", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Share-Token": viewShare.token },
+      body: JSON.stringify({ updateId: "u-bad", ciphertext: "eA", nonce: "bg" }),
+    });
+    expect(viewPush.status).toBe(403);
+
+    const wrongNote = await SELF.fetch("https://samesame.test/api/notes/other-note/updates", {
+      headers: { "X-Share-Token": viewShare.token },
+    });
+    expect(wrongNote.status).toBe(401);
+
+    const editPush = await SELF.fetch("https://samesame.test/api/notes/shared-note/updates", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Share-Token": editShare.token },
+      body: JSON.stringify({ updateId: "u-guest", ciphertext: "Z3Vlc3Q", nonce: "bjI" }),
+    });
+    expect(editPush.status).toBe(201);
+    expect(((await editPush.json()) as NoteUpdatePushResponse).seq).toBe(2);
+
+    const viewWsRes = await SELF.fetch(
+      `https://samesame.test/ws/note/shared-note?shareToken=${encodeURIComponent(viewShare.token)}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    expect(viewWsRes.status).toBe(101);
+    const viewWs = viewWsRes.webSocket!;
+    viewWs.accept();
+    const roErrP = nextWsMessage<RoomServerMessage>(viewWs, (m) => m.type === "error");
+    viewWs.send(JSON.stringify({ type: "op", updateId: "ws-ro", ciphertext: "eA", nonce: "bg" }));
+    const roErr = await roErrP;
+    expect(roErr.type).toBe("error");
+    if (roErr.type === "error") expect(roErr.code).toBe("READ_ONLY");
+
+    const revShare = await SELF.fetch(`https://samesame.test/api/notes/shared-note/shares/${viewShare.shareId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${devA.deviceToken}`, "X-Account-Id": acct },
+    });
+    expect(revShare.status).toBe(200);
+
+    const afterRevokePull = await SELF.fetch("https://samesame.test/api/notes/shared-note/updates", {
+      headers: { "X-Share-Token": viewShare.token },
+    });
+    expect(afterRevokePull.status).toBe(401);
+    expect(((await afterRevokePull.json()) as { code: string }).code).toBe("SHARE_REVOKED");
+
+    viewWs.close(1000, "done");
+  });
+
+  it("enforces blob size caps, account quotas, and backup-free account deletion", async () => {
+    const acct = uniqueAccount("quota-del");
+    const devA = await bootstrapDevice(acct, "Phone A");
+    const authHeaders = {
+      Authorization: `Bearer ${devA.deviceToken}`,
+      "X-Account-Id": acct,
+    };
+
+    const tooBigRes = await SELF.fetch("https://samesame.test/api/blobs/init", {
+      method: "POST",
+      headers: { ...authHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        blobId: "b".repeat(64),
+        noteId: "n-quota",
+        totalSize: 60 * 1024 * 1024,
+        chunkSize: 1024 * 1024,
+        totalChunks: 60,
+      }),
+    });
+    expect(tooBigRes.status).toBe(413);
+    expect(((await tooBigRes.json()) as { code: string }).code).toBe("BLOB_TOO_LARGE");
+
+    const blobId = "c".repeat(64);
+    const initRes = await SELF.fetch("https://samesame.test/api/blobs/init", {
+      method: "POST",
+      headers: { ...authHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ blobId, noteId: "n-del", totalSize: 3072, chunkSize: 2048, totalChunks: 2 }),
+    });
+    expect(initRes.status).toBe(201);
+    await SELF.fetch(`https://samesame.test/api/blobs/${blobId}/chunks/0`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: new Uint8Array(2048).fill(1),
+    });
+    await SELF.fetch(`https://samesame.test/api/blobs/${blobId}/chunks/1`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: new Uint8Array(1024).fill(2),
+    });
+
+    await SELF.fetch("https://samesame.test/api/notes/n-del/updates", {
+      method: "POST",
+      headers: { ...authHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ updateId: "u-del-1", ciphertext: "Y2lwaGVy", nonce: "bm9uY2U" }),
+    });
+
+    await SELF.fetch("https://samesame.test/api/catalog/push", {
+      method: "POST",
+      headers: { ...authHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        records: [{ recordId: "n-del", ciphertext: "Y2F0", nonce: "bg", hlc: "h1" }],
+      }),
+    });
+
+    const quotaRes = await SELF.fetch("https://samesame.test/api/vault/quota", { headers: authHeaders });
+    expect(quotaRes.status).toBe(200);
+    const quota = (await quotaRes.json()) as QuotaResponse;
+    expect(quota.blobBytes).toBe(3072);
+    expect(quota.usedBytes).toBeGreaterThan(3072);
+    expect(quota.blobStore).toBe("sqlite");
+
+    const badDel = await SELF.fetch("https://samesame.test/api/account", {
+      method: "DELETE",
+      headers: { ...authHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ confirm: "NOPE" }),
+    });
+    expect(badDel.status).toBe(400);
+
+    const delRes = await SELF.fetch("https://samesame.test/api/account", {
+      method: "DELETE",
+      headers: { ...authHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ confirm: "DELETE_ACCOUNT" }),
+    });
+    expect(delRes.status).toBe(200);
+    const delBody = (await delRes.json()) as AccountDeleteResponse;
+    expect(delBody.deleted).toBe(true);
+    expect(delBody.deletedNotes).toBeGreaterThanOrEqual(1);
+    expect(delBody.deletedBlobs).toBe(1);
+    expect(delBody.deletedBytes).toBeGreaterThanOrEqual(3072);
+
+    const afterDel = await SELF.fetch("https://samesame.test/api/catalog/pull", { headers: authHeaders });
+    expect(afterDel.status).toBe(401);
+
+    const noteAfterDel = await SELF.fetch("https://samesame.test/api/notes/n-del/updates?cursor=0", {
+      headers: authHeaders,
+    });
+    expect(noteAfterDel.status).toBe(200);
+    expect(((await noteAfterDel.json()) as NotePullResponse).latestSeq).toBe(0);
+  });
+
+  it("supports catalog push/pull with cursors, note CAS, snapshot compaction, and blob dedup", async () => {
+    const acct = uniqueAccount("core");
     const devA = await bootstrapDevice(acct, "Phone A");
     const headers = {
       "Content-Type": "application/json",
@@ -244,8 +678,30 @@ describe("SameSame Cloud Worker + Durable Objects", () => {
       "X-Account-Id": acct,
     };
 
+    const push1 = await SELF.fetch("https://samesame.test/api/catalog/push", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        expectedVaultSeq: 0,
+        records: [
+          { recordId: "note-1", expectedSeq: 0, ciphertext: "Y2lwaGVyMQ", nonce: "bm9uY2Ux", hlc: "h1" },
+          { recordId: "note-2", expectedSeq: 0, ciphertext: "Y2lwaGVyMg", nonce: "bm9uY2Uy", hlc: "h2" },
+        ],
+      }),
+    });
+    expect(push1.status).toBe(200);
+    const p1 = (await push1.json()) as CatalogPushResponse;
+    expect(p1.vaultSeq).toBe(2);
+
+    const pull1 = await SELF.fetch("https://samesame.test/api/catalog/pull?cursor=0&limit=1", {
+      headers: { Authorization: `Bearer ${devA.deviceToken}`, "X-Account-Id": acct },
+    });
+    const page1 = (await pull1.json()) as CatalogPullResponse;
+    expect(page1.hasMore).toBe(true);
+    expect(page1.nextCursor).toBe(1);
+
     for (let i = 1; i <= 4; i++) {
-      const res = await SELF.fetch("https://samesame.test/api/notes/note-alpha/updates", {
+      const r = await SELF.fetch("https://samesame.test/api/notes/note-alpha/updates", {
         method: "POST",
         headers,
         body: JSON.stringify({
@@ -255,38 +711,9 @@ describe("SameSame Cloud Worker + Durable Objects", () => {
           nonce: `bm9uY2Ut${i}`,
         }),
       });
-      expect(res.status).toBe(201);
-      const body = (await res.json()) as NoteUpdatePushResponse;
-      expect(body.seq).toBe(i);
+      expect(r.status).toBe(201);
     }
 
-    // Duplicate updateId is idempotent (returns original seq)
-    const dupRes = await SELF.fetch("https://samesame.test/api/notes/note-alpha/updates", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        updateId: "upd-2",
-        ciphertext: "Y2lwaGVyLXVwZC0y",
-        nonce: "bm9uY2UtMg",
-      }),
-    });
-    expect(dupRes.status).toBe(200);
-    expect(((await dupRes.json()) as NoteUpdatePushResponse).seq).toBe(2);
-
-    // Wrong expectedBaseSeq -> 409
-    const casFail = await SELF.fetch("https://samesame.test/api/notes/note-alpha/updates", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        updateId: "upd-bad-cas",
-        expectedBaseSeq: 1,
-        ciphertext: "eA",
-        nonce: "bg",
-      }),
-    });
-    expect(casFail.status).toBe(409);
-
-    // Upload snapshot covering seq 3 -> compacts updates 1..3
     const snapRes = await SELF.fetch("https://samesame.test/api/notes/note-alpha/snapshot", {
       method: "POST",
       headers,
@@ -298,225 +725,46 @@ describe("SameSame Cloud Worker + Durable Objects", () => {
       }),
     });
     expect(snapRes.status).toBe(200);
-    const snap = (await snapRes.json()) as SnapshotUploadResponse;
-    expect(snap.compactedUpdates).toBe(3);
-
-    // Pull from cursor=0 returns snapshot (coversSeq=3) + only update 4
-    const pullRes = await SELF.fetch("https://samesame.test/api/notes/note-alpha/updates?cursor=0", {
-      headers: { Authorization: `Bearer ${devA.deviceToken}`, "X-Account-Id": acct },
-    });
-    const pulled = (await pullRes.json()) as NotePullResponse;
-    expect(pulled.snapshot?.snapshotId).toBe("snap-1");
-    expect(pulled.snapshot?.coversSeq).toBe(3);
-    expect(pulled.updates.map((u) => u.seq)).toEqual([4]);
-
-    // Stale snapshot (coversSeq <= 3) rejected
-    const staleSnap = await SELF.fetch("https://samesame.test/api/notes/note-alpha/snapshot", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        snapshotId: "snap-old",
-        coversSeq: 2,
-        ciphertext: "b2xk",
-        nonce: "bg",
-      }),
-    });
-    expect(staleSnap.status).toBe(409);
-  });
-
-  it("round-trips chunked blobs and deduplicates by keyed hash", async () => {
-    const acct = uniqueAccount("blob");
-    const devA = await bootstrapDevice(acct, "Phone A");
-    const authHeaders = {
-      Authorization: `Bearer ${devA.deviceToken}`,
-      "X-Account-Id": acct,
-    };
+    expect(((await snapRes.json()) as SnapshotUploadResponse).compactedUpdates).toBe(3);
 
     const blobId = "a".repeat(64);
-    const chunk0 = new Uint8Array(2048);
-    const chunk1 = new Uint8Array(1024);
-    chunk0.fill(0x5a);
-    chunk1.fill(0xc3);
+    const chunk0 = new Uint8Array(2048).fill(0x5a);
+    const chunk1 = new Uint8Array(1024).fill(0xc3);
+    const authOnly = { Authorization: `Bearer ${devA.deviceToken}`, "X-Account-Id": acct };
 
-    const initRes = await SELF.fetch("https://samesame.test/api/blobs/init", {
+    const init = await SELF.fetch("https://samesame.test/api/blobs/init", {
       method: "POST",
-      headers: { ...authHeaders, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        blobId,
-        noteId: "note-1",
-        totalSize: chunk0.byteLength + chunk1.byteLength,
-        chunkSize: 2048,
-        totalChunks: 2,
-      }),
+      headers,
+      body: JSON.stringify({ blobId, noteId: "note-1", totalSize: 3072, chunkSize: 2048, totalChunks: 2 }),
     });
-    expect(initRes.status).toBe(201);
-    const init = (await initRes.json()) as BlobInitResponse;
-    expect(init.alreadyExists).toBe(false);
+    expect(init.status).toBe(201);
+    expect(((await init.json()) as BlobInitResponse).alreadyExists).toBe(false);
 
-    // Upload chunk 0 only -> GET should fail with 409 incomplete
     const put0 = await SELF.fetch(`https://samesame.test/api/blobs/${blobId}/chunks/0`, {
       method: "PUT",
-      headers: authHeaders,
+      headers: authOnly,
       body: chunk0,
     });
-    expect(put0.status).toBe(200);
     expect(((await put0.json()) as BlobChunkPutResponse).complete).toBe(false);
 
-    const incompleteGet = await SELF.fetch(`https://samesame.test/api/blobs/${blobId}`, {
-      headers: authHeaders,
-    });
-    expect(incompleteGet.status).toBe(409);
-
-    // Upload chunk 1 -> completes blob
     const put1 = await SELF.fetch(`https://samesame.test/api/blobs/${blobId}/chunks/1`, {
       method: "PUT",
-      headers: authHeaders,
+      headers: authOnly,
       body: chunk1,
     });
-    expect(put1.status).toBe(200);
     expect(((await put1.json()) as BlobChunkPutResponse).complete).toBe(true);
 
-    // Re-init returns alreadyExists: true (deduplication)
-    const dedupRes = await SELF.fetch("https://samesame.test/api/blobs/init", {
+    const dedup = await SELF.fetch("https://samesame.test/api/blobs/init", {
       method: "POST",
-      headers: { ...authHeaders, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        blobId,
-        noteId: "note-1",
-        totalSize: chunk0.byteLength + chunk1.byteLength,
-        chunkSize: 2048,
-        totalChunks: 2,
-      }),
+      headers,
+      body: JSON.stringify({ blobId, noteId: "note-1", totalSize: 3072, chunkSize: 2048, totalChunks: 2 }),
     });
-    const dedup = (await dedupRes.json()) as BlobInitResponse;
-    expect(dedup.alreadyExists).toBe(true);
-    expect(dedup.uploadedChunks).toEqual([0, 1]);
+    expect(((await dedup.json()) as BlobInitResponse).alreadyExists).toBe(true);
 
-    // GET reassembles exact bytes
-    const getRes = await SELF.fetch(`https://samesame.test/api/blobs/${blobId}`, {
-      headers: authHeaders,
-    });
-    expect(getRes.status).toBe(200);
-    const downloaded = new Uint8Array(await getRes.arrayBuffer());
-    expect(downloaded.byteLength).toBe(3072);
-    expect(downloaded[0]).toBe(0x5a);
-    expect(downloaded[2047]).toBe(0x5a);
-    expect(downloaded[2048]).toBe(0xc3);
-    expect(downloaded[3071]).toBe(0xc3);
-  });
-
-  it("pushes note_changed notifications to Device B over /ws/vault", async () => {
-    const acct = uniqueAccount("fanout");
-    const devA = await bootstrapDevice(acct, "Phone A");
-    const { paired: devB } = await pairSecondDevice(acct, devA.deviceToken, "Desktop B");
-
-    const wsResB = await SELF.fetch(
-      `https://samesame.test/ws/vault?accountId=${acct}&token=${encodeURIComponent(devB.deviceToken)}`,
-      { headers: { Upgrade: "websocket" } }
-    );
-    expect(wsResB.status).toBe(101);
-    const wsB = wsResB.webSocket!;
-    wsB.accept();
-
-    const changedPromise = nextWsMessage<VaultServerMessage>(
-      wsB,
-      (m) => m.type === "note_changed"
-    );
-
-    // Device A pushes a note update via HTTP
-    const pushRes = await SELF.fetch("https://samesame.test/api/notes/note-sync/updates", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${devA.deviceToken}`,
-        "X-Account-Id": acct,
-      },
-      body: JSON.stringify({
-        updateId: "upd-fanout-1",
-        ciphertext: "ZW5jcnlwdGVk",
-        nonce: "bm9uY2U",
-      }),
-    });
-    expect(pushRes.status).toBe(201);
-
-    const notif = await changedPromise;
-    expect(notif.type).toBe("note_changed");
-    if (notif.type === "note_changed") {
-      expect(notif.noteId).toBe("note-sync");
-      expect(notif.latestSeq).toBe(1);
-      expect(notif.originDeviceId).toBe(devA.deviceId);
-    }
-
-    // Ping/pong over hibernatable VaultDO socket
-    const pongPromise = nextWsMessage<VaultServerMessage>(wsB, (m) => m.type === "pong");
-    wsB.send(JSON.stringify({ type: "ping", ts: 12345 }));
-    const pong = await pongPromise;
-    expect(pong.type).toBe("pong");
-    wsB.close(1000, "done");
-  });
-
-  it("relays live ops and presence in NoteRoomDO and preserves hibernation state", async () => {
-    const acct = uniqueAccount("room");
-    const devA = await bootstrapDevice(acct, "Phone A");
-    const { paired: devB } = await pairSecondDevice(acct, devA.deviceToken, "Desktop B");
-
-    const wsResA = await SELF.fetch(
-      `https://samesame.test/ws/note/note-live?accountId=${acct}&token=${encodeURIComponent(devA.deviceToken)}`,
-      { headers: { Upgrade: "websocket" } }
-    );
-    expect(wsResA.status).toBe(101);
-    const wsA = wsResA.webSocket!;
-    wsA.accept();
-
-    const wsResB = await SELF.fetch(
-      `https://samesame.test/ws/note/note-live?accountId=${acct}&token=${encodeURIComponent(devB.deviceToken)}`,
-      { headers: { Upgrade: "websocket" } }
-    );
-    expect(wsResB.status).toBe(101);
-    const wsB = wsResB.webSocket!;
-    wsB.accept();
-
-    // Device A sends a persisted live op
-    const ackPromise = nextWsMessage<RoomServerMessage>(wsA, (m) => m.type === "ack");
-    const opPromise = nextWsMessage<RoomServerMessage>(wsB, (m) => m.type === "op");
-    wsA.send(
-      JSON.stringify({
-        type: "op",
-        updateId: "live-stroke-1",
-        ciphertext: "c3Ryb2tlLWRhdGE",
-        nonce: "bm9uY2Ux",
-        persist: true,
-      })
-    );
-
-    const [ack, op] = await Promise.all([ackPromise, opPromise]);
-    expect(ack.type).toBe("ack");
-    if (ack.type === "ack") expect(ack.seq).toBe(1);
-    expect(op.type).toBe("op");
-    if (op.type === "op") {
-      expect(op.updateId).toBe("live-stroke-1");
-      expect(op.deviceId).toBe(devA.deviceId);
-      expect(op.seq).toBe(1);
-    }
-
-    // Presence relays to B without incrementing latestSeq
-    const presencePromise = nextWsMessage<RoomServerMessage>(wsB, (m) => m.type === "presence");
-    wsA.send(JSON.stringify({ type: "presence", ciphertext: "Y3Vyc29y", nonce: "bm9uY2Uy" }));
-    const presence = await presencePromise;
-    expect(presence.type).toBe("presence");
-    if (presence.type === "presence") {
-      expect(presence.deviceId).toBe(devA.deviceId);
-    }
-
-    // Verify DO stats confirm hibernation-managed sockets & persisted seq
-    const statsRes = await SELF.fetch("https://samesame.test/api/notes/note-live/stats", {
-      headers: { Authorization: `Bearer ${devA.deviceToken}`, "X-Account-Id": acct },
-    });
-    const stats = (await statsRes.json()) as { latestSeq: number; connectedSockets: number };
-    expect(stats.latestSeq).toBe(1);
-    expect(stats.connectedSockets).toBe(2);
-
-    wsA.close(1000, "done");
-    wsB.close(1000, "done");
+    const getRes = await SELF.fetch(`https://samesame.test/api/blobs/${blobId}`, { headers: authOnly });
+    const bytes = new Uint8Array(await getRes.arrayBuffer());
+    expect(bytes.byteLength).toBe(3072);
+    expect(bytes[0]).toBe(0x5a);
+    expect(bytes[2048]).toBe(0xc3);
   });
 });

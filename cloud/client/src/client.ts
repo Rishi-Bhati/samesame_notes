@@ -1,4 +1,6 @@
 import type {
+  AccountDeleteResponse,
+  AuthRefreshResponse,
   BlobChunkPutResponse,
   BlobInitResponse,
   CatalogPullResponse,
@@ -8,6 +10,9 @@ import type {
   PairCodeCreateResponse,
   PairCompleteResponse,
   Platform,
+  QuotaResponse,
+  ShareCreateResponse,
+  SharePermission,
   SnapshotUploadResponse,
 } from "../../protocol/generated/ts/protocol.js";
 import { computeKeyedBlobId, decryptBytes, decryptJson, encryptBytes, encryptJson } from "./crypto.ts";
@@ -16,25 +21,33 @@ export interface ClientConfig {
   baseUrl: string;
   accountId?: string;
   deviceToken?: string;
+  refreshToken?: string;
   deviceId?: string;
+  clientVersion?: string;
 }
 
 export class SameSameCloudClient {
   public baseUrl: string;
   public accountId: string;
   public deviceToken?: string;
+  public refreshToken?: string;
   public deviceId?: string;
+  public vaultEpoch = 1;
+  public clientVersion: string;
 
   constructor(config: ClientConfig) {
     this.baseUrl = config.baseUrl.replace(/\/+$/, "");
     this.accountId = config.accountId ?? "default";
     this.deviceToken = config.deviceToken;
+    this.refreshToken = config.refreshToken;
     this.deviceId = config.deviceId;
+    this.clientVersion = config.clientVersion ?? "0.5.0";
   }
 
   private headers(extra?: Record<string, string>): Record<string, string> {
     const h: Record<string, string> = {
       "X-Account-Id": this.accountId,
+      "X-Client-Version": this.clientVersion,
       ...extra,
     };
     if (this.deviceToken) {
@@ -64,7 +77,9 @@ export class SameSameCloudClient {
     });
     this.deviceId = res.deviceId;
     this.deviceToken = res.deviceToken;
+    this.refreshToken = res.refreshToken;
     this.accountId = res.accountId;
+    this.vaultEpoch = res.vaultEpoch;
     return res;
   }
 
@@ -80,8 +95,38 @@ export class SameSameCloudClient {
     });
     this.deviceId = res.deviceId;
     this.deviceToken = res.deviceToken;
+    this.refreshToken = res.refreshToken;
     this.accountId = res.accountId;
+    this.vaultEpoch = res.vaultEpoch;
     return res;
+  }
+
+  async refreshAuth(): Promise<AuthRefreshResponse> {
+    if (!this.refreshToken) throw new Error("No refreshToken available");
+    const res = await this.requestJson<AuthRefreshResponse>("POST", "/api/auth/refresh", {
+      refreshToken: this.refreshToken,
+    });
+    this.deviceToken = res.deviceToken;
+    this.refreshToken = res.refreshToken;
+    this.vaultEpoch = res.vaultEpoch;
+    return res;
+  }
+
+  async getQuota(): Promise<QuotaResponse> {
+    return this.requestJson<QuotaResponse>("GET", "/api/vault/quota");
+  }
+
+  async createShare(noteId: string, permission: SharePermission, label?: string): Promise<ShareCreateResponse> {
+    return this.requestJson<ShareCreateResponse>("POST", `/api/notes/${encodeURIComponent(noteId)}/shares`, {
+      permission,
+      ...(label ? { label } : {}),
+    });
+  }
+
+  async deleteAccount(): Promise<AccountDeleteResponse> {
+    return this.requestJson<AccountDeleteResponse>("DELETE", "/api/account", {
+      confirm: "DELETE_ACCOUNT",
+    });
   }
 
   async pushCatalogRecord(
@@ -106,7 +151,10 @@ export class SameSameCloudClient {
     });
   }
 
-  async pullCatalog<T>(catalogKey: CryptoKey, cursor = 0): Promise<{ raw: CatalogPullResponse; decrypted: Array<{ recordId: string; seq: number; data: T }> }> {
+  async pullCatalog<T>(
+    catalogKey: CryptoKey,
+    cursor = 0
+  ): Promise<{ raw: CatalogPullResponse; decrypted: Array<{ recordId: string; seq: number; data: T }> }> {
     const raw = await this.requestJson<CatalogPullResponse>("GET", `/api/catalog/pull?cursor=${cursor}`);
     const decrypted: Array<{ recordId: string; seq: number; data: T }> = [];
     for (const rec of raw.records) {
@@ -204,7 +252,7 @@ export class SameSameCloudClient {
       if (!res.ok) {
         throw new Error(`Chunk ${i} upload failed: HTTP ${res.status}`);
       }
-      await res.json() as BlobChunkPutResponse;
+      (await res.json()) as BlobChunkPutResponse;
       chunksUploaded++;
     }
     return { blobId, deduplicated: false, chunksUploaded };

@@ -13,7 +13,7 @@ import { deriveSubkey, generateRandomKeyBytes } from "../client/src/crypto.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const cloudDir = path.resolve(__dirname, "..");
-const workerdBaseDir = "/mnt/data/Users/Open/tests/samesame-cloud/c0a/workerd-test";
+const workerdBaseDir = "/mnt/data/Users/Open/tests/samesame-cloud/c2s/workerd-test";
 const diskDir = path.join(workerdBaseDir, "do-storage");
 const distWorkerPath = path.join(workerdBaseDir, "worker.mjs");
 const capnpPath = path.join(workerdBaseDir, "config.capnp");
@@ -79,6 +79,7 @@ const samesameWorker :Workerd.Worker = (
     (name = "VAULT_DO", durableObjectNamespace = "VaultDO"),
     (name = "NOTE_ROOM_DO", durableObjectNamespace = "NoteRoomDO"),
     (name = "SETUP_CODE", text = "SAMESAME-WORKERD-SETUP"),
+    (name = "TOKEN_SECRET", text = "samesame-workerd-hmac-secret-32-bytes"),
     (name = "DEFAULT_ACCOUNT_ID", text = "selfhost")
   ]
 );
