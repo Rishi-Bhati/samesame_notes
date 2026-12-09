@@ -1,0 +1,366 @@
+package org.samesame.notes.cloud.deployer.cloudflare
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import org.samesame.notes.cloud.deployer.api.AccountRef
+import org.samesame.notes.cloud.deployer.api.AddressChoice
+import org.samesame.notes.cloud.deployer.api.CloudDeployer
+import org.samesame.notes.cloud.deployer.api.DeployError
+import org.samesame.notes.cloud.deployer.api.DeployProgress
+import org.samesame.notes.cloud.deployer.api.DeployRandom
+import org.samesame.notes.cloud.deployer.api.DeployRequest
+import org.samesame.notes.cloud.deployer.api.DeployResult
+import org.samesame.notes.cloud.deployer.api.DeployStep
+import org.samesame.notes.cloud.deployer.api.HttpRequest
+import org.samesame.notes.cloud.deployer.api.HttpTransport
+import org.samesame.notes.cloud.deployer.api.InspectResult
+import org.samesame.notes.cloud.deployer.api.Sleeper
+import org.samesame.notes.cloud.deployer.api.WorkerBundle
+
+/**
+ * [CloudDeployer] that talks to the Cloudflare REST API (`https://api.cloudflare.com/client/v4`).
+ *
+ * Calls, in order (every path is relative to the base URL; `{a}` = account id, `{w}` = worker name):
+ *
+ * 1. `GET  /accounts`                               which account (token check too)
+ * 2. `GET  /accounts/{a}/workers/subdomain`         the account's workers.dev name (workers.dev address only)
+ *    `PUT  /accounts/{a}/workers/subdomain`         claim one when the account has none
+ * 3. `GET  /accounts/{a}/workers/scripts`           does `{w}` exist, and its Durable Object migration tag
+ *    `GET  /accounts/{a}/workers/scripts/{w}/secrets`  is the setup-code secret already there
+ * 4. `PUT  /accounts/{a}/workers/scripts/{w}`       multipart upload: module + bindings + migrations (+ secret)
+ * 5. `POST /accounts/{a}/workers/scripts/{w}/subdomain`   workers.dev on or off for this one Worker
+ *    or `GET /zones?name=` + `PUT /accounts/{a}/workers/domains`   custom domain
+ * 6. `GET  https://<address>/api/health`            the server answers
+ *
+ * Only these calls are made; nothing outside the one Worker (and the account's workers.dev name when it has none)
+ * is created, changed or deleted.
+ */
+class CloudflareDeployer(
+    private val transport: HttpTransport,
+    private val random: DeployRandom,
+    private val sleeper: Sleeper = Sleeper { },
+    /** Seconds to wait for the new address to answer. Custom domains need a certificate first, so give them longer. */
+    private val healthAttempts: Int = 12,
+    private val healthIntervalMillis: Long = 5_000,
+    /** Overridable so the whole flow can be run against a local fake over real sockets. Production keeps the default. */
+    private val apiBase: String = CloudflareClient.API_BASE,
+) : CloudDeployer {
+
+    override fun deploy(request: DeployRequest, progress: DeployProgress): DeployResult = run(request, progress, requireExisting = false)
+
+    override fun update(request: DeployRequest, progress: DeployProgress): DeployResult = run(request, progress, requireExisting = true)
+
+    private class Stop(val error: DeployError) : RuntimeException(null, null, false, false)
+
+    // ---------------------------------------------------------------- deploy / update
+
+    private fun run(request: DeployRequest, progress: DeployProgress, requireExisting: Boolean): DeployResult {
+        val cf = CloudflareClient(transport, request.token, sleeper, apiBase)
+        return try {
+            val notes = ArrayList<String>()
+            progress.onStep(DeployStep.CheckToken, "")
+            progress.onStep(DeployStep.FindAccount, "")
+            val account = findAccount(cf, request.accountId)
+
+            val addressName = when (val address = request.address) {
+                is AddressChoice.WorkersDev -> {
+                    progress.onStep(DeployStep.ClaimAddress, "")
+                    ensureAccountSubdomain(cf, account.id, address)
+                }
+                is AddressChoice.CustomDomain -> null
+            }
+
+            progress.onStep(DeployStep.CheckExisting, "")
+            val existing = readExisting(cf, account.id, request.workerName)
+            if (requireExisting && !existing.exists) throw Stop(DeployError.NotDeployed(request.workerName))
+            val newSetupCode = if (existing.hasSetupCode) null else random.newSetupCode()
+
+            progress.onStep(DeployStep.Upload, request.bundle.version)
+            upload(cf, account.id, request, existing, newSetupCode)
+
+            progress.onStep(DeployStep.TurnOnAddress, "")
+            val url = when (val address = request.address) {
+                is AddressChoice.WorkersDev -> {
+                    setWorkersDev(cf, account.id, request.workerName, enabled = true)
+                    "https://${request.workerName}.$addressName.workers.dev"
+                }
+                is AddressChoice.CustomDomain -> {
+                    attachDomain(cf, account.id, request.workerName, address)
+                    // The custom domain is the address; stop the free one so there is one front door.
+                    runCatching { setWorkersDev(cf, account.id, request.workerName, enabled = false) }
+                        .onFailure { notes += "Could not turn off the workers.dev address (harmless)." }
+                    "https://${address.hostname}"
+                }
+            }
+
+            progress.onStep(DeployStep.HealthCheck, url)
+            val health = waitForHealth(url, notes)
+            DeployResult.Success(
+                url = url,
+                accountId = account.id,
+                workerName = request.workerName,
+                created = !existing.exists,
+                setupCode = newSetupCode,
+                serverVersion = health.ifEmpty { request.bundle.version },
+                notes = notes,
+            )
+        } catch (stop: Stop) {
+            DeployResult.Failure(stop.error)
+        } catch (e: Exception) {
+            DeployResult.Failure(DeployError.Network(e.message ?: e::class.simpleName.orEmpty()))
+        }
+    }
+
+    // ---------------------------------------------------------------- inspect
+
+    override fun inspect(request: DeployRequest): InspectResult {
+        val cf = CloudflareClient(transport, request.token, sleeper, apiBase)
+        return try {
+            val account = findAccount(cf, request.accountId)
+            val subdomain = readAccountSubdomain(cf, account.id)
+            val existing = readExisting(cf, account.id, request.workerName)
+            val url = when (val a = request.address) {
+                is AddressChoice.WorkersDev -> subdomain?.let { "https://${request.workerName}.$it.workers.dev" }
+                is AddressChoice.CustomDomain -> "https://${a.hostname}"
+            }
+            val serverVersion = if (existing.exists && url != null) fetchHealth(url)?.version else null
+            InspectResult.Found(
+                accountId = account.id,
+                workerName = request.workerName,
+                deployed = existing.exists,
+                migrationTag = existing.migrationTag,
+                hasSetupCodeSecret = existing.hasSetupCode,
+                accountSubdomain = subdomain,
+                serverVersion = serverVersion,
+                updateAvailable = existing.exists && serverVersion != request.bundle.version,
+            )
+        } catch (stop: Stop) {
+            InspectResult.Failure(stop.error)
+        } catch (e: Exception) {
+            InspectResult.Failure(DeployError.Network(e.message ?: e::class.simpleName.orEmpty()))
+        }
+    }
+
+    // ---------------------------------------------------------------- steps
+
+    private fun findAccount(cf: CloudflareClient, wanted: String?): AccountRef {
+        val r = cf.get("/accounts")
+        if (!r.success) {
+            if (r.status == 400) throw Stop(DeployError.InvalidToken)
+            throw errorFor(r, "Account Settings: Read", DeployStep.FindAccount)
+        }
+        val accounts = r.result.objects().mapNotNull { o ->
+            val id = o.str("id") ?: return@mapNotNull null
+            AccountRef(id, o.str("name").orEmpty())
+        }
+        if (wanted != null) return accounts.firstOrNull { it.id == wanted } ?: throw Stop(DeployError.NoAccount("Account $wanted is not visible to this token."))
+        return when (accounts.size) {
+            0 -> throw Stop(DeployError.NoAccount("Create the token again and choose your account."))
+            1 -> accounts.single()
+            else -> throw Stop(DeployError.NeedsAccountChoice(accounts))
+        }
+    }
+
+    private fun readAccountSubdomain(cf: CloudflareClient, account: String): String? {
+        val r = cf.get("/accounts/$account/workers/subdomain")
+        if (r.success) return r.result.obj()?.str("subdomain")?.takeIf { it.isNotBlank() }
+        // 10007 = "workers.dev subdomain not found" (docs: workers/observability/errors). Treat 404 the same.
+        if (r.status == 404 || r.hasCode(10007)) return null
+        throw errorFor(r, "Workers Scripts: Edit", DeployStep.ClaimAddress)
+    }
+
+    private fun ensureAccountSubdomain(cf: CloudflareClient, account: String, choice: AddressChoice.WorkersDev): String {
+        readAccountSubdomain(cf, account)?.let { return it }
+        // Brand-new accounts have no workers.dev name yet. Claiming one is a one-time, account-wide choice.
+        val attempts = if (choice.accountSubdomain != null) 1 else 3
+        var lastTried = ""
+        repeat(attempts) {
+            lastTried = choice.accountSubdomain ?: "samesame-${random.newShortId()}"
+            val r = cf.putJson("/accounts/$account/workers/subdomain", buildJsonObject { put("subdomain", lastTried) })
+            if (r.success) return r.result.obj()?.str("subdomain") ?: lastTried
+            if (r.status == 401 || r.status == 403) throw errorFor(r, "Workers Scripts: Edit", DeployStep.ClaimAddress)
+            if (r.status !in 400..499) throw unexpected(r)
+            // 4xx on a name we generated: assume taken, try another. A user-chosen name is reported back.
+        }
+        throw Stop(DeployError.AddressNameTaken(lastTried))
+    }
+
+    internal class Existing(val exists: Boolean, val migrationTag: String?, val hasSetupCode: Boolean)
+
+    private fun readExisting(cf: CloudflareClient, account: String, worker: String): Existing {
+        val list = cf.get("/accounts/$account/workers/scripts")
+        if (!list.success) throw errorFor(list, "Workers Scripts: Edit", DeployStep.CheckExisting)
+        val script = list.result.objects().firstOrNull { it.str("id") == worker } ?: return Existing(false, null, false)
+        val secrets = cf.get("/accounts/$account/workers/scripts/$worker/secrets")
+        val hasCode = secrets.success && secrets.result.objects().any { it.str("name") == SETUP_CODE_BINDING }
+        return Existing(true, script.str("migration_tag"), hasCode)
+    }
+
+    private fun upload(cf: CloudflareClient, account: String, request: DeployRequest, existing: Existing, newSetupCode: String?) {
+        val bundle = request.bundle
+        val boundary = pickBoundary(bundle)
+        val metadata = buildMetadata(bundle, existing, newSetupCode)
+        val body = MultipartBuilder(boundary)
+            .part("metadata", "application/json", metadata.toString().encodeToByteArray())
+            .part(bundle.moduleName, "application/javascript+module", bundle.moduleBytes, filename = bundle.moduleName)
+            .build()
+        val r = cf.putMultipart("/accounts/$account/workers/scripts/${request.workerName}", body)
+        if (!r.success) {
+            // Check the account-level block first: Cloudflare answers it with a 403 too, and the wizard has a
+            // different, actionable message for it ("verify your email" vs "the token is missing a permission").
+            if (looksLikeAccountBlock(r)) throw Stop(DeployError.AccountBlocked(r.firstCode, r.firstMessage))
+            if (r.status == 403 || r.status == 401) throw errorFor(r, "Workers Scripts: Edit", DeployStep.Upload)
+            throw Stop(DeployError.UploadRejected(r.firstCode, r.firstMessage))
+        }
+    }
+
+        internal fun buildMetadata(bundle: WorkerBundle, existing: Existing, newSetupCode: String?): JsonObject = buildJsonObject {
+        put("main_module", bundle.moduleName)
+        put("compatibility_date", bundle.compatibilityDate)
+        putJsonArray("bindings") {
+            for (d in bundle.durableObjects) add(buildJsonObject {
+                put("type", "durable_object_namespace")
+                put("name", d.bindingName)
+                put("class_name", d.className)
+            })
+            add(buildJsonObject {
+                put("type", "plain_text")
+                put("name", "DEFAULT_ACCOUNT_ID")
+                put("text", "default")
+            })
+            add(buildJsonObject {
+                put("type", "plain_text")
+                put("name", VERSION_BINDING)
+                put("text", bundle.version)
+            })
+            // The secret goes in the same upload: there is never a moment when the Worker is live without it.
+            if (newSetupCode != null) add(buildJsonObject {
+                put("type", "secret_text")
+                put("name", SETUP_CODE_BINDING)
+                put("text", newSetupCode)
+            })
+        }
+        // Without this an update would wipe the secret (uploads replace bindings).
+        if (newSetupCode == null) putJsonArray("keep_bindings") { add(JsonPrimitive("secret_text")) }
+        migrationsFor(bundle, existing.migrationTag)?.let { put("migrations", it) }
+        putJsonObject("annotations") { put("workers/message", "SameSame Cloud ${bundle.version}") }
+    }
+
+    private fun migrationsFor(bundle: WorkerBundle, deployedTag: String?): JsonObject? {
+        val tags = bundle.migrations.map { it.tag }
+        val pending = if (deployedTag == null) bundle.migrations else {
+            val idx = tags.indexOf(deployedTag)
+            if (idx < 0) throw Stop(DeployError.MigrationMismatch(deployedTag, tags))
+            bundle.migrations.drop(idx + 1)
+        }
+        if (pending.isEmpty()) return null
+        return buildJsonObject {
+            deployedTag?.let { put("old_tag", it) }
+            put("new_tag", pending.last().tag)
+            if (pending.size == 1) {
+                putJsonArray("new_sqlite_classes") { pending.single().newSqliteClasses.forEach { add(JsonPrimitive(it)) } }
+            } else {
+                putJsonArray("steps") {
+                    for (s in pending) add(buildJsonObject {
+                        putJsonArray("new_sqlite_classes") { s.newSqliteClasses.forEach { add(JsonPrimitive(it)) } }
+                    })
+                }
+            }
+        }
+    }
+
+    private fun setWorkersDev(cf: CloudflareClient, account: String, worker: String, enabled: Boolean) {
+        val r = cf.postJson("/accounts/$account/workers/scripts/$worker/subdomain", buildJsonObject {
+            put("enabled", enabled)
+            put("previews_enabled", false)
+        })
+        if (!r.success) throw errorFor(r, "Workers Scripts: Edit", DeployStep.TurnOnAddress)
+    }
+
+    private fun attachDomain(cf: CloudflareClient, account: String, worker: String, address: AddressChoice.CustomDomain) {
+        val zones = cf.get("/zones", mapOf("name" to address.zoneName, "account.id" to account, "per_page" to "1"))
+        if (!zones.success) throw errorFor(zones, "Zone: Read", DeployStep.TurnOnAddress)
+        val zoneId = zones.result.objects().firstOrNull { it.str("name") == address.zoneName }?.str("id")
+            ?: throw Stop(DeployError.ZoneNotFound(address.zoneName))
+        val r = cf.putJson("/accounts/$account/workers/domains", buildJsonObject {
+            put("hostname", address.hostname)
+            put("service", worker)
+            put("environment", "production")
+            put("zone_id", zoneId)
+            put("zone_name", address.zoneName)
+            put("enabled", true)
+            put("previews_enabled", false)
+        })
+        if (!r.success) {
+            if (r.status == 409 || r.firstMessage.contains("already", ignoreCase = true) || r.firstMessage.contains("CNAME", ignoreCase = true)) {
+                throw Stop(DeployError.HostnameInUse(address.hostname))
+            }
+            throw errorFor(r, "Workers Scripts: Edit", DeployStep.TurnOnAddress)
+        }
+    }
+
+    // ---------------------------------------------------------------- health
+
+    private class Health(val version: String?)
+
+    private fun fetchHealth(url: String): Health? {
+        val response = try {
+            transport.execute(HttpRequest("GET", "$url/api/health", mapOf("User-Agent" to CloudflareClient.USER_AGENT, "Accept" to "application/json")))
+        } catch (_: Exception) {
+            return null
+        }
+        if (response.status != 200) return null
+        val o = try { Json.parseToJsonElement(response.text) as? JsonObject } catch (_: Exception) { null } ?: return null
+        if ((o["ok"] as? JsonPrimitive)?.content != "true" || o.str("service") != "samesame-cloud") return null
+        return Health(o.str("version"))
+    }
+
+    /** The version the server reports ("" if it reports none). Throws [DeployError.HealthCheckFailed] when it never answers. */
+    private fun waitForHealth(url: String, notes: MutableList<String>): String {
+        repeat(healthAttempts) { attempt ->
+            val h = fetchHealth(url)
+            if (h != null) {
+                if (attempt > 0) notes += "Your cloud answered after ${attempt + 1} tries."
+                return h.version ?: ""
+            }
+            sleeper.sleep(healthIntervalMillis)
+        }
+        throw Stop(DeployError.HealthCheckFailed(url, lastStatus = null, detail = "no answer after $healthAttempts tries"))
+    }
+
+    // ---------------------------------------------------------------- errors
+
+    private fun errorFor(r: CfResponse, permission: String, step: DeployStep): Stop = when {
+        r.status == 401 -> Stop(DeployError.InvalidToken)
+        looksLikeAccountBlock(r) -> Stop(DeployError.AccountBlocked(r.firstCode, r.firstMessage))
+        r.status == 403 -> Stop(DeployError.MissingPermission(permission, step))
+        else -> unexpected(r)
+    }
+
+    private fun unexpected(r: CfResponse): Stop = Stop(DeployError.Unexpected(r.status, r.firstMessage))
+
+    /** Heuristic, to be confirmed by the live run: payment / email-verification style messages. */
+    private fun looksLikeAccountBlock(r: CfResponse): Boolean =
+        r.status == 402 || r.errors.any { e -> BLOCK_WORDS.any { e.message.contains(it, ignoreCase = true) } }
+
+    private fun pickBoundary(bundle: WorkerBundle): String {
+        var n = 0
+        val text = bundle.moduleBytes.decodeToString()
+        while (true) {
+            val candidate = "----SameSameDeploy${n.toString().padStart(4, '0')}"
+            if (!text.contains(candidate)) return candidate
+            n++
+        }
+    }
+
+    companion object {
+        const val SETUP_CODE_BINDING = "SETUP_CODE"
+        const val VERSION_BINDING = "CLOUD_VERSION"
+        private val BLOCK_WORDS = listOf("payment", "verify your email", "email verification", "billing", "subscription")
+    }
+}

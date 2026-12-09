@@ -1,0 +1,11 @@
+# Standalone spike build (not wired into the root settings.gradle.kts). Same versions as the root catalog.
+[versions]
+kotlin = "2.4.21"
+kotlinxSerialization = "1.11.0"
+
+[libraries]
+kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
+kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
+
+[plugins]
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
