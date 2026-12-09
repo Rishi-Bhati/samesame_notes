@@ -74,7 +74,28 @@ class DefaultNoteRepository @Inject constructor(
     private val previewRenderer: org.samesame.notes.core.export.NotePreviewRenderer = PlatformDefaults.previewRenderer,
     /** Opens PDFs for "Import PDF" (Android: `PdfRenderer`); the platform's default unless the root binds another. */
     private val pdfPages: org.samesame.notes.core.data.pdf.PdfPageSourceFactory = PlatformDefaults.pdfPages,
+    /** Reads PDF page text for search (Android: PdfBox); the platform's default unless the root binds another. */
+    pdfText: org.samesame.notes.core.data.pdf.PdfPageTextReader = PlatformDefaults.pdfText,
 ) : NoteRepository {
+
+    /** PDF page text in `note_search.body` (0.5.0 phase 4.3), cached by media hash across saves. */
+    private val pdfSearch = org.samesame.notes.core.data.pdf.PdfSearchIndexer(pdfText)
+
+    /**
+     * The search body of an unlocked note: [text] (its markdown or rich text by default) and the text of its PDF pages.
+     * Never call it for a locked note (their body stays out of search). A PDF that can't be read only adds nothing.
+     */
+    private suspend fun searchBody(id: String, doc: NoteDocument, text: String = doc.markdown?.content ?: doc.body.plainText()): String {
+        val pdf = try {
+            pdfSearch.text(doc) { path -> documents.mediaFile(id, path) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log.log(Level.WARNING, "PDF text not indexed", e)
+            ""
+        }
+        return org.samesame.notes.core.data.pdf.searchBodyOf(text, pdf)
+    }
 
     override fun isOnWidget(ids: List<NoteId>): Boolean = widgetPins != null && ids.any { widgetPins.isPinned(it) }
 
@@ -256,8 +277,7 @@ class DefaultNoteRepository @Inject constructor(
         // Index the whole text, not the 300-character preview the copied row carries.
         val full = runCatching { documents.readDocument(newId) }.getOrNull()
         if (full != null) {
-            val plain = full.markdown?.content ?: full.body.plainText()
-            searchDao.replace(NoteSearchEntity(noteId = newId, title = source.title, body = plain, inkText = ""))
+            searchDao.replace(NoteSearchEntity(noteId = newId, title = source.title, body = searchBody(newId, full), inkText = ""))
         } else {
             reindex(newId)
         }
@@ -463,7 +483,7 @@ class DefaultNoteRepository @Inject constructor(
                 isDirty = true,
             ),
         )
-        searchDao.replace(NoteSearchEntity(noteId = id, title = bundle.title, body = plain, inkText = ""))
+        searchDao.replace(NoteSearchEntity(noteId = id, title = bundle.title, body = searchBody(id, bundle.document, plain), inkText = ""))
         fileRefs?.let { runCatching { it.replaceNoteRefs(NoteId(id), org.samesame.notes.core.model.files.NoteFileRefs.of(bundle.document)) } }
         bundle.viewState?.let {
             viewStateDao.upsert(NoteViewStateEntity(id, it.pageIndex, it.offsetInPage, it.zoom))
@@ -697,7 +717,7 @@ class DefaultNoteRepository @Inject constructor(
                 trashedAt = null, isDirty = true,
             ),
         )
-        searchDao.replace(NoteSearchEntity(noteId = id, title = document.title, body = "", inkText = ""))
+        searchDao.replace(NoteSearchEntity(noteId = id, title = document.title, body = searchBody(id, document, ""), inkText = ""))
         return NoteId(id)
     }
 
@@ -751,7 +771,7 @@ class DefaultNoteRepository @Inject constructor(
                 isDirty = true,
             ),
         )
-        searchDao.replace(NoteSearchEntity(noteId = doc.id, title = doc.title, body = plain, inkText = ""))
+        searchDao.replace(NoteSearchEntity(noteId = doc.id, title = doc.title, body = searchBody(doc.id, doc, plain), inkText = ""))
         fileRefs?.let { runCatching { it.replaceNoteRefs(NoteId(doc.id), noteFileRefs(doc.id, doc)) } }
         legacyViewState?.let {
             viewStateDao.upsert(NoteViewStateEntity(doc.id, it.pageIndex, it.offsetInPage, it.zoom))
@@ -810,7 +830,7 @@ class DefaultNoteRepository @Inject constructor(
         val (done, total) = checklistCounts(doc.body)
         noteDao.updatePreview(id.value, plain.take(PREVIEW_LENGTH), done, total, now)
         searchDao.replace(
-            NoteSearchEntity(noteId = id.value, title = doc.title, body = plain, inkText = ""),
+            NoteSearchEntity(noteId = id.value, title = doc.title, body = searchBody(id.value, doc, plain), inkText = ""),
         )
     }
 
@@ -1053,7 +1073,7 @@ class DefaultNoteRepository @Inject constructor(
                 isDirty = true,
             ),
         )
-        searchDao.replace(NoteSearchEntity(noteId = id.value, title = doc.title, body = if (locked) "" else plain, inkText = ""))
+        searchDao.replace(NoteSearchEntity(noteId = id.value, title = doc.title, body = if (locked) "" else searchBody(id.value, doc, plain), inkText = ""))
         previewFailures.forget(id.value)
         previewCache?.forget(id.value)
         pagePictureIds.remove(id.value)
@@ -1101,7 +1121,7 @@ class DefaultNoteRepository @Inject constructor(
                 noteDao.setLocked(id.value, false, title = doc.title, preview = plain.take(PREVIEW_LENGTH), done = done, total = total)
                 // A marker left by a render that died while the note was unlocked must not block the fresh preview.
                 previewFailures.forget(id.value)
-                searchDao.replace(NoteSearchEntity(noteId = id.value, title = doc.title, body = plain, inkText = ""))
+                searchDao.replace(NoteSearchEntity(noteId = id.value, title = doc.title, body = searchBody(id.value, doc, plain), inkText = ""))
             } }
         } finally {
             master.fill(0)
@@ -1154,7 +1174,10 @@ class DefaultNoteRepository @Inject constructor(
             NoteSearchEntity(
                 noteId = noteId,
                 title = title ?: note.title,
-                body = body ?: note.previewText,
+                // The whole text (and PDF page text) from the bundle; the 300-character preview only if it can't be read.
+                body = body ?: runCatching { searchBody(noteId, currentDocument(noteId)) }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    .getOrDefault(note.previewText),
                 inkText = "", // TODO: filled by the handwriting recognition worker.
             ),
         )

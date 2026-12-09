@@ -178,7 +178,12 @@ object Limits {
     const val PDF_TEXT_CACHE_MAX_PAGES = 100
     /** Outline levels read; deeper entries are dropped so a hostile file cannot blow the stack. */
     const val PDF_MAX_OUTLINE_DEPTH = 10
-    /** Wrong-password tries in the unlock dialog before it closes. */
+    /** Outline entries read in total (a looping or huge outline stops here). */
+    const val PDF_MAX_OUTLINE_ITEMS = 2_000
+    /**
+     * Wrong-password tries in the unlock dialog before it closes. Unused since 4.3: the reference dialog lets the user
+     * try again until they cancel, and so does ours.
+     */
     const val PDF_PASSWORD_MAX_ATTEMPTS = 5
     /** In-note PDF search stops after this many hits. */
     const val PDF_SEARCH_MAX_MATCHES = 1000
@@ -192,6 +197,12 @@ object Limits {
     const val PDF_SCRATCH_MEMORY_BYTES = 8L * 1024 * 1024
     /** Vector PDF export gives up after this long. */
     const val PDF_VECTOR_EXPORT_TIMEOUT_MS = 60_000L
+    /** Characters of PDF page text one note adds to the search index (the rest of a huge PDF is not searchable). */
+    const val PDF_SEARCH_INDEX_MAX_CHARS = 1_000_000
+    /** Characters of extracted PDF page text kept in memory across notes, so autosaves don't re-read the file. */
+    const val PDF_SEARCH_TEXT_CACHE_MAX_CHARS = 4_000_000
+    /** Longest password the PDF unlock dialog takes (as in the reference). */
+    const val PDF_PASSWORD_MAX_LENGTH = 32
 
     // Save options for files opened with the app (0.4.0)
     /** Pixels one picture keeps when pictures are saved as a PDF (an A4 page at 300 dpi); larger ones are downsampled. */
