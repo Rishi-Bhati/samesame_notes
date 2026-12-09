@@ -17,6 +17,8 @@ dependencies {
     implementation(projects.core.export)
     implementation(projects.core.files)
     implementation(projects.core.security)
+    // Composition root: picks the Argon2id implementation for backup passwords (swap = this line + the binding).
+    implementation(projects.core.backupCryptoBc)
     implementation(projects.platform.android)
     implementation(libs.kotlinx.coroutines.android)
     // BackupWorkerEntryPoint extends BackupWorker.Deps, nested in a CoroutineWorker.

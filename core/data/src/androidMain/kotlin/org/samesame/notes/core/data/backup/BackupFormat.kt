@@ -10,6 +10,13 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 const val BACKUP_FORMAT_VERSION = 1
+/** Encrypted backups: same layout, every file in the chunked AES-GCM format (`core:backup-crypto`), manifest included. */
+const val BACKUP_FORMAT_ENCRYPTED = 2
+/** Value of the manifest's `encryption` field. */
+const val BACKUP_ENCRYPTION_ID = "aes-256-gcm-chunked-v1"
+
+/** Formats this version can restore: 1 (plain, 0.3.2 on) and 2 (encrypted). */
+fun isSupportedBackupFormat(version: Int): Boolean = version == BACKUP_FORMAT_VERSION || version == BACKUP_FORMAT_ENCRYPTED
 const val BACKUP_FOLDER_PREFIX = "SameSame backup "
 const val BACKUP_PARTIAL_SUFFIX = ".partial"
 const val BACKUP_MANIFEST_FILE = "manifest.json"
@@ -124,12 +131,15 @@ data class BackupManifest(
     val createdTime: Long,
     val notes: List<BackupNoteEntry>,
     val libraryFiles: List<BackupLibraryFileEntry>,
+    /** [BACKUP_ENCRYPTION_ID] for an encrypted backup (the manifest itself is then encrypted), else null. */
+    val encryption: String? = null,
 ) {
     fun toJson(): String {
         val root = JSONObject()
         root.put("formatVersion", formatVersion)
         root.put("appVersion", appVersion)
         root.put("createdTime", createdTime)
+        root.putOpt("encryption", encryption)
         val notesArr = JSONArray()
         for (n in notes) {
             val o = JSONObject()
@@ -230,6 +240,7 @@ data class BackupManifest(
                 createdTime = root.optLong("createdTime", 0L),
                 notes = notes,
                 libraryFiles = libs,
+                encryption = if (root.has("encryption") && !root.isNull("encryption")) root.optString("encryption") else null,
             )
         }
     }

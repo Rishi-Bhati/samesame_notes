@@ -44,6 +44,15 @@ data class AppSettings(
     val backupLastNoteCount: Int? = null,
     /** Error of the last backup attempt, or null when it succeeded or none ran yet. */
     val backupLastError: String? = null,
+    /**
+     * Encrypt backups. Null = not decided yet: a folder that was set up before encryption existed stays unencrypted,
+     * a new setup starts with it on (the Backup page decides when the folder is first chosen).
+     */
+    val backupEncrypt: Boolean? = null,
+    /** The backup password is the locked-notes password, so changing that one rewraps the backup key. */
+    val backupUsesLockPassword: Boolean = false,
+    /** The locked-notes password changed to one too short for a backup; backups still open with the old password. */
+    val backupLockPasswordLapsed: Boolean = false,
     /** "Markdown editing": how Markdown opens in the text editor when the document has no choice of its own. */
     val markdownEditMode: MarkdownEditMode = MarkdownEditMode.Live,
 )
