@@ -204,8 +204,16 @@ class NotesViewModel @Inject constructor(
         ::Pair,
     )
 
-    /** One count query for both drawer badges: no full-catalog fetch, mapping or sorting. */
-    private val counts = notes.observeNoteCounts()
+    /**
+     * One count query for both drawer badges: no full-catalog fetch, mapping or sorting. When locked notes are
+     * hidden from All notes, its badge leaves them out too, so the badge matches the list.
+     */
+    private val counts = combine(
+        notes.observeNoteCounts(),
+        appSettings?.settings?.map { it.hideLockedNotes } ?: flowOf(false),
+    ) { counts, hideLocked ->
+        if (hideLocked) counts.copy(allCount = counts.allCount - counts.lockedCount) else counts
+    }
 
     private val selectionState = combine(selecting, selection, folderSelection) { selecting, notes, folders ->
         Triple(selecting, notes, folders)

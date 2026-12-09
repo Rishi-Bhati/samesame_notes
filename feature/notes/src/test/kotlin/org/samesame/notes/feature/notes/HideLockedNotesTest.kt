@@ -94,6 +94,7 @@ class HideLockedNotesTest {
         advanceUntilIdle()
 
         assertThat(vm.uiState.value.notes.map { it.id.value }).containsExactly("unlocked", "secret")
+        assertThat(vm.uiState.value.allNotesCount).isEqualTo(2)
         job.cancel()
     }
 
@@ -105,6 +106,9 @@ class HideLockedNotesTest {
         advanceUntilIdle()
 
         assertThat(vm.uiState.value.notes.map { it.id.value }).containsExactly("unlocked")
+        // The drawer badge matches the list.
+        assertThat(vm.uiState.value.allNotesCount).isEqualTo(1)
+        assertThat(vm.uiState.value.lockedCount).isEqualTo(1)
         job.cancel()
     }
 
