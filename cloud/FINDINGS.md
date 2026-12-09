@@ -1,129 +1,134 @@
-# C0-a Spike Findings: SameSame Cloud Server Prototype
+# C0-a: SameSame Cloud Server Prototype — Findings
 
-**Verdict: GO (with 3 targeted protocol/billing optimizations before C2).**
+## Verdict
 
-The architecture in `cloud-and-web.md` sections 3 and 5 works cleanly end-to-end. A single TypeScript Cloudflare Worker + two SQLite-backed Durable Object classes (`VaultDO`, `NoteRoomDO`) using the WebSocket Hibernation API passed all functional tests, delivered sub-40 ms local save-sync and sub-4 ms local live-relay latencies, interoped with a standalone Kotlin/JVM client using generated protocol types, and survived a full process kill/restart under standalone `workerd` with local disk storage.
+**PASS.** The architecture in `docs/architecture/cloud-and-web.md` (sections 3 and 5) — a TypeScript Cloudflare Worker routing to SQLite-backed `VaultDO` (1 per account) and `NoteRoomDO` (1 per note) with WebSocket Hibernation, zero server-side decryption, and a single JSON Schema wire protocol — works end-to-end across TypeScript, Kotlin/JVM, and standalone `workerd` on local disk.
 
----
+## What Was Built
 
-## 1. What Was Built
+- **`cloud/protocol/`**: Single-source-of-truth JSON Schema (Draft 2020-12) in `schema/samesame-cloud.schema.json`, deterministic codegen (`scripts/codegen.mjs`) generating `generated/ts/protocol.ts` and `generated/kotlin/CloudProtocol.kt`, plus `vectors/contract-vectors.json`.
+- **`cloud/worker/`**:
+  - Worker router (`src/index.ts`): `/api/*`, `/ws/vault`, `/ws/note/:id`, `/api/health`, and static `/` placeholder.
+  - `VaultDO` (`src/do/VaultDO.ts`): device registry, one-time pairing codes + bootstrap setup code, encrypted catalog change log with monotonic server sequence numbers and cursors, chunked encrypted blobs stored in DO SQLite, and `"note_changed"` / `"catalog_changed"` WebSocket fan-out via the WebSocket Hibernation API.
+  - `NoteRoomDO` (`src/do/NoteRoomDO.ts`): per-note encrypted update log with compare-and-swap (`expectedBaseSeq`), encrypted snapshot upload + compaction (dropping updates older than the snapshot), live op relay, and ephemeral presence over Hibernated WebSockets.
+  - `wrangler.jsonc`: `name: "samesame-cloud-dev"`, `workers_dev: false`, `preview_urls: false`, `new_sqlite_classes: ["VaultDO", "NoteRoomDO"]`.
+  - Test suite (`test/cloud-server.spec.ts`): **8/8 passing** in **285 ms** under `vitest` + `@cloudflare/vitest-pool-workers` (pairing, cursor push/pull, CAS ordering, snapshot compaction, chunked blob round-trip, two-device `"changed"` push, hibernation resume, and auth rejection).
+- **`cloud/client/`**: Client-side WebCrypto E2E library (`src/crypto.ts`, `src/client.ts`) using AES-256-GCM (with `AAD = noteId` / `"catalog"` / `blobId`), HKDF-SHA-256 subkey derivation, and HMAC-SHA-256 keyed blob IDs.
+- **`spikes/cloud-client-jvm/`**: Standalone Kotlin/JVM Gradle module (not wired into root `settings.gradle.kts`) compiling directly against `cloud/protocol/generated/kotlin/CloudProtocol.kt`. Verified against local `wrangler dev` on both bootstrap pairing and one-time pairing code issued by a TypeScript host, encrypting with `AES/GCM/NoPadding` (`AAD = noteId`), pushing, pulling, and decrypting byte-for-byte.
 
-- **`cloud/protocol/`**: Single-source-of-truth JSON Schema Draft 2020-12 (`schema/samesame-cloud.schema.json`) covering device pairing, catalog push/pull with cursors & CAS, note update push/pull, snapshot compaction, chunked keyed-hash blobs, `/ws/vault` change notifications, and `/ws/note/:id` live ops & presence. Zero-dependency `scripts/codegen.mjs` deterministically generates both `generated/ts/protocol.ts` and `generated/kotlin/CloudProtocol.kt` (`@Serializable` `kotlinx.serialization` data classes).
-- **`cloud/worker/`**: Modular Cloudflare Worker router (`src/index.ts`), `VaultDO` (`src/do/VaultDO.ts`), `NoteRoomDO` (`src/do/NoteRoomDO.ts`), WebCrypto token/code utilities (`src/crypto/token.ts`), and `wrangler.jsonc` (`name: samesame-cloud-dev`, `workers_dev: false`, `preview_urls: false`, `new_sqlite_classes`). The server never decrypts note or catalog payloads; it stores only IDs, monotonic sequence numbers, sizes, timestamps, and ciphertext.
-- **`cloud/worker/test/cloud-server.spec.ts`**: 8/8 Vitest + `@cloudflare/vitest-pool-workers` integration tests passing in **285 ms** (static `/`, `/api/health`, auth/revocation rejects, one-time pairing codes, catalog cursors + CAS `409`, note update idempotency + CAS + snapshot compaction, chunked blob round-trip + keyed-hash deduplication, `/ws/vault` `note_changed` fan-out, `/ws/note/:id` live op/presence relay + hibernation attachments).
-- **`cloud/client/` & `cloud/scripts/`**: WebCrypto AES-256-GCM + HKDF-SHA-256 + HMAC-SHA256 TypeScript client library (`client/src/`), plus automated scripts for latency benchmarking (`bench-latency.mjs`), active-hour billing simulation (`sim-billing.mjs`), and standalone `workerd` persistence (`test-workerd.mjs`).
-- **`spikes/cloud-client-jvm/`**: Standalone Gradle Kotlin/JVM client (not wired into root `settings.gradle.kts`) compiling `cloud/protocol/generated/kotlin/CloudProtocol.kt` directly with Kotlin 2.4.21 + `kotlinx-serialization-json:1.11.0`, pairing with local `wrangler dev`, encrypting a note update with `AES/GCM/NoPadding` (12-byte IV, 128-bit tag, AAD = `noteId`), pushing, pulling, and decrypting byte-for-byte.
+## Wire Protocol Choice & Recommendation
 
----
+**Recommendation: Keep JSON Schema (Draft 2020-12) with codegen to TypeScript and Kotlin (`kotlinx.serialization`).**
 
-## 2. Protocol Format Recommendation
+- **Payload dominance**: 90–99% of transmitted bytes are opaque E2E ciphertext or raw binary blob chunks (`application/octet-stream`). Switching envelope fields (`seq`, `noteId`, `nonce`, `serverTime`) to Protobuf saves only ~30–60 bytes per message.
+- **Zero native toolchain overhead**: SameSame targets 4 runtimes (Workers TS, Android Kotlin, Compose Desktop JVM, Compose Web/Wasm). JSON Schema requires no `protoc` binary, no Wire/Protobuf Gradle plugin, and no binary parser bloat in Wasm.
+- **Proven interop**: `codegen.mjs` emits both `protocol.ts` and `CloudProtocol.kt`, verified live between TS Worker/client and Kotlin/JVM client.
 
-**Recommendation: Keep JSON Schema (Draft 2020-12) + lightweight TS/Kotlin codegen.**
+## Measured Latency (Local `wrangler dev`, 200 Runs Each)
 
-Why JSON Schema beat Protobuf for SameSame Cloud:
-1. **Payload dominance**: 90–99% of synced bytes are opaque E2E ciphertext (base64url AES-256-GCM) or raw binary blob chunks (`PUT /api/blobs/:id/chunks/:idx` uses `application/octet-stream`, not JSON). Protobuf framing would save ~30–60 bytes per envelope (~2–4% of a typical stroke batch).
-2. **Zero native toolchain across 4 targets**: SameSame targets TypeScript Workers, Android (Kotlin), Compose Desktop (JVM), and Compose Web (Kotlin/Wasm). JSON Schema needs no `protoc` binary, no Gradle protobuf/Wire plugin, and no extra Wasm parser runtime.
-3. **Proven cross-language codegen**: `cloud/protocol/scripts/codegen.mjs` (165 lines, zero npm deps) generated `CloudProtocol.kt`, which compiled cleanly and interoped live with the TS Worker in `spikes/cloud-client-jvm/`.
+Measured via `npm run bench` (`cloud/scripts/bench-latency.mjs`) on loopback `127.0.0.1` against local `wrangler dev`:
 
-For C2, extend `codegen.mjs` with a CI drift check (`npm run codegen && git diff --exit-code`) and a shared contract-vector test suite run by both Vitest and JUnit.
+| Path | Runs | Min | p50 | p95 | p99 | Max | Plan Target |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Save-sync A → B (encrypt + push + `VaultDO` WS notify + pull + decrypt) | 200 | 14.79 ms | **38.95 ms** | **61.73 ms** | 68.19 ms | 76.11 ms | p50 < 3 s |
+| Live relay persisted op A → B (encrypt + WS send + SQLite write + broadcast + decrypt) | 200 | — | **3.64 ms** | **10.46 ms** | 18.59 ms | — | < 300 ms |
+| Live presence ephemeral A → B (encrypt + WS send + broadcast + decrypt) | 200 | — | **2.44 ms** | **7.07 ms** | 9.18 ms | — | < 300 ms |
 
----
+Server/DO processing overhead is well under 50 ms at p95 for full save-sync and ~10 ms at p95 for live relay, leaving generous margin for real-world WAN RTT.
 
-## 3. Local Latency Measurements (`wrangler dev --local`, 200 runs each)
+## Billing Model & Capacity Estimate
 
-Executed with `npm run bench` (`cloud/scripts/bench-latency.mjs`) on local `wrangler dev` (two paired devices, full AES-256-GCM encrypt on Device A and decrypt on Device B, realistic ~1.4 KB save batch / ~600 B stroke-end op):
+### Scripted Active User-Hour (`npm run sim:billing`)
 
-| Path | Runs | Min | p50 | p95 | p99 | Max | Mean | Plan Target |
-|---|---:|---:|---:|---:|---:|---:|---:|---|
-| **Save-sync A -> B** (encrypt + HTTP push + DO SQLite write + `/ws/vault` notify + HTTP pull + decrypt) | 200 | 14.79 ms | **38.95 ms** | **61.73 ms** | 68.19 ms | 76.11 ms | 37.95 ms | < 3,000 ms (0.5.0) |
-| **Live relay (persisted stroke-end op) A -> B** (encrypt + WS send + DO SQLite write + WS broadcast + decrypt) | 200 | 1.49 ms | **3.64 ms** | **10.46 ms** | 18.59 ms | 43.61 ms | 4.72 ms | < 300 ms (0.6.0) |
-| **Live presence (ephemeral, unpersisted) A -> B** (encrypt + WS send + WS broadcast + decrypt) | 200 | 1.21 ms | **2.44 ms** | **7.07 ms** | 9.18 ms | 31.98 ms | 3.39 ms | < 300 ms (0.6.0) |
+Workload simulated in `cloud/scripts/sim-billing.mjs` (excluding one-time device pairing):
+- 2 devices connected to `/ws/vault`
+- 50 min solo editing: 100 save syncs (~every 30 s, Device A push → `VaultDO` WS notify → Device B pull)
+- 10 encrypted catalog updates + pulls
+- 2 encrypted snapshot compactions
+- 1 × 128 KB encrypted blob upload (chunked at 64 KB) + download
+- 10 min live drawing on `/ws/note/:id`: 150 stroke-end persisted ops (15/min), 600 throttled presence frames (1 Hz), 20 keepalive pings
 
-Server overhead is negligible relative to real-world WAN RTT (~40–120 ms), leaving massive margin under both the 3 s save-sync target and the 300 ms live-sync target.
+### Measured Counts per Active User-Hour
 
----
+| Metric | Current Prototype | Optimized Design\* | Notes |
+|---|---:|---:|---|
+| Worker HTTP + WS-upgrade requests | 231 | 231 | Unchanged |
+| Incoming WS messages (raw) | 770 | 770 | Outgoing WS messages are free |
+| Billed WS requests (20:1 ratio) | 39 | 39 | `ceil(770 / 20)` (**verify**) |
+| Total billed DO requests | **724** | **390** | HTTP DO calls + billed WS reqs |
+| Estimated DO active duration (Hibernation) | **~225 GB-s** | **~225 GB-s** (or ~90 GB-s lighter) | 128 MB (0.125 GB) × active + grace windows |
+| Measured SQLite storage (1 active hr) | **294,912 B** | **294,912 B** | 196,608 B `VaultDO` (incl. 128 KB blob) + 98,304 B `NoteRoomDO` |
 
-## 4. Active User-Hour Billing Model & Tier Capacity
+\*Optimized design: (1) stateless HMAC/JWT device tokens verified in the Worker instead of calling `VaultDO` to validate auth on every `NoteRoomDO` route, and (2) debouncing/coalescing `NoteRoomDO → VaultDO` notifications (every 30 s instead of per stroke) during active live rooms.
 
-Executed with `npm run sim:billing` (`cloud/scripts/sim-billing.mjs`) against local `wrangler dev`:
-- **Scripted active hour**: 2 devices connected to `/ws/vault`; 50 min solo editing (100 save syncs at 1 per 30 s, 10 catalog updates, 2 snapshot compactions, 1 x 128 KB chunked image blob); plus 10 min live drawing (2 devices in `/ws/note/:id`, 150 stroke-end persisted ops, 600 throttled 1 Hz presence messages, 20 keepalive pings).
-- **Cloudflare pricing parameters** (from Cloudflare Workers & Durable Objects pricing docs — `developers.cloudflare.com/durable-objects/platform/pricing/` — **verify before launch**):
-  - Incoming WebSocket messages billed at **20:1** (20 incoming WS messages = 1 billed DO request); outgoing WS broadcasts are free.
-  - **Free tier (daily)**: 100,000 Worker reqs/day, 100,000 DO reqs/day, 13,000 DO GB-s/day, 5 GB SQLite storage total.
-  - **Workers Paid ($5/mo base)**: 10M Worker reqs, 1M DO reqs, 400k DO GB-s, 5 GB SQLite storage; overages $0.30/M Worker reqs, $0.15/M DO reqs, $12.50/M GB-s, $0.20/GB-mo storage.
+### Free-Tier Daily Active Users (DAU) Estimate
 
-### Measured Active-Hour Counts & Storage
+Pricing & quota constants from Cloudflare docs — **verify** against:
+- `https://developers.cloudflare.com/durable-objects/platform/pricing/` (**verify**: 20:1 incoming WS billing ratio, 100k DO reqs/day free, 13,000 GB-s/day free, 5 GB SQLite storage free)
+- `https://developers.cloudflare.com/workers/platform/pricing/` (**verify**: 100k Worker reqs/day free; Paid `$5/mo` includes 10M Worker reqs, 1M DO reqs, 400k GB-s, 5 GB storage; overages `$0.30/M` Worker reqs, `$0.15/M` DO reqs, `$12.50/M` GB-s, `$0.20/GB-mo` storage)
 
-| Metric | Current Prototype | With C2 Optimizations* |
-|---|---:|---:|
-| Worker HTTP + WS upgrade requests | 231 | 231 |
-| DO HTTP requests (incl. subrequests) | 685 | 351 |
-| DO incoming WS messages (raw -> billed @ 20:1) | 770 -> 39 | 770 -> 39 |
-| DO outgoing WS messages (free) | 1,030 | 1,030 |
-| **Total billed DO requests / active hour** | **724** | **390** |
-| **Measured SQLite storage** (`VaultDO` + `NoteRoomDO`) | **294,912 B** (196.6 KB + 98.3 KB) | **294,912 B** |
+Assuming **1 DAU = 1 scripted active hour/day**:
 
-*\*C2 optimizations: (1) stateless HMAC/JWT device tokens verified in Worker (eliminates `VaultDO` `/internal/auth/verify` on every note request), and (2) debouncing `NoteRoomDO -> VaultDO` `note_changed` notifications to once every 30 s during an active live room session.*
+| Free-Tier Dimension | Daily Cap (**verify**) | Per Active Hour | Max DAU |
+|---|---:|---:|---:|
+| Worker requests | 100,000 | 231 | 432 DAU |
+| DO requests (current) | 100,000 | 724 | 138 DAU |
+| DO requests (optimized) | 100,000 | 390 | 256 DAU |
+| DO duration (conservative) | 13,000 GB-s | 225 GB-s | **57 DAU (bottleneck)** |
+| DO duration (lighter solo / ~90 GB-s) | 13,000 GB-s | 90 GB-s | ~144 DAU |
+| SQLite storage (50 MB avg/user) | 5 GB | — | ~100 total users |
 
-### DO Duration (GB-s) with WebSocket Hibernation — Critical Finding
+**Free-tier takeaway**: **~57 heavy DAU** (1 full active hour/day including 10 min of 1 Hz live presence) or **~100–140 typical solo DAU** fit on the free tier. **DO duration (GB-s)** is the binding bottleneck, not request count.
 
-Each DO instance allocates 128 MB (0.125 GB). With the WebSocket Hibernation API, Cloudflare bills duration during active JS execution (~5–20 ms per WS message) plus an eviction grace window (~10 s) after HTTP `fetch()` wakeups:
-- **Conservative upper bound (HTTP save-sync every 30 s + 10 min continuous 1 Hz presence)**: ~120 HTTP wake windows x 10 s x 0.125 GB + 600 s live x 0.125 GB = **~225 GB-s / active hour**.
-- **Hibernating-WS optimized bound (save-sync sent over the already-open hibernatable WS + presence at 0.5 Hz or only on pointer move)**: ~15–40 GB-s / active hour.
+### Workers Paid Cost per 1,000 DAU (Monthly)
 
-### Capacity & Cost Summary (Assuming 1 DAU = 1 active hour/day, 50 MB avg storage/user)
+Assumptions: 1,000 DAU × 1 active hour/day × 30 days (30,000 active hours/month), 50 MB avg stored per user (50 GB total):
 
-| Tier / Scenario | Bottleneck | Capacity / Cost |
-|---|---|---|
-| **Self-hosted Free Tier (1 user)** | None (< 2% of daily caps) | **Comfortably free** (~724 DO reqs vs 100,000/day cap; ~225 GB-s vs 13,000/day cap) |
-| **Hosted Free Tier (shared)** — current prototype (conservative GB-s) | DO Duration (13k GB-s/day) | **~57 DAU** (138 DAU by DO reqs, 432 DAU by Worker reqs) |
-| **Hosted Free Tier (shared)** — with C2 optimizations + WS save-sync (~30 GB-s/hr) | DO Requests (100k/day) | **~256 DAU** (433 DAU by GB-s, 432 DAU by Worker reqs) |
-| **Workers Paid ($5/mo) @ 1,000 DAU** — current conservative GB-s (6.75M GB-s/mo) | DO Duration ($79.38/mo) | **~$96.48 / mo** ($5 base + $3.11 DO reqs + $79.38 GB-s + $9.00 storage) |
-| **Workers Paid ($5/mo) @ 1,000 DAU** — with C2 optimizations + WS save-sync (0.9M GB-s/mo) | Storage ($9/mo) + GB-s ($6.25/mo) | **~$21.85 / mo** ($5 base + $1.60 DO reqs + $6.25 GB-s + $9.00 storage) |
+| Component | Monthly Volume | Current Design | Optimized Design |
+|---|---:|---:|---:|
+| Base plan | — | $5.00 | $5.00 |
+| Worker requests | 6.93M (≤ 10M incl.) | $0.00 | $0.00 |
+| DO requests | 21.72M / 11.70M | $3.11 | $1.60 |
+| DO duration (conservative 225 GB-s/hr) | 6.75M GB-s | $79.38 | $79.38 |
+| DO SQLite storage (50 GB) | 45 GB overage | $9.00 | $9.00 |
+| **Total / month (1,000 heavy DAU)** | | **$96.48** | **$94.98** |
 
-**Key takeaway**: DO duration (GB-s) dominates hosted cost at scale—not Worker requests and not DO request counts. Keeping save-sync and live ops on hibernatable WebSockets (avoiding HTTP 10 s eviction tails) cuts 1,000-DAU monthly cost by ~4.4x (~$96 -> ~$22/mo).
+- **Sensitivity**: 83% of the `$95/mo` figure is conservative DO duration (`6.75M GB-s`). For a more typical solo profile (~30 min/day, minimal 1 Hz presence, ~50 GB-s/day → 1.5M GB-s/mo), duration overage drops from `$79.38` to `$13.75`, bringing **1,000 DAU to ~$29/mo** (`~$0.03/DAU/mo`).
 
----
+## Standalone `workerd` Persistence Test
 
-## 5. Standalone `workerd` Persistence (No Docker, No Cloudflare Account)
+Verified via `npm run test:workerd` (`cloud/scripts/test-workerd.mjs`) with zero Docker and zero Cloudflare API calls:
 
-Executed with `npm run test:workerd` (`cloud/scripts/test-workerd.mjs`):
-1. Bundled `cloud/worker/src/index.ts` with `esbuild` into a **46.2 KB** single ESM file (`worker.mjs`).
-2. Launched `workerd serve --experimental config.capnp` with `durableObjectStorage = (localDisk = "do-disk")` and `enableSql = true` on both `VaultDO` and `NoteRoomDO`.
-3. Bootstrapped a device, pushed an encrypted catalog record, pushed an encrypted note update, and uploaded a 70,000-byte chunked encrypted blob (14 files written to `do-disk`).
-4. Terminated `workerd` with `SIGTERM`, started a fresh `workerd` process pointing at the same `do-disk` directory, and verified:
-   - Existing bearer token remained valid (`devices` SQLite table survived)
-   - Catalog record decrypted to `"Survives Restart"`
-   - Note update decrypted to `"Hello from before restart!"`
-   - 70,000-byte blob reassembled and decrypted byte-for-byte.
+- **Result**: **PASS**.
+- **Bundle**: `esbuild` compiles `cloud/worker/src/index.ts` to a single **46.2 KB** ESM file (`worker.mjs`).
+- **Persistence**: Running `workerd serve --experimental config.capnp` with `durableObjectStorage = (localDisk = "do-disk")` wrote 14 SQLite/disk files. After `SIGTERM` and a fresh `workerd` restart on the same directory, the device auth token, encrypted catalog record, encrypted note update, and 70 KB chunked blob all survived and decrypted byte-for-byte.
+- **Gotchas**:
+  1. Cap'n Proto `esModule = embed "worker.mjs"` requires a relative path (resolved against the config directory).
+  2. `durableObjectStorage = (localDisk = ...)` currently requires `--experimental`.
+  3. SQLite WAL mode requires a POSIX-compliant filesystem (ext4/xfs/btrfs); running `persist-to` or `localDisk` on NTFS/FUSE mounts can trigger `SQLITE_BUSY_RECOVERY`.
 
-### What a Self-Hosted Docker Image (C4) Will Need
-- Base image (`debian:bookworm-slim` or distroless glibc) containing the `workerd` Linux binary (`x86_64` + `arm64`), the bundled `worker.mjs` (46 KB), static web app assets, and a templated `config.capnp`.
-- A persistent volume mounted at `/data` for `durableObjectStorage = (localDisk = "/data")` (currently requires `--experimental` in `workerd`; re-check stability flag in C4).
-- An entrypoint script injecting `SETUP_CODE` (generated on first boot and printed to logs if unset) and `DEFAULT_ACCOUNT_ID` into `config.capnp`, forwarding `SIGTERM` cleanly to `workerd` so SQLite WAL flushes.
-- Reverse proxy (Caddy/Traefik/nginx) for TLS termination (WebCrypto requires HTTPS in browsers).
-- Backup guidance: snapshot `/data` (or SQLite `.backup`) while idle.
+### What a Self-Hosted Docker Image Would Need
 
----
+1. Slim Linux base image (`debian:bookworm-slim` or similar) with the pinned `workerd` binary.
+2. Pre-bundled `worker.mjs` + static Compose Web assets (served by the same Worker).
+3. Small entrypoint script that renders `config.capnp` from environment variables (`SETUP_CODE`, `PORT`, `DATA_DIR`, optional `ACCOUNT_MODE`).
+4. Persistent POSIX volume mounted at `/data` for `localDisk` DO storage (with backup instructions for SQLite snapshots).
+5. `HEALTHCHECK` against `GET /api/health` and a TLS reverse proxy (Caddy/Traefik) for HTTPS + WSS.
 
-## 6. Recommended Changes to `cloud-and-web.md` Before C2
+## Recommended Changes to `cloud-and-web.md`
 
-1. **Stateless signed device tokens for `NoteRoomDO` routes**: Issue short-lived HMAC-SHA256 / Ed25519 tokens (carrying `accountId`, `deviceId`, `vaultEpoch`, `exp`) verified in the Worker with zero DO hops, checking `VaultDO` only on token refresh/revocation. Cuts DO requests on note reads/writes nearly in half.
-2. **Route save-sync over hibernatable WebSockets when connected**: Instead of waking `NoteRoomDO` via HTTP `POST` every 30 s (incurring a ~10 s DO eviction grace window per wake), push save-sync updates over an open hibernatable WebSocket when available, falling back to HTTP for background Android `WorkManager` sync.
-3. **Coalesce `NoteRoomDO -> VaultDO` notifications during live editing**: Notify `VaultDO` at most once every 30 s (or when the room empties) during live sessions rather than on every stroke-end op.
-4. **Use `@cloudflare/vitest-plugin` in C2**: `@cloudflare/vitest-pool-workers@0.23.0` now emits a deprecation notice pointing to `@cloudflare/vitest-plugin` for Vitest 4.x.
+1. **Use stateless HMAC/JWT device tokens verified in the Worker** (short TTL + refresh via `VaultDO`, or a lightweight revocation version) instead of hitting `VaultDO` on every `NoteRoomDO` request. This cuts billed DO requests by **46%** (724 → 390/hr) and removes a serial DO hop from every note push/pull.
+2. **Coalesce `NoteRoomDO → VaultDO` change notifications** during active live rooms (debounce every 15–30 s or on room idle/close) instead of notifying `VaultDO` on every live stroke.
+3. **Treat DO GB-s duration as the primary cost metric**: enforce presence only when 2+ peers are connected, prefer event-driven pointer updates over fixed-rate 1 Hz heartbeats, and measure real GB-s on Cloudflare's dashboard during coordinator staging to verify actual hibernation eviction grace times.
+4. **Keep `BlobStore` pluggable (VaultDO SQLite vs R2)**: VaultDO SQLite chunking is ideal for zero-card self-hosting and small vaults, but at scale R2 (`$0.015/GB-mo`, **verify**) is ~13× cheaper than DO SQLite storage (`$0.20/GB-mo`) and keeps `VaultDO` databases small.
 
----
+## Risks & What the Next Phase Should Keep
 
-## 7. Risks & What C2 Should Keep
-
-**Risks**:
-- Cloudflare DO SQLite storage per-object limit (currently 10 GB per DO — verify) and account free-tier total (5 GB) mean heavy PDF/media users will eventually need the planned R2 / Google Drive blob offload.
-- `workerd`'s `localDisk` DO storage still sits behind `--experimental`; verify WAL crash-safety under `SIGKILL` (power loss) before shipping the Docker image in C4.
-- Pricing numbers in section 4 must be re-verified against live Cloudflare pricing pages before opening hosted sign-ups in C5.
-
-**Keep for C2**:
-- `cloud/protocol/schema/samesame-cloud.schema.json` and `cloud/protocol/scripts/codegen.mjs` (extend with share-token & key-backup messages).
-- `cloud/worker/src/do/VaultDO.ts` and `NoteRoomDO.ts` SQLite schemas, CAS transaction patterns, snapshot compaction, chunked blob store, and WebSocket Hibernation handlers.
-- `cloud/client/src/crypto.ts` HKDF + AES-256-GCM + AAD + keyed-hash blob ID design (mirror in Kotlin `sync:core`).
-- `cloud/scripts/test-workerd.mjs` as a CI regression test for self-hosted durability.
+- **Risks**:
+  - Real-world Cloudflare DO hibernation grace duration may differ from the 10 s assumption in `sim-billing.mjs` (verify in staging metrics once deployed).
+  - `workerd` `localDisk` DO storage is behind `--experimental`; pin tested `workerd` versions in self-host releases and test upgrades before cutting tags.
+  - Stateless device tokens introduce a revocation window unless paired with short TTLs or a cached revocation check.
+- **Keep for next phase**:
+  - `cloud/protocol/` (JSON Schema, `codegen.mjs`, generated TS & Kotlin types, contract vectors).
+  - `cloud/worker/` (`VaultDO`, `NoteRoomDO`, Hibernation WS lifecycle, `wrangler.jsonc` structure, and the `vitest-pool-workers` test suite).
+  - `cloud/client/src/crypto.ts` (HKDF subkey derivation, AES-256-GCM AAD conventions, HMAC-SHA-256 keyed blob IDs) and `cloud/scripts/test-workerd.mjs`.
