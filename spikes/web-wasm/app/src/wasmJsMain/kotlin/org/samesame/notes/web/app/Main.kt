@@ -88,7 +88,10 @@ fun App() {
                 }
                 when (tab) {
                     0 -> ViewerScreen(note, error, dark)
-                    1 -> DrawScreen(initialStrokes = hash.substringAfter("draw-", "0").toIntOrNull() ?: 0)
+                    1 -> DrawScreen(
+                        initialStrokes = hash.substringAfter("draw-", "0").substringBefore('-').toIntOrNull() ?: 0,
+                        initialCache = !hash.endsWith("-nocache"),
+                    )
                     2 -> TextScreen()
                     3 -> StorageScreen(store)
                 }

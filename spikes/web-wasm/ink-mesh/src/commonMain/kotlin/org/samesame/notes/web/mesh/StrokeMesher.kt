@@ -27,11 +27,47 @@ interface StrokeMesher {
 
 /**
  * Stamp-and-hull sweep, the model androidx.ink uses: the tip shape (rounded rectangle, rotated, sized by pressure and
- * tapers) is placed at every input and each consecutive pair is joined by the convex hull of the two tips. Not done
- * (vs libink): input smoothing/upsampling, speed-based thinning, per-vertex pencil opacity.
+ * tapers) is placed at every input and each consecutive pair is joined by the convex hull of the two tips. Sparse
+ * inputs are first resampled along a B-spline (libink models a smooth path between inputs, so straight joins look
+ * angular). Not done (vs libink): its spring-model smoothing, speed-based thinning, per-vertex pencil opacity.
  */
-class HullStrokeMesher(private val roundSegments: Int = 12) : StrokeMesher {
-    override fun mesh(inputs: StrokeInputs, style: PenStyle, brushSize: Float): StrokeOutline {
+class HullStrokeMesher(private val roundSegments: Int = 12, private val upsample: Boolean = true) : StrokeMesher {
+    override fun mesh(inputs: StrokeInputs, style: PenStyle, brushSize: Float): StrokeOutline =
+        meshRaw(if (upsample) smoothPath(inputs, maxOf(brushSize * 0.25f, 1f)) else inputs, style, brushSize)
+
+    /**
+     * Resamples the inputs along a clamped uniform cubic B-spline (ends fixed, corners cut like libink's modelled
+     * path, which does not pass through every raw input), so no step is longer than [step].
+     */
+    private fun smoothPath(inputs: StrokeInputs, step: Float): StrokeInputs {
+        val n = inputs.size
+        if (n < 3) return inputs
+        // Padded index: two extra copies of each end clamp the curve to the first and last input.
+        fun ix(j: Int) = (j - 2).coerceIn(0, n - 1)
+        val x = inputs.x; val y = inputs.y; val p = inputs.pressure; val t = inputs.timeSeconds
+        val ox = ArrayList<Float>(n * 2); val oy = ArrayList<Float>(n * 2); val ot = ArrayList<Float>(n * 2)
+        val op = if (p != null) ArrayList<Float>(n * 2) else null
+        for (j in 0 until n + 1) {
+            val a = ix(j); val b = ix(j + 1); val c = ix(j + 2); val d = ix(j + 3)
+            val segs = (hypot(x[c] - x[b], y[c] - y[b]) / step).toInt().coerceIn(1, 64)
+            for (k in 0 until segs) {
+                val u = k.toFloat() / segs
+                ox += bs(x[a], x[b], x[c], x[d], u); oy += bs(y[a], y[b], y[c], y[d], u)
+                ot += bs(t[a], t[b], t[c], t[d], u)
+                op?.add(bs(p!![a], p[b], p[c], p[d], u))
+            }
+        }
+        ox += x[n - 1]; oy += y[n - 1]; ot += t[n - 1]; op?.add(p!![n - 1])
+        return StrokeInputs(ox.toFloatArray(), oy.toFloatArray(), ot.toFloatArray(), op?.toFloatArray(), null, null, inputs.toolType)
+    }
+
+    /** Uniform cubic B-spline basis. */
+    private fun bs(p0: Float, p1: Float, p2: Float, p3: Float, u: Float): Float {
+        val u2 = u * u; val u3 = u2 * u; val m = 1 - u
+        return (m * m * m * p0 + (3 * u3 - 6 * u2 + 4) * p1 + (-3 * u3 + 3 * u2 + 3 * u + 1) * p2 + u3 * p3) / 6f
+    }
+
+    private fun meshRaw(inputs: StrokeInputs, style: PenStyle, brushSize: Float): StrokeOutline {
         val n = inputs.size
         if (n == 0) return StrokeOutline(emptyList(), 0f, 0f, 0f, 0f, 1f)
         val dist = FloatArray(n)

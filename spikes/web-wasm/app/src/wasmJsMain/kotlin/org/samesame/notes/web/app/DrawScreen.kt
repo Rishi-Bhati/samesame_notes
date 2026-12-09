@@ -88,12 +88,12 @@ fun Double.r1(): String = ((this * 10).toInt() / 10.0).toString()
  * every frame, to measure the difference); the wet stroke is re-meshed each frame.
  */
 @Composable
-fun DrawScreen(initialStrokes: Int) {
+fun DrawScreen(initialStrokes: Int, initialCache: Boolean = true) {
     val painter = remember { InkPainter() }
     val committed = remember { ArrayList<MeshedStroke>() }
     var version by remember { mutableIntStateOf(0) }
     var wet by remember { mutableStateOf<MeshedStroke?>(null) }
-    var cacheMode by remember { mutableStateOf(true) }
+    var cacheMode by remember { mutableStateOf(initialCache) }
     var penIndex by remember { mutableIntStateOf(1) }
     var status by remember { mutableStateOf("") }
     var inputInfo by remember { mutableStateOf("Draw with mouse, touch or pen") }
