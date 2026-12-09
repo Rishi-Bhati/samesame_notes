@@ -2,7 +2,7 @@ use crate::common::*;
 use loro::{ExpandType, ExportMode, LoroDoc, LoroText, StyleConfig, StyleConfigMap, VersionVector};
 use serde_json::{json, Value};
 
-struct L {
+pub struct L {
     doc: LoroDoc,
     text: LoroText,
 }

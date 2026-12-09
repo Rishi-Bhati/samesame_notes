@@ -4,7 +4,7 @@ use automerge::transaction::Transactable;
 use automerge::{AutoCommit, ChangeHash, ObjId, ObjType, ReadDoc, ScalarValue, ROOT};
 use serde_json::{json, Value};
 
-struct A {
+pub struct A {
     doc: AutoCommit,
     obj: ObjId,
 }

@@ -374,3 +374,41 @@ pub fn scenario_merge<E: Engine>(snap: &[u8]) -> Value {
         "snapshot_after_merge_bytes": snap_after.len(),
     })
 }
+
+/// Cross-platform fixture: Rust writes snapshot + an update (typing + marks) + expected text; JS/Wasm applies it,
+/// makes its own edit and exports an update back; `verify` applies both in Rust and compares with the Wasm result.
+pub fn fixture<E: Engine>(dir: &str) -> Value {
+    std::fs::create_dir_all(dir).unwrap();
+    let (mut e, _b) = build::<E>();
+    let snap = e.snapshot();
+    let mut a = E::load(&snap);
+    let v = a.version();
+    for (pos, s) in typing_batches(a.len(), 500, 10, 3) {
+        a.insert(pos, &s);
+    }
+    a.commit();
+    // marks across the typed region, incl. a link and an overlapping colour
+    a.mark(&Mark { start: 100_000, end: 100_040, key: "bold", val: MV::Bool });
+    a.mark(&Mark { start: 100_020, end: 100_060, key: "color", val: MV::Str("#FF8800".into()) });
+    a.mark(&Mark { start: 100_100, end: 100_130, key: "link", val: MV::Str("https://example.org/x".into()) });
+    a.commit();
+    let upd = a.export_since(&v);
+    let txt = a.text();
+    std::fs::write(format!("{dir}/snap.bin"), &snap).unwrap();
+    std::fs::write(format!("{dir}/rust-upd.bin"), &upd).unwrap();
+    std::fs::write(format!("{dir}/rust-expected.txt"), &txt).unwrap();
+    json!({"lib": E::NAME, "snap": snap.len(), "upd": upd.len(), "text_len": txt.len(), "runs": a.run_count()})
+}
+
+pub fn verify<E: Engine>(dir: &str) -> Value {
+    let snap = std::fs::read(format!("{dir}/snap.bin")).unwrap();
+    let ru = std::fs::read(format!("{dir}/rust-upd.bin")).unwrap();
+    let wu = std::fs::read(format!("{dir}/wasm-upd.bin")).unwrap();
+    let want = std::fs::read_to_string(format!("{dir}/wasm-expected.txt")).unwrap();
+    let want_runs: usize = std::fs::read_to_string(format!("{dir}/wasm-runs.txt")).unwrap().trim().parse().unwrap();
+    let mut e = E::load(&snap);
+    e.import(&ru);
+    e.import(&wu);
+    let got = e.text();
+    json!({"lib": E::NAME, "rust_applies_wasm_update_text_equal": got == want, "runs_rust": e.run_count(), "runs_wasm": want_runs, "runs_equal": e.run_count() == want_runs})
+}

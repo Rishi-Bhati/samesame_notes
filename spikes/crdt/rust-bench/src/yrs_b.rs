@@ -7,7 +7,7 @@ use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{Any, Doc, GetString, ReadTxn, StateVector, Text, TextRef, Transact, Update};
 
-struct Y {
+pub struct Y {
     doc: Doc,
     text: TextRef,
 }
