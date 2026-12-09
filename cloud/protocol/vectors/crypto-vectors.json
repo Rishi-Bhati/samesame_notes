@@ -1,0 +1,35 @@
+{
+  "vaultKeyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "noteKeyHex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+  "base64UrlSample": {
+    "hex": "000102fbfcfdfeff",
+    "base64Url": "AAEC-_z9_v8"
+  },
+  "catalogFixedVector": {
+    "info": "catalog-key",
+    "aad": "rec-fixed-1",
+    "ivBase64Url": "AQIDBAUGBwgJCgsM",
+    "plaintextJson": "{\"a\":1,\"b\":\"two\"}",
+    "ciphertextBase64Url": "Lip8BpPkSONmsyQQBQDqJGISlslPd3M6UEdDIKJTuvNN"
+  },
+  "catalogJsonWithAad": {
+    "info": "catalog-key",
+    "aad": "note-42",
+    "plaintextJson": "{\"recordId\":\"note-42\",\"title\":\"Hello SameSame\",\"pinned\":true}",
+    "ciphertext": "aAVX1ldtcXSSI3gzOkZWnASUiSN0Sk1ORAuFOjMMlFcW_f9gDmwuENSSxI7p8pt2epa2dNj8Y-UA6rbZ2AhrXViXIGR4UdOrz46oEbs",
+    "nonce": "yJ1dwLg1cOOCPs9A"
+  },
+  "catalogJsonNoAad": {
+    "info": "catalog-key",
+    "plaintextJson": "{\"ok\":1}",
+    "ciphertext": "V4Ll0qRZhXFkDAmBNOPmRR5Rn8TdATem",
+    "nonce": "-BKvXaWbd0F0czAc"
+  },
+  "blobVector": {
+    "blobEncInfo": "blob-enc",
+    "blobMacInfo": "blob-mac",
+    "plaintextHex": "62696e6172792d626c6f622d7061796c6f61642d303132333435363738392d53616d6553616d65",
+    "expectedBlobId": "2890012c3abf7421911a95f2999d667654fd2ee1137a1191755e73473d2d4600",
+    "encryptedBase64Url": "rjDyUwtOb-mBYaEPpTLWwvHD3F8bpDPdJ4x6DduVPCFJaQx3rROUFBS0zoekeYi-nyrIcoXyp8-nk-7_Py2gdlniQg"
+  }
+}

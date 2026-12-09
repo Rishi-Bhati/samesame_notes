@@ -72,6 +72,7 @@ include(":core:render-android")
 // Cloud sync record model and engine (cloud-and-web.md 3, 4.3, 5).
 include(":sync:records")
 include(":sync:api")
+include(":sync:core")
 
 include(":feature:notes")
 include(":feature:notes-android")
