@@ -226,6 +226,8 @@ samesame-jvm-library = { id = "samesame.jvm.library" }
 samesame-kmp-library = { id = "samesame.kmp.library" }
 samesame-kmp-room = { id = "samesame.kmp.room" }
 samesame-kmp-compose = { id = "samesame.kmp.compose" }
+# Opt-in wasmJs (web app) target for a shared KMP module; apply after samesame.kmp.library.
+samesame-kmp-web = { id = "samesame.kmp.web" }
 samesame-kmp-feature = { id = "samesame.kmp.feature" }
 samesame-desktop-application = { id = "samesame.desktop.application" }
 samesame-rust-library = { id = "samesame.rust.library" }
