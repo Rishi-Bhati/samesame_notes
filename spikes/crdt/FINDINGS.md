@@ -90,8 +90,8 @@ Does not fit cleanly (all three):
 1. **The last paragraph has no `\n`**, so it has nowhere to carry its style. Keep a permanent trailing `\n` in the CRDT text
    (Quill-style) and drop it when mapping to `RichText`.
 2. **Paragraph split/merge**: pressing Enter must write the new `\n` with the paragraph's `p.*` marks; deleting a `\n`
-   merges two paragraphs and the surviving `\n` wins (the Samsung-style "merged paragraph takes the first style" is a policy
-   we apply in the bridge, not something the CRDT gives).
+   merges two paragraphs and the surviving `\n` decides the style (which paragraph wins is a policy we apply in the bridge,
+   not something the CRDT gives).
 3. Concurrent paragraph-style edits are per-key LWW (fine); a concurrent split + restyle can leave halves with different styles.
 4. `CharStyle` has no "default" state in the CRDT: reading means "no mark = default"; marks equal to the default must be unmarked,
    not written.
@@ -123,7 +123,7 @@ Does not fit cleanly (all three):
   `\n`. One `commit` per input batch (the 100 ms batching in the brief) produces one update.
 - **Remote updates**: after `import`, read the change delta (Loro text events: retain/insert/delete with attributes) and apply it to
   `BodyText` as a minimal splice; if a delta is awkward (large merge, undo), rebuild from `to_delta()` and diff against the current
-  `RichText` (cheap: 2,000 runs convert in well under a millisecond-scale budget on desktop, measure on device).
+  `RichText` (not measured here: `to_delta()` on 2,000 runs should be cheap, measure on device before relying on it).
 - **Selection/cursor** must be remapped through remote edits with Loro cursors (stable positions) instead of integer offsets.
 - **Undo** stays local (Loro `UndoManager`) so one device cannot undo another's edits.
 - **Compaction**: snapshots happen on the client (the server only sees ciphertext): export shallow snapshot at the current
