@@ -73,6 +73,7 @@ include(":core:render-android")
 include(":sync:records")
 include(":sync:api")
 include(":sync:core")
+include(":sync:cloud")
 
 include(":feature:notes")
 include(":feature:notes-android")
