@@ -153,7 +153,12 @@ Features are grouped by area. Anything not listed here is not built yet.
   locked.
 - Folder backup: choose a folder, then back up daily or weekly, or tap Back up now. You can limit automatic backups to
   times when the phone is charging, and choose to keep 1 to 10 backups.
-- Restore from a backup adds its notes and Files. Existing notes are never overwritten or deleted.
+- Encrypted backups (Backup > Encrypt backups): the whole backup, titles included, is encrypted with a random key
+  that is locked with a backup password (10+ characters, Argon2id) in a small `key.json` next to the backups. You can
+  reuse your locked-notes password if it is strong enough, and save a 24-word recovery code. A forgotten password
+  with no recovery code means the backups cannot be opened.
+- Restore from a backup adds its notes and Files. Existing notes are never overwritten or deleted. An encrypted
+  backup asks for its password or recovery code first (not needed on the phone that made it).
 - Locked notes stay encrypted in backups and history.
 
 ### Import and export
@@ -209,7 +214,7 @@ Features are grouped by area. Anything not listed here is not built yet.
   pages as images, and the text layout of native notes in PDF export can differ slightly from the editor.
 - Ink is not searchable. There is no handwriting recognition yet. Home search matches whole words and word starts
   in titles and in typed body text; text-box content and default titles are not searchable yet.
-- There is no cloud sync. Folder backups hold unlocked notes and Files in clear, in the folder you choose. Locked notes
+- There is no cloud sync. Unencrypted folder backups hold unlocked notes and Files in clear, in the folder you choose. Locked notes
   restored from an Android backup cannot be opened, because their keys are not backed up.
 - Folder backups keep unlocked copies of a note made before the note was locked, until those backups are deleted.
 - Live view shows Markdown tables as plain text with pipes. Preview draws them as a table.

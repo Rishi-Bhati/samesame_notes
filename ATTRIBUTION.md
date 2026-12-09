@@ -23,6 +23,12 @@ of the artwork and want it removed, open an issue and it will be replaced.
 Two fonts ship with the app, both under the SIL Open Font License 1.1 (texts in `third_party/fonts/`): Atkinson
 Hyperlegible (Braille Institute of America) and IBM Plex Serif (IBM Corp.).
 
+## Recovery code word list
+
+The 24-word backup recovery code uses the BIP-39 English word list (MIT licence, the Bitcoin Improvement Proposals
+repository), embedded in `core/backup-crypto`. Argon2id for backup passwords comes from Bouncy Castle (MIT-style
+licence).
+
 ## Other components
 
 Open-source dependencies (AndroidX, Jetpack Compose, Room, Hilt, AndroidX Ink, CameraX, PdfBox-Android and others)
