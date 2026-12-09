@@ -1,0 +1,15 @@
+{
+  "bold_range_vs_concurrent_typing_a": "[helloZZ world|bold=Bool(true)]",
+  "bold_range_vs_concurrent_typing_b": "[helloZZ world|bold=Bool(true)]",
+  "concurrent_colour_a": "[hel|color=String(LoroStringValue(\"#FF0000\"))][lo wo|color=String(LoroStringValue(\"#0000FF\"))][rld|]",
+  "concurrent_colour_b": "[hel|color=String(LoroStringValue(\"#FF0000\"))][lo wo|color=String(LoroStringValue(\"#0000FF\"))][rld|]",
+  "concurrent_colour_converged": true,
+  "converged": true,
+  "lib": "loro",
+  "newline_para_marks": "[one|][\nnew|p.indent=String(LoroStringValue(\"1\")),p.list=String(LoroStringValue(\"bullet\"))][two\n|]",
+  "typing_at_end_of_bold(expand after)": "[helloX|bold=Bool(true)][ |][world|link=String(LoroStringValue(\"https://x.org\"))]",
+  "typing_at_end_of_link(expand none)": "[hello |][world|link=String(LoroStringValue(\"https://x.org\"))][Z|]",
+  "typing_at_start_of_bold": "[Y|][hello|bold=Bool(true)][ world|]",
+  "unmark_middle": "[he|bold=Bool(true)][llo|][ wo|bold=Bool(true)][rld|]",
+  "utf16_emoji": "[a|][😀|bold=Bool(true)][b|italic=Bool(true)]"
+}

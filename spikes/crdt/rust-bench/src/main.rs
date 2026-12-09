@@ -1,6 +1,7 @@
 mod automerge_b;
 mod common;
 mod loro_b;
+mod probe;
 mod yrs_b;
 
 fn main() {
@@ -27,6 +28,7 @@ fn main() {
         "yrs" => yrs_b::run(&which),
         "automerge" => automerge_b::run(&which),
         "amprobe" => automerge_b::probe(),
+        "richprobe" => probe::run(&which),
         _ => {
             eprintln!("usage: crdt-bench loro|yrs|automerge [all|load|typing|merge]");
             std::process::exit(2);

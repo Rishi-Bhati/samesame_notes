@@ -1,0 +1,15 @@
+{
+  "bold_range_vs_concurrent_typing_a": "[helloZZ world|bold=true]",
+  "bold_range_vs_concurrent_typing_b": "[helloZZ world|bold=true]",
+  "concurrent_colour_a": "[hello|color=#FF0000][ wo|color=#0000FF][rld|]",
+  "concurrent_colour_b": "[hello|color=#FF0000][ wo|color=#0000FF][rld|]",
+  "concurrent_colour_converged": true,
+  "converged": true,
+  "lib": "automerge",
+  "newline_para_marks": "[one|][\nnew|p.indent=1,p.list=bullet][two\n|]",
+  "typing_at_end_of_bold(expand after)": "[helloX|bold=true][ |][world|link=https://x.org]",
+  "typing_at_end_of_link(expand none)": "[hello |][world|link=https://x.org][Z|]",
+  "typing_at_start_of_bold": "[Y|][hello|bold=true][ world|]",
+  "unmark_middle": "[he|bold=true][llo|][ wo|bold=true][rld|]",
+  "utf16_emoji": "[a|][😀|bold=true][b|italic=true]"
+}
