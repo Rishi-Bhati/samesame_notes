@@ -135,6 +135,24 @@ class ByteWriter(initialCapacity: Int = 256) {
 
     fun f32(v: Float): ByteWriter = i32(v.toBits())
 
+    /** Little-endian 16-bit value (ZIP records). */
+    fun le16(v: Int): ByteWriter {
+        ensure(2)
+        buf[size++] = v.toByte()
+        buf[size++] = (v ushr 8).toByte()
+        return this
+    }
+
+    /** Little-endian 32-bit value (ZIP records). */
+    fun le32(v: Int): ByteWriter {
+        ensure(4)
+        buf[size++] = v.toByte()
+        buf[size++] = (v ushr 8).toByte()
+        buf[size++] = (v ushr 16).toByte()
+        buf[size++] = (v ushr 24).toByte()
+        return this
+    }
+
     fun bytes(v: ByteArray): ByteWriter {
         ensure(v.size)
         v.copyInto(buf, size)
@@ -177,7 +195,7 @@ class ByteWriter(initialCapacity: Int = 256) {
     fun toByteArray(): ByteArray = buf.copyOf(size)
 }
 
-internal fun ByteArray.le16(at: Int): Int =
+fun ByteArray.le16(at: Int): Int =
     (this[at].toInt() and 0xff) or ((this[at + 1].toInt() and 0xff) shl 8)
 
-internal fun ByteArray.le32(at: Int): Int = le16(at) or (le16(at + 2) shl 16)
+fun ByteArray.le32(at: Int): Int = le16(at) or (le16(at + 2) shl 16)
