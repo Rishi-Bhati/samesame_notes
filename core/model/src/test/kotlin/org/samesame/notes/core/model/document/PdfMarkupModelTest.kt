@@ -28,11 +28,11 @@ class PdfMarkupModelTest {
         assertThat(json).doesNotContain("textMarkup")
         assertThat(json).doesNotContain("rotation")
         // Hand-written v10 text (field order as the v10 writer produced it) is reproduced exactly apart from the version.
-        val v10 = json.replace("\"formatVersion\":11", "\"formatVersion\":10")
+        val v10 = json.replace("\"formatVersion\":$NOTE_DOCUMENT_FORMAT_VERSION", "\"formatVersion\":10")
         val reread = NoteDocument.fromJson(v10)
         assertThat(reread.pages.single().textMarkup).isEmpty()
         assertThat(reread.pages.single().rotation).isEqualTo(0)
-        assertThat(reread.toJson().replace("\"formatVersion\":11", "\"formatVersion\":10")).isEqualTo(v10)
+        assertThat(reread.toJson().replace("\"formatVersion\":$NOTE_DOCUMENT_FORMAT_VERSION", "\"formatVersion\":10")).isEqualTo(v10)
     }
 
     @Test fun `quad bounds cover all corners`() {
