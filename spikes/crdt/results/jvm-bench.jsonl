@@ -1,0 +1,3 @@
+{"lib":"loro","build_ms":7,"snapshot_bytes":209840,"load_ms":0,"typing_local_p50_us":3,"typing_remote_p50_us":4,"update_bytes_avg":97,"replicas_equal":true,"runs":4001}
+{"lib":"yrs","build_ms":139,"snapshot_bytes":391922,"load_ms":2,"typing_local_p50_us":82,"typing_remote_p50_us":1,"update_bytes_avg":48,"replicas_equal":true,"runs":4001}
+{"lib":"automerge","build_ms":146,"snapshot_bytes":54749,"load_ms":44,"typing_local_p50_us":100,"typing_remote_p50_us":30862,"update_bytes_avg":116,"replicas_equal":true,"runs":4001}

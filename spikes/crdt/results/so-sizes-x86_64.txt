@@ -1,0 +1,9 @@
+    Finished `release` profile [optimized] target(s) in 1m 19s
+loro 3847312
+1870601
+    Finished `release` profile [optimized] target(s) in 15.39s
+yrs 763384
+373711
+    Finished `release` profile [optimized] target(s) in 38.75s
+automerge 2226792
+1051771

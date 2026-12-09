@@ -1,0 +1,32 @@
+[package]
+name = "crdt-jni"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+loro = { version = "1.20", optional = true }
+yrs = { version = "0.28", optional = true }
+automerge = { version = "0.12", optional = true }
+serde_json = "1"
+flate2 = "1"
+jni = "0.21"
+
+[features]
+default = ["loro", "yrs", "automerge"]
+loro = ["dep:loro"]
+yrs = ["dep:yrs"]
+automerge = ["dep:automerge"]
+
+[profile.release]
+opt-level = 3
+debug = false
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]
