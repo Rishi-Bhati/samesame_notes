@@ -34,7 +34,10 @@ class BackupEncryption(
     fun hasKey(): Boolean = store.load() != null
 
     /** The cipher for new backups, or null when no password was set on this device. */
-    fun cipher(): BackupCipher? = store.load()?.let { BackupCipher(it.key) }
+    fun cipher(): BackupCipher? {
+        val stored = store.load() ?: return null
+        return try { BackupCipher(stored.key) } finally { stored.key.fill(0) }
+    }
 
     /**
      * Sets the backup password: the first call makes the key, later calls only rewrap it with a new salt.

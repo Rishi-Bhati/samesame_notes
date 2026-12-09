@@ -113,7 +113,11 @@ internal class BackupViewModel @Inject constructor(
     private val encryption: BackupEncryption,
     private val lockRepo: LockRepository,
 ) : ViewModel() {
-    private val _hasKey = MutableStateFlow(encryption.hasKey())
+    // Read off the main thread (the key store opens a Keystore-sealed file); false until then.
+    private val _hasKey = MutableStateFlow(false)
+    init {
+        viewModelScope.launch(Dispatchers.IO) { _hasKey.value = encryption.hasKey() }
+    }
     /** This device holds a backup key (a backup password was set here, or adopted by a restore). */
     val hasKey: StateFlow<Boolean> = _hasKey.asStateFlow()
 
