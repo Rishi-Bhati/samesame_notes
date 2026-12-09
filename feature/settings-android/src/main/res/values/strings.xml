@@ -188,4 +188,56 @@
     </plurals>
     <string name="feature_settings_backup_restore_result_detail">Restored %1$d notes, skipped %2$d.</string>
     <string name="feature_settings_backup_choose_folder">Choose folder</string>
+
+    <!-- Backup encryption (B1) -->
+    <string name="feature_settings_backup_encryption">Encryption</string>
+    <string name="feature_settings_backup_encrypt">Encrypt backups</string>
+    <string name="feature_settings_backup_encrypt_on_summary">Backups can only be opened with your backup password or recovery code</string>
+    <string name="feature_settings_backup_encrypt_off_summary">Backups are plain files anyone with the folder can read</string>
+    <string name="feature_settings_backup_encrypt_needs_password">Set a backup password to start encrypted backups</string>
+    <string name="feature_settings_backup_password">Backup password</string>
+    <string name="feature_settings_backup_password_set">Set. Tap to change it</string>
+    <string name="feature_settings_backup_password_not_set">Not set</string>
+    <string name="feature_settings_backup_password_lapsed">Your locked-notes password changed to one that is too short for backups. Backups still open with the old one. Set a new backup password.</string>
+    <string name="feature_settings_backup_use_lock_password">Use my locked-notes password</string>
+    <string name="feature_settings_backup_use_lock_password_on">On: your locked-notes password also opens your backups</string>
+    <string name="feature_settings_backup_use_lock_password_off">One password for both</string>
+    <string name="feature_settings_backup_recovery_code">Save recovery code</string>
+    <string name="feature_settings_backup_recovery_code_summary">24 words that open your backups if you forget the password</string>
+    <string name="feature_settings_backup_password_title_set">Set backup password</string>
+    <string name="feature_settings_backup_password_title_change">Change backup password</string>
+    <string name="feature_settings_backup_password_warning">If you forget this password and have no recovery code, your backups cannot be opened. Nobody can reset it for you.</string>
+    <string name="feature_settings_backup_password_rule">At least 10 characters, and not easy to guess. A few random words work well.</string>
+    <string name="feature_settings_backup_password_hint">Password</string>
+    <string name="feature_settings_backup_password_confirm_hint">Repeat password</string>
+    <string name="feature_settings_backup_password_save">Save</string>
+    <string name="feature_settings_backup_password_too_short">At least 10 characters.</string>
+    <string name="feature_settings_backup_password_too_weak">Too easy to guess. Mix words, add more characters, avoid common passwords.</string>
+    <string name="feature_settings_backup_password_mismatch">The two passwords differ.</string>
+    <string name="feature_settings_backup_password_working">Working…</string>
+    <string name="feature_settings_backup_lock_password_title">Use locked-notes password</string>
+    <string name="feature_settings_backup_lock_password_message">Type your locked-notes password. One password will then protect both. Locked notes inside a backup keep their own lock.</string>
+    <string name="feature_settings_backup_lock_password_weak">Your locked-notes password is too short or too simple to protect a backup that may sit online (it needs at least 10 characters and must not be easy to guess). Choose a separate backup password instead.</string>
+    <string name="feature_settings_backup_lock_password_wrong">That is not your locked-notes password.</string>
+    <string name="feature_settings_backup_lock_password_locked_out">Too many wrong attempts. Try again later.</string>
+    <string name="feature_settings_backup_confirm_password_title">Enter backup password</string>
+    <string name="feature_settings_backup_confirm_password_wrong">Wrong password.</string>
+    <string name="feature_settings_backup_continue">Continue</string>
+    <string name="feature_settings_backup_recovery_title">Your recovery code</string>
+    <string name="feature_settings_backup_recovery_warning">Write these 24 words down in order and keep them somewhere safe. Anyone who has them can open your backups. This is shown only now; to see it again you must enter your password.</string>
+    <string name="feature_settings_backup_recovery_done">I have saved it</string>
+    <string name="feature_settings_backup_restore_secret_title">This backup is encrypted</string>
+    <string name="feature_settings_backup_restore_secret_password">Enter the backup password</string>
+    <string name="feature_settings_backup_restore_secret_recovery">Enter the 24-word recovery code</string>
+    <string name="feature_settings_backup_restore_use_recovery">Use recovery code instead</string>
+    <string name="feature_settings_backup_restore_use_password">Use password instead</string>
+    <string name="feature_settings_backup_restore_recovery_hint">24 words, separated by spaces</string>
+    <string name="feature_settings_backup_restore_encrypted_label">encrypted</string>
+    <string name="feature_settings_backup_err_wrong_password">Wrong password.</string>
+    <string name="feature_settings_backup_err_no_key_file">The backup key file (key.json) is missing or damaged in this folder. Use the recovery code.</string>
+    <string name="feature_settings_backup_err_bad_recovery">That recovery code is not valid. Check each word.</string>
+    <string name="feature_settings_backup_err_key_mismatch">This password or recovery code does not open this backup. It was made with another key.</string>
+    <string name="feature_settings_backup_err_damaged">This backup could not be read.</string>
+    <string name="feature_settings_backup_password_needed">Set a backup password to back up with encryption</string>
+    <string name="feature_settings_backup_other_key">This folder holds backups made with another password. Choose another folder, or restore them first.</string>
 </resources>
