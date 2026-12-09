@@ -1,0 +1,764 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://samesame.app/schemas/cloud-protocol-v1.schema.json",
+  "title": "SameSameCloudProtocol",
+  "description": "Wire protocol v1 for SameSame Cloud (Cloudflare Workers + Durable Objects, end-to-end encrypted).",
+  "$defs": {
+    "Platform": {
+      "type": "string",
+      "enum": ["android", "desktop", "web", "jvm-test", "ts-test"]
+    },
+    "BlobStoreKind": {
+      "type": "string",
+      "enum": ["sqlite", "r2"]
+    },
+    "SharePermission": {
+      "type": "string",
+      "enum": ["view", "edit"]
+    },
+    "HealthResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "service", "serverVersion", "protocolVersion", "minClientVersion", "blobStore", "serverTime"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "service": { "type": "string" },
+        "serverVersion": { "type": "string" },
+        "protocolVersion": { "type": "integer", "minimum": 1 },
+        "minClientVersion": { "type": "string" },
+        "blobStore": { "$ref": "#/$defs/BlobStoreKind" },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "ErrorResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string" },
+        "message": { "type": "string" },
+        "currentSeq": { "type": "integer", "minimum": 0 },
+        "retryAfterSeconds": { "type": "integer", "minimum": 0 },
+        "minClientVersion": { "type": "string" }
+      }
+    },
+    "PairBootstrapRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["setupCode", "deviceName", "platform"],
+      "properties": {
+        "setupCode": { "type": "string", "minLength": 4 },
+        "deviceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "platform": { "$ref": "#/$defs/Platform" },
+        "publicKey": { "type": "string" }
+      }
+    },
+    "PairCodeCreateRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ttlSeconds": { "type": "integer", "minimum": 30, "maximum": 600 }
+      }
+    },
+    "PairCodeCreateResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "expiresAt"],
+      "properties": {
+        "code": { "type": "string" },
+        "expiresAt": { "type": "integer" }
+      }
+    },
+    "PairCompleteRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "deviceName", "platform"],
+      "properties": {
+        "code": { "type": "string", "minLength": 4 },
+        "deviceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "platform": { "$ref": "#/$defs/Platform" },
+        "publicKey": { "type": "string" }
+      }
+    },
+    "PairCompleteResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["accountId", "deviceId", "deviceToken", "refreshToken", "expiresAt", "vaultEpoch", "serverTime"],
+      "properties": {
+        "accountId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "deviceToken": { "type": "string" },
+        "refreshToken": { "type": "string" },
+        "expiresAt": { "type": "integer" },
+        "vaultEpoch": { "type": "integer", "minimum": 1 },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "AuthRefreshRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["refreshToken"],
+      "properties": {
+        "refreshToken": { "type": "string", "minLength": 16 }
+      }
+    },
+    "AuthRefreshResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["accountId", "deviceId", "deviceToken", "refreshToken", "expiresAt", "vaultEpoch", "serverTime"],
+      "properties": {
+        "accountId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "deviceToken": { "type": "string" },
+        "refreshToken": { "type": "string" },
+        "expiresAt": { "type": "integer" },
+        "vaultEpoch": { "type": "integer", "minimum": 1 },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "DeviceInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["deviceId", "deviceName", "platform", "createdAt", "lastSeenAt"],
+      "properties": {
+        "deviceId": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "platform": { "$ref": "#/$defs/Platform" },
+        "createdAt": { "type": "integer" },
+        "lastSeenAt": { "type": "integer" },
+        "revokedAt": { "type": "integer" }
+      }
+    },
+    "DeviceListResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["devices", "vaultEpoch"],
+      "properties": {
+        "devices": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/DeviceInfo" }
+        },
+        "vaultEpoch": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "DeviceRevokeResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "deviceId", "vaultEpoch", "revokedAt"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "deviceId": { "type": "string" },
+        "vaultEpoch": { "type": "integer", "minimum": 1 },
+        "revokedAt": { "type": "integer" }
+      }
+    },
+    "ShareCreateRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["permission"],
+      "properties": {
+        "permission": { "$ref": "#/$defs/SharePermission" },
+        "label": { "type": "string", "maxLength": 120 },
+        "expiresInSeconds": { "type": "integer", "minimum": 60 }
+      }
+    },
+    "ShareInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shareId", "noteId", "permission", "createdByDeviceId", "createdAt"],
+      "properties": {
+        "shareId": { "type": "string" },
+        "noteId": { "type": "string" },
+        "permission": { "$ref": "#/$defs/SharePermission" },
+        "label": { "type": "string" },
+        "createdByDeviceId": { "type": "string" },
+        "createdAt": { "type": "integer" },
+        "expiresAt": { "type": "integer" },
+        "revokedAt": { "type": "integer" }
+      }
+    },
+    "ShareCreateResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shareId", "token", "noteId", "permission", "createdAt"],
+      "properties": {
+        "shareId": { "type": "string" },
+        "token": { "type": "string" },
+        "noteId": { "type": "string" },
+        "permission": { "$ref": "#/$defs/SharePermission" },
+        "createdAt": { "type": "integer" },
+        "expiresAt": { "type": "integer" }
+      }
+    },
+    "ShareListResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["noteId", "shares"],
+      "properties": {
+        "noteId": { "type": "string" },
+        "shares": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ShareInfo" }
+        }
+      }
+    },
+    "ShareRevokeResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "shareId", "noteId", "revokedAt"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "shareId": { "type": "string" },
+        "noteId": { "type": "string" },
+        "revokedAt": { "type": "integer" }
+      }
+    },
+    "QuotaResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["accountId", "usedBytes", "maxAccountBytes", "maxBlobBytes", "blobBytes", "catalogBytes", "noteBytes", "blobStore"],
+      "properties": {
+        "accountId": { "type": "string" },
+        "usedBytes": { "type": "integer", "minimum": 0 },
+        "maxAccountBytes": { "type": "integer", "minimum": 1 },
+        "maxBlobBytes": { "type": "integer", "minimum": 1 },
+        "blobBytes": { "type": "integer", "minimum": 0 },
+        "catalogBytes": { "type": "integer", "minimum": 0 },
+        "noteBytes": { "type": "integer", "minimum": 0 },
+        "blobStore": { "$ref": "#/$defs/BlobStoreKind" }
+      }
+    },
+    "AccountDeleteRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["confirm"],
+      "properties": {
+        "confirm": { "const": "DELETE_ACCOUNT" },
+        "noteIds": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "AccountDeleteResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["deleted", "accountId", "deletedNotes", "deletedBlobs", "deletedBytes", "serverTime"],
+      "properties": {
+        "deleted": { "type": "boolean" },
+        "accountId": { "type": "string" },
+        "deletedNotes": { "type": "integer", "minimum": 0 },
+        "deletedBlobs": { "type": "integer", "minimum": 0 },
+        "deletedBytes": { "type": "integer", "minimum": 0 },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "CatalogRecordInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["recordId", "ciphertext", "nonce", "hlc"],
+      "properties": {
+        "recordId": { "type": "string", "minLength": 1 },
+        "expectedSeq": { "type": "integer", "minimum": 0 },
+        "ciphertext": { "type": "string", "description": "Base64url AES-GCM/XChaCha20 ciphertext" },
+        "nonce": { "type": "string", "description": "Base64url AEAD nonce" },
+        "hlc": { "type": "string", "description": "Hybrid logical clock timestamp" },
+        "deleted": { "type": "boolean" }
+      }
+    },
+    "CatalogRecordEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["recordId", "seq", "ciphertext", "nonce", "hlc", "deleted", "deviceId", "updatedAt"],
+      "properties": {
+        "recordId": { "type": "string" },
+        "seq": { "type": "integer", "minimum": 1 },
+        "ciphertext": { "type": "string" },
+        "nonce": { "type": "string" },
+        "hlc": { "type": "string" },
+        "deleted": { "type": "boolean" },
+        "deviceId": { "type": "string" },
+        "updatedAt": { "type": "integer" }
+      }
+    },
+    "CatalogPushRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["records"],
+      "properties": {
+        "expectedVaultSeq": { "type": "integer", "minimum": 0 },
+        "records": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/CatalogRecordInput" }
+        }
+      }
+    },
+    "CatalogPushResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vaultSeq", "applied", "serverTime"],
+      "properties": {
+        "vaultSeq": { "type": "integer", "minimum": 0 },
+        "applied": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/CatalogRecordEnvelope" }
+        },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "CatalogPullResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cursor", "nextCursor", "hasMore", "vaultSeq", "records"],
+      "properties": {
+        "cursor": { "type": "integer", "minimum": 0 },
+        "nextCursor": { "type": "integer", "minimum": 0 },
+        "hasMore": { "type": "boolean" },
+        "vaultSeq": { "type": "integer", "minimum": 0 },
+        "records": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/CatalogRecordEnvelope" }
+        }
+      }
+    },
+    "NoteUpdatePushRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["updateId", "ciphertext", "nonce"],
+      "properties": {
+        "updateId": { "type": "string", "minLength": 1 },
+        "expectedBaseSeq": { "type": "integer", "minimum": 0 },
+        "ciphertext": { "type": "string" },
+        "nonce": { "type": "string" }
+      }
+    },
+    "NoteUpdatePushResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["noteId", "seq", "updateId", "serverTime"],
+      "properties": {
+        "noteId": { "type": "string" },
+        "seq": { "type": "integer", "minimum": 1 },
+        "updateId": { "type": "string" },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "NoteUpdateEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq", "updateId", "deviceId", "ciphertext", "nonce", "byteLength", "createdAt"],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 1 },
+        "updateId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "ciphertext": { "type": "string" },
+        "nonce": { "type": "string" },
+        "byteLength": { "type": "integer", "minimum": 0 },
+        "createdAt": { "type": "integer" }
+      }
+    },
+    "NoteSnapshotEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["snapshotId", "coversSeq", "deviceId", "ciphertext", "nonce", "byteLength", "createdAt"],
+      "properties": {
+        "snapshotId": { "type": "string" },
+        "coversSeq": { "type": "integer", "minimum": 1 },
+        "deviceId": { "type": "string" },
+        "ciphertext": { "type": "string" },
+        "nonce": { "type": "string" },
+        "byteLength": { "type": "integer", "minimum": 0 },
+        "createdAt": { "type": "integer" }
+      }
+    },
+    "NotePullResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["noteId", "cursor", "latestSeq", "updates", "hasMore"],
+      "properties": {
+        "noteId": { "type": "string" },
+        "cursor": { "type": "integer", "minimum": 0 },
+        "latestSeq": { "type": "integer", "minimum": 0 },
+        "snapshot": { "$ref": "#/$defs/NoteSnapshotEnvelope" },
+        "updates": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/NoteUpdateEnvelope" }
+        },
+        "hasMore": { "type": "boolean" }
+      }
+    },
+    "SnapshotUploadRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["snapshotId", "coversSeq", "ciphertext", "nonce"],
+      "properties": {
+        "snapshotId": { "type": "string", "minLength": 1 },
+        "coversSeq": { "type": "integer", "minimum": 1 },
+        "ciphertext": { "type": "string" },
+        "nonce": { "type": "string" }
+      }
+    },
+    "SnapshotUploadResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["noteId", "snapshotId", "coversSeq", "compactedUpdates", "serverTime"],
+      "properties": {
+        "noteId": { "type": "string" },
+        "snapshotId": { "type": "string" },
+        "coversSeq": { "type": "integer", "minimum": 1 },
+        "compactedUpdates": { "type": "integer", "minimum": 0 },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "BlobInitRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blobId", "noteId", "totalSize", "chunkSize", "totalChunks"],
+      "properties": {
+        "blobId": { "type": "string", "minLength": 16, "description": "Keyed hash (HMAC-SHA256) hex/base64url" },
+        "noteId": { "type": "string", "minLength": 1 },
+        "totalSize": { "type": "integer", "minimum": 1 },
+        "chunkSize": { "type": "integer", "minimum": 1024, "maximum": 1048576 },
+        "totalChunks": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "BlobInitResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blobId", "alreadyExists", "uploadedChunks", "chunkSize"],
+      "properties": {
+        "blobId": { "type": "string" },
+        "alreadyExists": { "type": "boolean" },
+        "uploadedChunks": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 0 }
+        },
+        "chunkSize": { "type": "integer" }
+      }
+    },
+    "BlobChunkPutResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blobId", "chunkIndex", "receivedBytes", "complete"],
+      "properties": {
+        "blobId": { "type": "string" },
+        "chunkIndex": { "type": "integer", "minimum": 0 },
+        "receivedBytes": { "type": "integer", "minimum": 0 },
+        "complete": { "type": "boolean" }
+      }
+    },
+    "BlobManifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blobId", "noteId", "totalSize", "chunkSize", "totalChunks", "complete", "createdAt"],
+      "properties": {
+        "blobId": { "type": "string" },
+        "noteId": { "type": "string" },
+        "totalSize": { "type": "integer" },
+        "chunkSize": { "type": "integer" },
+        "totalChunks": { "type": "integer" },
+        "complete": { "type": "boolean" },
+        "createdAt": { "type": "integer" }
+      }
+    },
+    "VaultClientPing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "ts"],
+      "properties": {
+        "type": { "const": "ping" },
+        "ts": { "type": "integer" }
+      }
+    },
+    "VaultClientCatalogPush": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reqId", "records"],
+      "properties": {
+        "type": { "const": "catalog_push" },
+        "reqId": { "type": "string" },
+        "expectedVaultSeq": { "type": "integer", "minimum": 0 },
+        "records": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/CatalogRecordInput" }
+        }
+      }
+    },
+    "VaultClientCatalogPull": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reqId"],
+      "properties": {
+        "type": { "const": "catalog_pull" },
+        "reqId": { "type": "string" },
+        "cursor": { "type": "integer", "minimum": 0 },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
+      }
+    },
+    "VaultClientNotePush": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reqId", "noteId", "updateId", "ciphertext", "nonce"],
+      "properties": {
+        "type": { "const": "note_push" },
+        "reqId": { "type": "string" },
+        "noteId": { "type": "string" },
+        "updateId": { "type": "string" },
+        "expectedBaseSeq": { "type": "integer", "minimum": 0 },
+        "ciphertext": { "type": "string" },
+        "nonce": { "type": "string" }
+      }
+    },
+    "VaultClientNotePull": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reqId", "noteId"],
+      "properties": {
+        "type": { "const": "note_pull" },
+        "reqId": { "type": "string" },
+        "noteId": { "type": "string" },
+        "cursor": { "type": "integer", "minimum": 0 },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
+      }
+    },
+    "VaultServerPong": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "ts", "serverTime"],
+      "properties": {
+        "type": { "const": "pong" },
+        "ts": { "type": "integer" },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "VaultNoteChangedEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "noteId", "latestSeq", "originDeviceId", "serverTime"],
+      "properties": {
+        "type": { "const": "note_changed" },
+        "noteId": { "type": "string" },
+        "latestSeq": { "type": "integer", "minimum": 1 },
+        "originDeviceId": { "type": "string" },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "VaultCatalogChangedEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "vaultSeq", "originDeviceId", "serverTime"],
+      "properties": {
+        "type": { "const": "catalog_changed" },
+        "vaultSeq": { "type": "integer", "minimum": 1 },
+        "originDeviceId": { "type": "string" },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "VaultEpochChangedEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "vaultEpoch", "serverTime"],
+      "properties": {
+        "type": { "const": "vault_epoch_changed" },
+        "vaultEpoch": { "type": "integer", "minimum": 1 },
+        "revokedDeviceId": { "type": "string" },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "VaultCatalogPushAck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reqId", "vaultSeq", "applied", "serverTime"],
+      "properties": {
+        "type": { "const": "catalog_push_ack" },
+        "reqId": { "type": "string" },
+        "vaultSeq": { "type": "integer", "minimum": 0 },
+        "applied": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/CatalogRecordEnvelope" }
+        },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "VaultCatalogPullRes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reqId", "cursor", "nextCursor", "hasMore", "vaultSeq", "records"],
+      "properties": {
+        "type": { "const": "catalog_pull_res" },
+        "reqId": { "type": "string" },
+        "cursor": { "type": "integer", "minimum": 0 },
+        "nextCursor": { "type": "integer", "minimum": 0 },
+        "hasMore": { "type": "boolean" },
+        "vaultSeq": { "type": "integer", "minimum": 0 },
+        "records": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/CatalogRecordEnvelope" }
+        }
+      }
+    },
+    "VaultNotePushAck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reqId", "noteId", "seq", "updateId", "serverTime"],
+      "properties": {
+        "type": { "const": "note_push_ack" },
+        "reqId": { "type": "string" },
+        "noteId": { "type": "string" },
+        "seq": { "type": "integer", "minimum": 1 },
+        "updateId": { "type": "string" },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "VaultNotePullRes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reqId", "noteId", "cursor", "latestSeq", "updates", "hasMore"],
+      "properties": {
+        "type": { "const": "note_pull_res" },
+        "reqId": { "type": "string" },
+        "noteId": { "type": "string" },
+        "cursor": { "type": "integer", "minimum": 0 },
+        "latestSeq": { "type": "integer", "minimum": 0 },
+        "snapshot": { "$ref": "#/$defs/NoteSnapshotEnvelope" },
+        "updates": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/NoteUpdateEnvelope" }
+        },
+        "hasMore": { "type": "boolean" }
+      }
+    },
+    "VaultServerError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "code", "message"],
+      "properties": {
+        "type": { "const": "error" },
+        "reqId": { "type": "string" },
+        "code": { "type": "string" },
+        "message": { "type": "string" },
+        "currentSeq": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "RoomClientOp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "updateId", "ciphertext", "nonce"],
+      "properties": {
+        "type": { "const": "op" },
+        "updateId": { "type": "string" },
+        "expectedBaseSeq": { "type": "integer", "minimum": 0 },
+        "ciphertext": { "type": "string" },
+        "nonce": { "type": "string" },
+        "persist": { "type": "boolean" }
+      }
+    },
+    "RoomClientPresence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "ciphertext", "nonce"],
+      "properties": {
+        "type": { "const": "presence" },
+        "ciphertext": { "type": "string" },
+        "nonce": { "type": "string" }
+      }
+    },
+    "RoomClientPing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "ts"],
+      "properties": {
+        "type": { "const": "ping" },
+        "ts": { "type": "integer" }
+      }
+    },
+    "RoomServerOp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "noteId", "updateId", "deviceId", "ciphertext", "nonce", "persisted", "serverTime"],
+      "properties": {
+        "type": { "const": "op" },
+        "noteId": { "type": "string" },
+        "seq": { "type": "integer", "minimum": 1 },
+        "updateId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "ciphertext": { "type": "string" },
+        "nonce": { "type": "string" },
+        "persisted": { "type": "boolean" },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "RoomServerAck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "updateId", "serverTime"],
+      "properties": {
+        "type": { "const": "ack" },
+        "updateId": { "type": "string" },
+        "seq": { "type": "integer", "minimum": 1 },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "RoomServerPresence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "noteId", "deviceId", "ciphertext", "nonce", "serverTime"],
+      "properties": {
+        "type": { "const": "presence" },
+        "noteId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "ciphertext": { "type": "string" },
+        "nonce": { "type": "string" },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "RoomServerPeerEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "noteId", "deviceId", "peerCount", "serverTime"],
+      "properties": {
+        "type": { "type": "string", "enum": ["peer_joined", "peer_left"] },
+        "noteId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "peerCount": { "type": "integer", "minimum": 0 },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "RoomServerState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "noteId", "latestSeq", "peers", "serverTime"],
+      "properties": {
+        "type": { "const": "room_state" },
+        "noteId": { "type": "string" },
+        "latestSeq": { "type": "integer", "minimum": 0 },
+        "peers": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "RoomServerPong": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "ts", "serverTime"],
+      "properties": {
+        "type": { "const": "pong" },
+        "ts": { "type": "integer" },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "RoomServerError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "code", "message"],
+      "properties": {
+        "type": { "const": "error" },
+        "code": { "type": "string" },
+        "message": { "type": "string" },
+        "currentSeq": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}
