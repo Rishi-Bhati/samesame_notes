@@ -67,13 +67,11 @@ class CloudflareDeployer(
             progress.onStep(DeployStep.FindAccount, "")
             val account = findAccount(cf, request.accountId)
 
-            val addressName = when (val address = request.address) {
-                is AddressChoice.WorkersDev -> {
-                    progress.onStep(DeployStep.ClaimAddress, "")
-                    ensureAccountSubdomain(cf, account.id, address)
-                }
-                is AddressChoice.CustomDomain -> null
-            }
+            // Even with a custom domain, claim the account's workers.dev name first. A brand-new account has none yet,
+            // and Cloudflare's first Worker upload expects one to exist (wrangler asks for it on first deploy too).
+            // It costs one request and the name is never shown when the user chose a custom domain.
+            progress.onStep(DeployStep.ClaimAddress, "")
+            val addressName = ensureAccountSubdomain(cf, account.id, request.address as? AddressChoice.WorkersDev)
 
             progress.onStep(DeployStep.CheckExisting, "")
             val existing = readExisting(cf, account.id, request.workerName)
@@ -174,13 +172,13 @@ class CloudflareDeployer(
         throw errorFor(r, "Workers Scripts: Edit", DeployStep.ClaimAddress)
     }
 
-    private fun ensureAccountSubdomain(cf: CloudflareClient, account: String, choice: AddressChoice.WorkersDev): String {
+    private fun ensureAccountSubdomain(cf: CloudflareClient, account: String, choice: AddressChoice.WorkersDev?): String {
         readAccountSubdomain(cf, account)?.let { return it }
         // Brand-new accounts have no workers.dev name yet. Claiming one is a one-time, account-wide choice.
-        val attempts = if (choice.accountSubdomain != null) 1 else 3
+        val attempts = if (choice?.accountSubdomain != null) 1 else 3
         var lastTried = ""
         repeat(attempts) {
-            lastTried = choice.accountSubdomain ?: "samesame-${random.newShortId()}"
+            lastTried = choice?.accountSubdomain ?: "samesame-${random.newShortId()}"
             val r = cf.putJson("/accounts/$account/workers/subdomain", buildJsonObject { put("subdomain", lastTried) })
             if (r.success) return r.result.obj()?.str("subdomain") ?: lastTried
             if (r.status == 401 || r.status == 403) throw errorFor(r, "Workers Scripts: Edit", DeployStep.ClaimAddress)
@@ -290,7 +288,6 @@ class CloudflareDeployer(
         val r = cf.putJson("/accounts/$account/workers/domains", buildJsonObject {
             put("hostname", address.hostname)
             put("service", worker)
-            put("environment", "production")
             put("zone_id", zoneId)
             put("zone_name", address.zoneName)
             put("enabled", true)

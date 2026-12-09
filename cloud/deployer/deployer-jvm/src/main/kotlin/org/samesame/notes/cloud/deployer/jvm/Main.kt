@@ -120,7 +120,8 @@ private fun runReal(options: Options, bundle: WorkerBundle, address: AddressChoi
         transport = JdkHttpTransport(),
         random = SecureDeployRandom(),
         sleeper = Sleeper { Thread.sleep(it) },
-        healthAttempts = options.healthAttempts,
+        // A custom domain needs its certificate issued first, which can take minutes; workers.dev is seconds.
+        healthAttempts = options.healthAttempts ?: if (address is AddressChoice.CustomDomain) 60 else 12,
         healthIntervalMillis = 5_000,
     )
     execute(options, deployer, bundle, address, token)
@@ -259,7 +260,7 @@ private class Options {
     var help = false
     var tokenLink = false
     var allowAnyName = false
-    var healthAttempts = 12
+    var healthAttempts: Int? = null
 
     fun resolveToken(): String? =
         token ?: tokenFile?.readText()?.trim()?.takeIf { it.isNotEmpty() }
@@ -291,7 +292,7 @@ private class Options {
                     "--fake" -> o.fake = true
                     "--token-link" -> o.tokenLink = true
                     "--allow-any-name" -> o.allowAnyName = true
-                    "--health-attempts" -> o.healthAttempts = value().toIntOrNull() ?: 12
+                    "--health-attempts" -> o.healthAttempts = value().toIntOrNull()
                     else -> throw IllegalArgumentException("unknown option: $arg")
                 }
                 i++
@@ -331,6 +332,7 @@ private fun printUsage() {
 
         Bundle:
           --bundle <dir>       Folder with worker.mjs and bundle.json (default: cloud/deployer/bundle).
+          --health-attempts <n> How many 5 s health probes to wait (default 12; 60 for a custom domain).
 
         Examples:
           samesame-deploy --dry-run

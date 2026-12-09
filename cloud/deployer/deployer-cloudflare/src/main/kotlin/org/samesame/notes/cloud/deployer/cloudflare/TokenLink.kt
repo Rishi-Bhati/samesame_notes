@@ -8,7 +8,8 @@ package org.samesame.notes.cloud.deployer.cloudflare
  * The user lands on the summary of a ready token and only has to press "Continue to summary" and "Create Token".
  *
  * Keys: `workers_scripts` (Workers Scripts), `account_settings` (Account Settings, read: lets the token list its
- * account) and, only for a custom domain, `zone` (read) and `workers_routes` (Workers Routes) on the zone.
+ * account) and, only for a custom domain, `zone` (read: look up the zone id). `workers_routes` is NOT needed: a
+ * Custom Domain is a Worker Domain, not a route, and attaching one accepts Workers Scripts Write.
  * `type` is `edit` (the docs' name for Write) or `read`.
  */
 object TokenLink {
@@ -23,7 +24,6 @@ object TokenLink {
 
     val CUSTOM_DOMAIN: List<Permission> = FREE_ADDRESS + listOf(
         Permission("zone", "read"),
-        Permission("workers_routes", "edit"),
     )
 
     fun create(permissions: List<Permission> = FREE_ADDRESS, tokenName: String = "SameSame Cloud"): String {

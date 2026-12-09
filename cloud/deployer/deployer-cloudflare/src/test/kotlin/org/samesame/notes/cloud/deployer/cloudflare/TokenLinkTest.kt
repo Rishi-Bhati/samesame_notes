@@ -24,12 +24,13 @@ class TokenLinkTest {
     }
 
     @Test
-    fun `the custom-domain link adds zone read and workers routes`() {
+    fun `the custom-domain link adds zone read, and no route permission`() {
         val link = TokenLink.create(TokenLink.CUSTOM_DOMAIN)
         val permissions = java.net.URLDecoder.decode(link.substringAfter("permissionGroupKeys=").substringBefore("&"), "UTF-8")
         assertTrue(permissions.contains("""{"key":"zone","type":"read"}"""), permissions)
-        assertTrue(permissions.contains("""{"key":"workers_routes","type":"edit"}"""), permissions)
         assertTrue(permissions.contains("""{"key":"workers_scripts","type":"edit"}"""), permissions)
+        // A Custom Domain is a Worker Domain, not a route: asking for Workers Routes would be an extra permission.
+        assertFalse(permissions.contains("workers_routes"), permissions)
     }
 
     @Test
