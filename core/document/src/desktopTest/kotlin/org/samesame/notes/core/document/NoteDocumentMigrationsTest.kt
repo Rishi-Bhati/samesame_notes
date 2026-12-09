@@ -112,7 +112,7 @@ class NoteDocumentMigrationsTest {
         assertThat(doc.inlineObjects).containsExactly(ImageObject("img1", "media/a.png", 100f, 50f))
         val floating = store.readPage("n1", "p1").elements.single() as ObjectElement
         assertThat(FloatingObject.fromJson(floating.json)).isEqualTo(
-            FloatingObject(ImageObject("img2", "media/b.png", 10f, 20f), RectPu(1f, 2f, 11f, 22f)),
+            FloatingObject(ImageObject("7", "media/b.png", 10f, 20f), RectPu(1f, 2f, 11f, 22f)),
         )
 
         store.commit("n1", NoteSnapshot(doc.copy(title = "new")))
@@ -223,7 +223,7 @@ class NoteDocumentMigrationsTest {
         File(root, "n1/ink").mkdirs()
         File(root, "n1/document.json").writeText("""{"formatVersion":4,"id":"n1","pages":[{"id":"p1"}]}""")
         val painting = FloatingObject(
-            PaintingObject("d1", "media/t.png", "media/s.drw", RectPu(10f, 20f, 110f, 220f)),
+            PaintingObject("3", "media/t.png", "media/s.drw", RectPu(10f, 20f, 110f, 220f)),
             RectPu(5f, 6f, 105f, 206f),
         )
         val store = store(root)

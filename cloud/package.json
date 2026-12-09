@@ -1,0 +1,23 @@
+{
+  "name": "samesame-cloud",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "codegen": "node protocol/scripts/codegen.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dev": "wrangler dev --local --port 8787 --inspector-port 0",
+    "bench": "node scripts/bench-latency.mjs",
+    "sim:billing": "node scripts/sim-billing.mjs",
+    "test:workerd": "node scripts/test-workerd.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.23.0",
+    "@cloudflare/workers-types": "^4.20260401.0",
+    "typescript": "^5.9.0",
+    "vitest": "^4.1.0",
+    "workerd": "1.20260815.1",
+    "wrangler": "^4.172.1"
+  }
+}

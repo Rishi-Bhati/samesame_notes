@@ -1,0 +1,51 @@
+{
+  "pairBootstrapRequest": {
+    "setupCode": "SAMESAME-SETUP-1234",
+    "deviceName": "Pixel 9",
+    "platform": "android"
+  },
+  "catalogPushRequest": {
+    "expectedVaultSeq": 0,
+    "records": [
+      {
+        "recordId": "note-001",
+        "expectedSeq": 0,
+        "ciphertext": "dGVzdC1jaXBoZXJ0ZXh0",
+        "nonce": "MTIzNDU2Nzg5MDEy",
+        "hlc": "2026-12-09T14:00:00.000Z-0000-devA",
+        "deleted": false
+      }
+    ]
+  },
+  "noteUpdatePushRequest": {
+    "updateId": "upd-001",
+    "expectedBaseSeq": 0,
+    "ciphertext": "ZW5jcnlwdGVkLXN0cm9rZS1iYXRjaA",
+    "nonce": "MTIzNDU2Nzg5MDEy"
+  },
+  "snapshotUploadRequest": {
+    "snapshotId": "snap-001",
+    "coversSeq": 5,
+    "ciphertext": "ZW5jcnlwdGVkLXNuYXBzaG90",
+    "nonce": "MTIzNDU2Nzg5MDEy"
+  },
+  "blobInitRequest": {
+    "blobId": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+    "noteId": "note-001",
+    "totalSize": 131072,
+    "chunkSize": 65536,
+    "totalChunks": 2
+  },
+  "roomClientOp": {
+    "type": "op",
+    "updateId": "live-op-1",
+    "ciphertext": "ZW5jcnlwdGVkLWxpdmUtc3Ryb2tl",
+    "nonce": "MTIzNDU2Nzg5MDEy",
+    "persist": true
+  },
+  "roomClientPresence": {
+    "type": "presence",
+    "ciphertext": "ZW5jcnlwdGVkLWN1cnNvcg",
+    "nonce": "MTIzNDU2Nzg5MDEy"
+  }
+}

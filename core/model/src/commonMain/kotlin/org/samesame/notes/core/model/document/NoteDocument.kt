@@ -26,9 +26,12 @@ import org.samesame.notes.core.model.richtext.RichText
  * bullet or number; a v8 checklist reads as `list = None, checkbox = true` (NoteDocumentMigrations.v8ToV9); v10 added the
  * defaulted [NoteDocument.markdown] (null for every rich-text note, so a v9 note reads as the same value, v9ToV10); v11 added
  * the defaulted [PageSpec.textMarkup] and [PageSpec.rotation], both left out of the JSON while empty/0, so a v10 note reads
- * as the same value and a note without PDF features is v10 text apart from the version (v10ToV11).
+ * as the same value and a note without PDF features is v10 text apart from the version (v10ToV11); v12 is the stable-id
+ * version for cloud sync: no new fields, but every syncable entity carries a unique id (recordings and PDF markups with a
+ * blank or repeated id get fresh ones, v11ToV12) and the page layer files are written as v3 (element id == object id, see
+ * PageLayerCodec), so ids survive edit, move, copy, undo and a save/reload.
  */
-const val NOTE_DOCUMENT_FORMAT_VERSION = 11
+const val NOTE_DOCUMENT_FORMAT_VERSION = 12
 
 /** Shared JSON configuration for document structures (defaults are written, unknown keys ignored). */
 val NoteJson: Json = Json {

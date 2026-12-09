@@ -26,6 +26,14 @@ sealed interface NoteObject {
     val id: String
 }
 
+/** This object with its id replaced by [newId]; every other field is kept (stable-id normalisation, copy-paste). */
+fun NoteObject.withId(newId: String): NoteObject = when (this) {
+    is ImageObject -> copy(id = newId)
+    is TextBoxObject -> copy(id = newId)
+    is VoiceObject -> copy(id = newId)
+    is PaintingObject -> copy(id = newId)
+}
+
 @Serializable @SerialName("image")
 data class ImageObject(
     override val id: String,

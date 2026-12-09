@@ -13,6 +13,7 @@ import org.samesame.notes.core.model.document.TemplateRef
 import org.samesame.notes.core.model.document.ViewState
 import org.samesame.notes.core.model.richtext.RichText
 import java.io.File
+import java.util.UUID
 
 object NoteDocumentMigrations {
     /** A v6 (or older) document's remaining field: v7 moved the reading position to the per-note store. */
@@ -25,6 +26,35 @@ object NoteDocumentMigrations {
      */
     fun legacyViewState(text: String): ViewState? =
         runCatching { NoteJson.decodeFromString(LegacyDocumentViewState.serializer(), text).viewState }.getOrNull()
+
+    /**
+     * v11 -> v12 (stable ids for sync) adds no fields. Pages, inline objects, recordings and PDF markups already carry ids; this
+     * gives a recording or a markup whose id is blank or repeats an earlier one a fresh id (a damaged or hand-made file), so the
+     * ids of one note are unique per kind. Pages and inline objects are referenced by name (ink file, body runs) and are left
+     * alone. The page files get their ids as they are read ([org.samesame.notes.core.ink.page.PageLayerCodec] v3).
+     * Idempotent: a document that already has unique ids comes back equal apart from the version.
+     */
+    fun v11ToV12(v11: NoteDocument, newId: () -> String = { UUID.randomUUID().toString() }): NoteDocument {
+        val usedRecordings = HashSet<String>()
+        val recordings = v11.recordings.map { r ->
+            if (r.id.isNotBlank() && usedRecordings.add(r.id)) r else r.copy(id = freshUnique(usedRecordings, newId))
+        }
+        val usedMarkup = HashSet<String>()
+        val pages = v11.pages.map { page ->
+            if (page.textMarkup.isEmpty()) page else page.copy(
+                textMarkup = page.textMarkup.map { m ->
+                    if (m.id.isNotBlank() && usedMarkup.add(m.id)) m else m.copy(id = freshUnique(usedMarkup, newId))
+                },
+            )
+        }
+        return v11.copy(formatVersion = NOTE_DOCUMENT_FORMAT_VERSION, recordings = recordings, pages = pages)
+    }
+
+    private fun freshUnique(used: MutableSet<String>, newId: () -> String): String {
+        var id = newId()
+        while (!used.add(id)) id = newId()
+        return id
+    }
 
     /** v10 -> v11 only adds the defaulted [org.samesame.notes.core.model.document.PageSpec.textMarkup] (empty) and `rotation` (0). */
     fun v10ToV11(v10: NoteDocument): NoteDocument = v10.copy(formatVersion = NOTE_DOCUMENT_FORMAT_VERSION)

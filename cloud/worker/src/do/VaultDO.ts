@@ -1,0 +1,1360 @@
+import { DurableObject } from "cloudflare:workers";
+import type {
+  AccountDeleteRequest,
+  AccountDeleteResponse,
+  AuthRefreshRequest,
+  AuthRefreshResponse,
+  CatalogPullResponse,
+  CatalogPushRequest,
+  CatalogPushResponse,
+  CatalogRecordEnvelope,
+  DeviceInfo,
+  DeviceListResponse,
+  DeviceRevokeResponse,
+  NotePullResponse,
+  NoteUpdatePushResponse,
+  PairBootstrapRequest,
+  PairCodeCreateRequest,
+  PairCodeCreateResponse,
+  PairCompleteRequest,
+  PairCompleteResponse,
+  Platform,
+  QuotaResponse,
+  VaultCatalogChangedEvent,
+  VaultCatalogPullRes,
+  VaultCatalogPushAck,
+  VaultClientMessage,
+  VaultEpochChangedEvent,
+  VaultNoteChangedEvent,
+  VaultNotePullRes,
+  VaultNotePushAck,
+  VaultServerError,
+  VaultServerMessage,
+  VaultServerPong,
+} from "../../../protocol/generated/ts/protocol.js";
+import {
+  randomId,
+  randomPairCode,
+  randomToken,
+  sha256Hex,
+  signDeviceToken,
+  timingSafeEqual,
+  verifyDeviceToken,
+} from "../crypto/token.js";
+import {
+  DEFAULT_MAX_ACCOUNT_BYTES,
+  DEFAULT_MAX_BLOB_BYTES,
+  DEFAULT_RATE_LIMIT_MAX_BOOTSTRAP,
+  DEFAULT_RATE_LIMIT_MAX_PAIR,
+  DEFAULT_RATE_LIMIT_WINDOW_MS,
+  DEFAULT_TOKEN_TTL_SECONDS,
+  type Env,
+  parsePositiveInt,
+  type VaultSocketAttachment,
+  type VerifiedDevice,
+} from "../env.js";
+import { CORS_HEADERS, errorResponse, extractBearerToken, extractClientIp, jsonResponse } from "../http.js";
+import type { BlobStore } from "../storage/BlobStore.js";
+import { R2BlobStore } from "../storage/R2BlobStore.js";
+import { SqliteBlobStore } from "../storage/SqliteBlobStore.js";
+
+const VALID_PLATFORMS = new Set<Platform>(["android", "desktop", "web", "jvm-test", "ts-test"]);
+
+export class VaultDO extends DurableObject<Env> {
+  private sql: SqlStorage;
+  private blobStore: BlobStore;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.blobStore = env.BLOBS_R2
+      ? new R2BlobStore(env.BLOBS_R2, ctx.storage, this.sql)
+      : new SqliteBlobStore(ctx.storage, this.sql);
+    this.ctx.blockConcurrencyWhile(async () => {
+      this.initSchema();
+    });
+  }
+
+  private initSchema(): void {
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS devices (
+        device_id TEXT PRIMARY KEY,
+        device_name TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        public_key TEXT,
+        refresh_token_hash TEXT NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        revoked_at INTEGER
+      );
+
+      CREATE TABLE IF NOT EXISTS pairing_codes (
+        code_hash TEXT PRIMARY KEY,
+        created_by_device_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        used_at INTEGER
+      );
+
+      CREATE TABLE IF NOT EXISTS catalog_records (
+        record_id TEXT PRIMARY KEY,
+        seq INTEGER NOT NULL,
+        ciphertext TEXT NOT NULL,
+        nonce TEXT NOT NULL,
+        hlc TEXT NOT NULL,
+        deleted INTEGER NOT NULL DEFAULT 0,
+        device_id TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_catalog_seq ON catalog_records(seq);
+
+      CREATE TABLE IF NOT EXISTS blob_manifests (
+        blob_id TEXT PRIMARY KEY,
+        note_id TEXT NOT NULL,
+        total_size INTEGER NOT NULL,
+        chunk_size INTEGER NOT NULL,
+        total_chunks INTEGER NOT NULL,
+        complete INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS blob_chunks (
+        blob_id TEXT NOT NULL,
+        chunk_index INTEGER NOT NULL,
+        data BLOB NOT NULL,
+        PRIMARY KEY (blob_id, chunk_index)
+      );
+
+      CREATE TABLE IF NOT EXISTS blob_r2_chunks (
+        blob_id TEXT NOT NULL,
+        chunk_index INTEGER NOT NULL,
+        byte_length INTEGER NOT NULL,
+        PRIMARY KEY (blob_id, chunk_index)
+      );
+
+      CREATE TABLE IF NOT EXISTS known_notes (
+        note_id TEXT PRIMARY KEY,
+        byte_size INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS rate_limits (
+        bucket_key TEXT PRIMARY KEY,
+        window_start INTEGER NOT NULL,
+        count INTEGER NOT NULL
+      );
+    `);
+  }
+
+  private getMeta(key: string): string | null {
+    const rows = this.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = ?", key).toArray();
+    return rows.length > 0 ? rows[0].value : null;
+  }
+
+  private setMeta(key: string, value: string): void {
+    this.sql.exec(
+      "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      key,
+      value
+    );
+  }
+
+  private getVaultSeq(): number {
+    return Number(this.getMeta("vault_seq") ?? "0");
+  }
+
+  private getVaultEpoch(): number {
+    return Number(this.getMeta("vault_epoch") ?? "1");
+  }
+
+  private getTokenTtlMs(): number {
+    return parsePositiveInt(this.env.TOKEN_TTL_SECONDS, DEFAULT_TOKEN_TTL_SECONDS) * 1000;
+  }
+
+  private getMaxAccountBytes(): number {
+    return parsePositiveInt(this.env.MAX_ACCOUNT_BYTES, DEFAULT_MAX_ACCOUNT_BYTES);
+  }
+
+  private getMaxBlobBytes(): number {
+    return parsePositiveInt(this.env.MAX_BLOB_BYTES, DEFAULT_MAX_BLOB_BYTES);
+  }
+
+  private getCatalogBytes(): number {
+    const row = this.sql
+      .exec<{ total: number | null }>("SELECT COALESCE(SUM(LENGTH(ciphertext) + LENGTH(nonce)), 0) AS total FROM catalog_records")
+      .toArray()[0];
+    return Number(row?.total ?? 0);
+  }
+
+  private getNoteBytes(): number {
+    const row = this.sql
+      .exec<{ total: number | null }>("SELECT COALESCE(SUM(byte_size), 0) AS total FROM known_notes")
+      .toArray()[0];
+    return Number(row?.total ?? 0);
+  }
+
+  private trackKnownNote(noteId: string, byteSize?: number): void {
+    const now = Date.now();
+    if (byteSize !== undefined) {
+      this.sql.exec(
+        `INSERT INTO known_notes (note_id, byte_size, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(note_id) DO UPDATE SET byte_size = excluded.byte_size, updated_at = excluded.updated_at`,
+        noteId,
+        Math.max(0, byteSize),
+        now
+      );
+    } else {
+      this.sql.exec(
+        `INSERT INTO known_notes (note_id, byte_size, updated_at) VALUES (?, 0, ?)
+         ON CONFLICT(note_id) DO UPDATE SET updated_at = excluded.updated_at`,
+        noteId,
+        now
+      );
+    }
+  }
+
+  private checkRateLimit(bucketKey: string, maxRequests: number): Response | null {
+    const windowMs = parsePositiveInt(this.env.RATE_LIMIT_WINDOW_MS, DEFAULT_RATE_LIMIT_WINDOW_MS);
+    const now = Date.now();
+    let limitedRetrySeconds = 0;
+
+    this.ctx.storage.transactionSync(() => {
+      const rows = this.sql
+        .exec<{ window_start: number; count: number }>(
+          "SELECT window_start, count FROM rate_limits WHERE bucket_key = ?",
+          bucketKey
+        )
+        .toArray();
+      if (rows.length === 0 || now - rows[0].window_start >= windowMs) {
+        this.sql.exec(
+          `INSERT INTO rate_limits (bucket_key, window_start, count) VALUES (?, ?, 1)
+           ON CONFLICT(bucket_key) DO UPDATE SET window_start = excluded.window_start, count = 1`,
+          bucketKey,
+          now
+        );
+        return;
+      }
+      if (rows[0].count >= maxRequests) {
+        const remainingMs = Math.max(1000, windowMs - (now - rows[0].window_start));
+        limitedRetrySeconds = Math.ceil(remainingMs / 1000);
+        return;
+      }
+      this.sql.exec("UPDATE rate_limits SET count = count + 1 WHERE bucket_key = ?", bucketKey);
+    });
+
+    if (limitedRetrySeconds > 0) {
+      return errorResponse(
+        429,
+        "RATE_LIMITED",
+        `Too many requests; retry after ${limitedRetrySeconds}s`,
+        { retryAfterSeconds: limitedRetrySeconds },
+        { "Retry-After": String(limitedRetrySeconds) }
+      );
+    }
+    return null;
+  }
+
+  private async issueDeviceToken(accountId: string, deviceId: string, vaultEpoch: number, now: number): Promise<{ deviceToken: string; expiresAt: number }> {
+    const secret = this.env.TOKEN_SECRET;
+    if (!secret || secret.trim().length === 0) {
+      throw new Error("TOKEN_SECRET is not configured");
+    }
+    const expiresAt = now + this.getTokenTtlMs();
+    const deviceToken = await signDeviceToken(secret, {
+      accountId,
+      deviceId,
+      vaultEpoch,
+      iat: now,
+      exp: expiresAt,
+    });
+    return { deviceToken, expiresAt };
+  }
+
+  private isDeviceActive(deviceId: string): boolean {
+    const rows = this.sql
+      .exec<{ revoked_at: number | null }>("SELECT revoked_at FROM devices WHERE device_id = ?", deviceId)
+      .toArray();
+    return rows.length > 0 && rows[0].revoked_at === null;
+  }
+
+  private async authenticate(
+    request: Request
+  ): Promise<{ ok: true; device: VerifiedDevice } | { ok: false; response: Response }> {
+    const secret = this.env.TOKEN_SECRET;
+    if (!secret || secret.trim().length === 0) {
+      return {
+        ok: false,
+        response: errorResponse(503, "SERVER_MISCONFIGURED", "Server TOKEN_SECRET is not configured"),
+      };
+    }
+
+    const token = extractBearerToken(request);
+    if (!token) {
+      return { ok: false, response: errorResponse(401, "UNAUTHORIZED", "Missing device token") };
+    }
+
+    const verified = await verifyDeviceToken(secret, token);
+    if (!verified.ok) {
+      return {
+        ok: false,
+        response: errorResponse(
+          401,
+          verified.code,
+          verified.code === "TOKEN_EXPIRED" ? "Device token expired; refresh required" : "Invalid device token"
+        ),
+      };
+    }
+
+    const expectedAccountId = this.getMeta("account_id") ?? request.headers.get("X-Account-Id") ?? "default";
+    if (verified.payload.accountId !== expectedAccountId) {
+      return { ok: false, response: errorResponse(401, "UNAUTHORIZED", "Token account mismatch") };
+    }
+
+    if (!this.isDeviceActive(verified.payload.deviceId)) {
+      return { ok: false, response: errorResponse(401, "DEVICE_REVOKED", "Device is revoked or unknown") };
+    }
+
+    const currentEpoch = this.getVaultEpoch();
+    if (verified.payload.vaultEpoch < currentEpoch) {
+      return {
+        ok: false,
+        response: errorResponse(401, "TOKEN_EPOCH_STALE", "Vault epoch changed; refresh token and re-wrap keys"),
+      };
+    }
+
+    this.sql.exec("UPDATE devices SET last_seen_at = ? WHERE device_id = ?", Date.now(), verified.payload.deviceId);
+    return {
+      ok: true,
+      device: {
+        accountId: verified.payload.accountId,
+        deviceId: verified.payload.deviceId,
+        vaultEpoch: verified.payload.vaultEpoch,
+        exp: verified.payload.exp,
+      },
+    };
+  }
+
+  private fanOutToOthers(originDeviceId: string | null, event: VaultServerMessage): number {
+    const payload = JSON.stringify(event);
+    let delivered = 0;
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as VaultSocketAttachment | null;
+      if (originDeviceId && att && att.deviceId === originDeviceId) continue;
+      try {
+        ws.send(payload);
+        delivered++;
+      } catch {
+        // Socket may be closing; ignore.
+      }
+    }
+    return delivered;
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method;
+
+    if (method === "POST" && path === "/internal/pair/bootstrap") {
+      return this.handlePairBootstrap(request);
+    }
+    if (method === "POST" && path === "/internal/pair/complete") {
+      return this.handlePairComplete(request);
+    }
+    if (method === "POST" && path === "/internal/auth/refresh") {
+      return this.handleAuthRefresh(request);
+    }
+    if (method === "POST" && path === "/internal/notify/note-changed") {
+      return this.handleNotifyNoteChanged(request);
+    }
+
+    const authResult = await this.authenticate(request);
+    if (!authResult.ok) {
+      return authResult.response;
+    }
+    const auth = authResult.device;
+
+    if (method === "GET" && path === "/internal/ws/vault") {
+      return this.handleVaultWebSocket(request, auth);
+    }
+    if (method === "POST" && path === "/internal/pair/code") {
+      return this.handlePairCodeCreate(request, auth);
+    }
+    if (method === "GET" && path === "/internal/devices") {
+      return this.handleListDevices();
+    }
+    const revokeMatch = path.match(/^\/internal\/devices\/([^/]+)$/);
+    if (method === "DELETE" && revokeMatch) {
+      return this.handleRevokeDevice(decodeURIComponent(revokeMatch[1]));
+    }
+    if (method === "POST" && path === "/internal/catalog/push") {
+      return this.handleCatalogPushHttp(request, auth);
+    }
+    if (method === "GET" && path === "/internal/catalog/pull") {
+      const cursor = Math.max(0, Number(url.searchParams.get("cursor") ?? "0") || 0);
+      const limit = Math.min(Math.max(1, Number(url.searchParams.get("limit") ?? "200") || 200), 1000);
+      return jsonResponse(this.queryCatalogPull(cursor, limit));
+    }
+    if (method === "POST" && path === "/internal/blobs/init") {
+      return this.handleBlobInit(request, auth.accountId);
+    }
+    const chunkMatch = path.match(/^\/internal\/blobs\/([^/]+)\/chunks\/(\d+)$/);
+    if (method === "PUT" && chunkMatch) {
+      return this.handleBlobChunkPut(request, auth.accountId, decodeURIComponent(chunkMatch[1]), Number(chunkMatch[2]));
+    }
+    const manifestMatch = path.match(/^\/internal\/blobs\/([^/]+)\/manifest$/);
+    if (method === "GET" && manifestMatch) {
+      return this.handleBlobManifest(auth.accountId, decodeURIComponent(manifestMatch[1]));
+    }
+    const blobGetMatch = path.match(/^\/internal\/blobs\/([^/]+)$/);
+    if (method === "GET" && blobGetMatch) {
+      return this.handleBlobGet(auth.accountId, decodeURIComponent(blobGetMatch[1]));
+    }
+    if (method === "GET" && path === "/internal/quota") {
+      return this.handleQuota(auth.accountId);
+    }
+    if (method === "DELETE" && path === "/internal/account") {
+      return this.handleDeleteAccount(request, auth);
+    }
+    if (method === "GET" && path === "/internal/stats") {
+      return jsonResponse({
+        accountId: auth.accountId,
+        vaultSeq: this.getVaultSeq(),
+        vaultEpoch: this.getVaultEpoch(),
+        blobStore: this.blobStore.kind,
+        databaseSizeBytes: this.sql.databaseSize,
+        connectedSockets: this.ctx.getWebSockets().length,
+      });
+    }
+
+    return errorResponse(404, "NOT_FOUND", `Unknown VaultDO route: ${method} ${path}`);
+  }
+
+  private async handlePairBootstrap(request: Request): Promise<Response> {
+    const maxAttempts = parsePositiveInt(this.env.RATE_LIMIT_MAX_BOOTSTRAP, DEFAULT_RATE_LIMIT_MAX_BOOTSTRAP);
+    const rateLimited = this.checkRateLimit(`bootstrap:${extractClientIp(request)}`, maxAttempts);
+    if (rateLimited) return rateLimited;
+
+    const expectedSetupCode = this.env.SETUP_CODE?.trim();
+    if (!expectedSetupCode) {
+      return errorResponse(503, "SETUP_UNAVAILABLE", "Server SETUP_CODE secret is not configured");
+    }
+    if (!this.env.TOKEN_SECRET?.trim()) {
+      return errorResponse(503, "SERVER_MISCONFIGURED", "Server TOKEN_SECRET is not configured");
+    }
+
+    let body: PairBootstrapRequest;
+    try {
+      body = (await request.json()) as PairBootstrapRequest;
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+    if (!body.setupCode || !body.deviceName || !VALID_PLATFORMS.has(body.platform)) {
+      return errorResponse(400, "INVALID_REQUEST", "setupCode, deviceName, and valid platform are required");
+    }
+
+    if (this.getMeta("setup_code_consumed_at") !== null) {
+      return errorResponse(409, "SETUP_CODE_CONSUMED", "Setup code has already been consumed; use a pairing code");
+    }
+
+    if (!timingSafeEqual(body.setupCode, expectedSetupCode)) {
+      return errorResponse(401, "INVALID_SETUP_CODE", "Invalid setup code");
+    }
+
+    const activeCount = this.sql
+      .exec<{ c: number }>("SELECT COUNT(*) AS c FROM devices WHERE revoked_at IS NULL")
+      .toArray()[0].c;
+    if (activeCount > 0) {
+      return errorResponse(409, "ALREADY_BOOTSTRAPPED", "Vault already has an active device; use a pairing code");
+    }
+
+    const accountId = request.headers.get("X-Account-Id") ?? this.env.DEFAULT_ACCOUNT_ID ?? "default";
+    const deviceId = randomId("dev");
+    const refreshToken = randomToken(32);
+    const refreshTokenHash = await sha256Hex(refreshToken);
+    const now = Date.now();
+    const vaultEpoch = this.getVaultEpoch();
+
+    this.ctx.storage.transactionSync(() => {
+      this.setMeta("account_id", accountId);
+      if (this.getMeta("vault_seq") === null) this.setMeta("vault_seq", "0");
+      if (this.getMeta("vault_epoch") === null) this.setMeta("vault_epoch", String(vaultEpoch));
+      this.setMeta("setup_code_consumed_at", String(now));
+      this.sql.exec(
+        `INSERT INTO devices (device_id, device_name, platform, public_key, refresh_token_hash, created_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        deviceId,
+        body.deviceName.slice(0, 120),
+        body.platform,
+        body.publicKey ?? null,
+        refreshTokenHash,
+        now,
+        now
+      );
+    });
+
+    const { deviceToken, expiresAt } = await this.issueDeviceToken(accountId, deviceId, vaultEpoch, now);
+    const resp: PairCompleteResponse = {
+      accountId,
+      deviceId,
+      deviceToken,
+      refreshToken,
+      expiresAt,
+      vaultEpoch,
+      serverTime: now,
+    };
+    return jsonResponse(resp, 201);
+  }
+
+  private async handlePairCodeCreate(request: Request, auth: VerifiedDevice): Promise<Response> {
+    const rateLimited = this.checkRateLimit(`pair_code:${auth.deviceId}`, 20);
+    if (rateLimited) return rateLimited;
+
+    let body: PairCodeCreateRequest = {};
+    try {
+      const text = await request.text();
+      if (text.trim().length > 0) body = JSON.parse(text) as PairCodeCreateRequest;
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+    const ttl = Math.min(Math.max(Number(body.ttlSeconds ?? 300), 30), 600);
+    const code = randomPairCode(8);
+    const codeHash = await sha256Hex(code);
+    const now = Date.now();
+    const expiresAt = now + ttl * 1000;
+
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM pairing_codes WHERE expires_at < ?", now);
+      this.sql.exec(
+        "INSERT INTO pairing_codes (code_hash, created_by_device_id, expires_at, used_at) VALUES (?, ?, ?, NULL)",
+        codeHash,
+        auth.deviceId,
+        expiresAt
+      );
+    });
+
+    const resp: PairCodeCreateResponse = { code, expiresAt };
+    return jsonResponse(resp, 201);
+  }
+
+  private async handlePairComplete(request: Request): Promise<Response> {
+    const maxAttempts = parsePositiveInt(this.env.RATE_LIMIT_MAX_PAIR, DEFAULT_RATE_LIMIT_MAX_PAIR);
+    const rateLimited = this.checkRateLimit(`pair_complete:${extractClientIp(request)}`, maxAttempts);
+    if (rateLimited) return rateLimited;
+
+    if (!this.env.TOKEN_SECRET?.trim()) {
+      return errorResponse(503, "SERVER_MISCONFIGURED", "Server TOKEN_SECRET is not configured");
+    }
+
+    let body: PairCompleteRequest;
+    try {
+      body = (await request.json()) as PairCompleteRequest;
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+    if (!body.code || !body.deviceName || !VALID_PLATFORMS.has(body.platform)) {
+      return errorResponse(400, "INVALID_REQUEST", "code, deviceName, and valid platform are required");
+    }
+
+    const codeHash = await sha256Hex(body.code.trim().toUpperCase());
+    const now = Date.now();
+    const deviceId = randomId("dev");
+    const refreshToken = randomToken(32);
+    const refreshTokenHash = await sha256Hex(refreshToken);
+
+    let err: Response | null = null;
+    this.ctx.storage.transactionSync(() => {
+      const rows = this.sql
+        .exec<{ expires_at: number; used_at: number | null }>(
+          "SELECT expires_at, used_at FROM pairing_codes WHERE code_hash = ?",
+          codeHash
+        )
+        .toArray();
+      if (rows.length === 0) {
+        err = errorResponse(401, "INVALID_PAIR_CODE", "Pairing code not found");
+        return;
+      }
+      if (rows[0].used_at !== null) {
+        err = errorResponse(409, "PAIR_CODE_USED", "Pairing code was already used");
+        return;
+      }
+      if (rows[0].expires_at < now) {
+        err = errorResponse(410, "PAIR_CODE_EXPIRED", "Pairing code expired");
+        return;
+      }
+      this.sql.exec("UPDATE pairing_codes SET used_at = ? WHERE code_hash = ?", now, codeHash);
+      this.sql.exec(
+        `INSERT INTO devices (device_id, device_name, platform, public_key, refresh_token_hash, created_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        deviceId,
+        body.deviceName.slice(0, 120),
+        body.platform,
+        body.publicKey ?? null,
+        refreshTokenHash,
+        now,
+        now
+      );
+    });
+
+    if (err) return err;
+
+    const accountId = this.getMeta("account_id") ?? request.headers.get("X-Account-Id") ?? "default";
+    const vaultEpoch = this.getVaultEpoch();
+    const { deviceToken, expiresAt } = await this.issueDeviceToken(accountId, deviceId, vaultEpoch, now);
+    const resp: PairCompleteResponse = {
+      accountId,
+      deviceId,
+      deviceToken,
+      refreshToken,
+      expiresAt,
+      vaultEpoch,
+      serverTime: now,
+    };
+    return jsonResponse(resp, 201);
+  }
+
+  private async handleAuthRefresh(request: Request): Promise<Response> {
+    const rateLimited = this.checkRateLimit(`auth_refresh:${extractClientIp(request)}`, 30);
+    if (rateLimited) return rateLimited;
+
+    if (!this.env.TOKEN_SECRET?.trim()) {
+      return errorResponse(503, "SERVER_MISCONFIGURED", "Server TOKEN_SECRET is not configured");
+    }
+
+    let body: AuthRefreshRequest;
+    try {
+      body = (await request.json()) as AuthRefreshRequest;
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+    if (!body.refreshToken || body.refreshToken.length < 16) {
+      return errorResponse(400, "INVALID_REQUEST", "refreshToken is required");
+    }
+
+    const oldHash = await sha256Hex(body.refreshToken);
+    const newRefreshToken = randomToken(32);
+    const newRefreshHash = await sha256Hex(newRefreshToken);
+    const now = Date.now();
+
+    let foundDeviceId: string | null = null;
+    let revoked = false;
+    this.ctx.storage.transactionSync(() => {
+      const rows = this.sql
+        .exec<{ device_id: string; revoked_at: number | null }>(
+          "SELECT device_id, revoked_at FROM devices WHERE refresh_token_hash = ?",
+          oldHash
+        )
+        .toArray();
+      if (rows.length === 0) return;
+      if (rows[0].revoked_at !== null) {
+        revoked = true;
+        return;
+      }
+      foundDeviceId = rows[0].device_id;
+      this.sql.exec(
+        "UPDATE devices SET refresh_token_hash = ?, last_seen_at = ? WHERE device_id = ?",
+        newRefreshHash,
+        now,
+        foundDeviceId
+      );
+    });
+
+    if (revoked) {
+      return errorResponse(401, "DEVICE_REVOKED", "Device has been revoked");
+    }
+    if (!foundDeviceId) {
+      return errorResponse(401, "INVALID_REFRESH_TOKEN", "Invalid refresh token");
+    }
+
+    const accountId = this.getMeta("account_id") ?? request.headers.get("X-Account-Id") ?? "default";
+    const vaultEpoch = this.getVaultEpoch();
+    const { deviceToken, expiresAt } = await this.issueDeviceToken(accountId, foundDeviceId, vaultEpoch, now);
+    const resp: AuthRefreshResponse = {
+      accountId,
+      deviceId: foundDeviceId,
+      deviceToken,
+      refreshToken: newRefreshToken,
+      expiresAt,
+      vaultEpoch,
+      serverTime: now,
+    };
+    return jsonResponse(resp);
+  }
+
+  private handleListDevices(): Response {
+    const rows = this.sql
+      .exec<{
+        device_id: string;
+        device_name: string;
+        platform: Platform;
+        created_at: number;
+        last_seen_at: number;
+        revoked_at: number | null;
+      }>("SELECT device_id, device_name, platform, created_at, last_seen_at, revoked_at FROM devices ORDER BY created_at ASC")
+      .toArray();
+
+    const devices: DeviceInfo[] = rows.map((r) => ({
+      deviceId: r.device_id,
+      deviceName: r.device_name,
+      platform: r.platform,
+      createdAt: r.created_at,
+      lastSeenAt: r.last_seen_at,
+      ...(r.revoked_at !== null ? { revokedAt: r.revoked_at } : {}),
+    }));
+    const resp: DeviceListResponse = { devices, vaultEpoch: this.getVaultEpoch() };
+    return jsonResponse(resp);
+  }
+
+  private handleRevokeDevice(deviceId: string): Response {
+    const now = Date.now();
+    let status = "ok" as "ok" | "not_found" | "already_revoked";
+    let nextEpoch = this.getVaultEpoch();
+
+    this.ctx.storage.transactionSync(() => {
+      const rows = this.sql
+        .exec<{ revoked_at: number | null }>("SELECT revoked_at FROM devices WHERE device_id = ?", deviceId)
+        .toArray();
+      if (rows.length === 0) {
+        status = "not_found";
+        return;
+      }
+      if (rows[0].revoked_at !== null) {
+        status = "already_revoked";
+        return;
+      }
+      this.sql.exec("UPDATE devices SET revoked_at = ? WHERE device_id = ?", now, deviceId);
+      nextEpoch = this.getVaultEpoch() + 1;
+      this.setMeta("vault_epoch", String(nextEpoch));
+    });
+
+    if (status === "not_found") {
+      return errorResponse(404, "DEVICE_NOT_FOUND", `Device ${deviceId} not found`);
+    }
+    if (status === "already_revoked") {
+      return errorResponse(409, "ALREADY_REVOKED", `Device ${deviceId} is already revoked`);
+    }
+
+    for (const ws of this.ctx.getWebSockets(deviceId)) {
+      try {
+        ws.close(4001, "Device revoked");
+      } catch {
+        // ignore
+      }
+    }
+
+    const epochEvent: VaultEpochChangedEvent = {
+      type: "vault_epoch_changed",
+      vaultEpoch: nextEpoch,
+      revokedDeviceId: deviceId,
+      serverTime: now,
+    };
+    this.fanOutToOthers(deviceId, epochEvent);
+
+    const accountId = this.getMeta("account_id") ?? "default";
+    const knownNotes = this.sql.exec<{ note_id: string }>("SELECT note_id FROM known_notes").toArray();
+    if (knownNotes.length > 0) {
+      this.ctx.waitUntil(
+        Promise.allSettled(
+          knownNotes.map((r) => {
+            const stub = this.env.NOTE_ROOM_DO.get(this.env.NOTE_ROOM_DO.idFromName(`${accountId}:${r.note_id}`));
+            return stub.fetch("https://note.internal/internal/epoch", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "X-Account-Id": accountId, "X-Note-Id": r.note_id },
+              body: JSON.stringify({ minVaultEpoch: nextEpoch }),
+            });
+          })
+        )
+      );
+    }
+
+    const resp: DeviceRevokeResponse = { ok: true, deviceId, vaultEpoch: nextEpoch, revokedAt: now };
+    return jsonResponse(resp);
+  }
+
+  private async applyCatalogPush(
+    auth: VerifiedDevice,
+    body: CatalogPushRequest
+  ): Promise<
+    | { ok: true; response: CatalogPushResponse }
+    | { ok: false; status: number; code: string; message: string; currentSeq?: number }
+  > {
+    if (!Array.isArray(body.records)) {
+      return { ok: false, status: 400, code: "INVALID_REQUEST", message: "records array is required" };
+    }
+
+    const incomingBytes = body.records.reduce(
+      (sum, r) => sum + (r.ciphertext?.length ?? 0) + (r.nonce?.length ?? 0),
+      0
+    );
+    const maxAccountBytes = this.getMaxAccountBytes();
+    const blobBytes = await this.blobStore.getTotalBlobBytes(auth.accountId);
+    const currentUsed = blobBytes + this.getCatalogBytes() + this.getNoteBytes();
+    if (currentUsed + incomingBytes > maxAccountBytes) {
+      return {
+        ok: false,
+        status: 413,
+        code: "QUOTA_EXCEEDED",
+        message: `Account quota of ${maxAccountBytes} bytes exceeded`,
+      };
+    }
+
+    const now = Date.now();
+    let err: { status: number; code: string; message: string; currentSeq?: number } | null = null;
+    const applied: CatalogRecordEnvelope[] = [];
+    let finalSeq = 0;
+
+    this.ctx.storage.transactionSync(() => {
+      let currentVaultSeq = this.getVaultSeq();
+      if (body.expectedVaultSeq !== undefined && body.expectedVaultSeq !== currentVaultSeq) {
+        err = {
+          status: 409,
+          code: "SEQ_CONFLICT",
+          message: `Expected vaultSeq ${body.expectedVaultSeq}, actual is ${currentVaultSeq}`,
+          currentSeq: currentVaultSeq,
+        };
+        return;
+      }
+
+      for (const rec of body.records) {
+        if (!rec.recordId || !rec.ciphertext || !rec.nonce || !rec.hlc) {
+          err = { status: 400, code: "INVALID_RECORD", message: "recordId, ciphertext, nonce, and hlc are required" };
+          return;
+        }
+        if (rec.expectedSeq !== undefined) {
+          const existing = this.sql
+            .exec<{ seq: number }>("SELECT seq FROM catalog_records WHERE record_id = ?", rec.recordId)
+            .toArray();
+          const currentRecSeq = existing.length > 0 ? existing[0].seq : 0;
+          if (currentRecSeq !== rec.expectedSeq) {
+            err = {
+              status: 409,
+              code: "RECORD_SEQ_CONFLICT",
+              message: `Record ${rec.recordId} expectedSeq ${rec.expectedSeq}, actual is ${currentRecSeq}`,
+              currentSeq: currentRecSeq,
+            };
+            return;
+          }
+        }
+      }
+
+      for (const rec of body.records) {
+        currentVaultSeq += 1;
+        const deleted = Boolean(rec.deleted);
+        this.sql.exec(
+          `INSERT INTO catalog_records (record_id, seq, ciphertext, nonce, hlc, deleted, device_id, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(record_id) DO UPDATE SET
+             seq = excluded.seq,
+             ciphertext = excluded.ciphertext,
+             nonce = excluded.nonce,
+             hlc = excluded.hlc,
+             deleted = excluded.deleted,
+             device_id = excluded.device_id,
+             updated_at = excluded.updated_at`,
+          rec.recordId,
+          currentVaultSeq,
+          rec.ciphertext,
+          rec.nonce,
+          rec.hlc,
+          deleted ? 1 : 0,
+          auth.deviceId,
+          now
+        );
+        applied.push({
+          recordId: rec.recordId,
+          seq: currentVaultSeq,
+          ciphertext: rec.ciphertext,
+          nonce: rec.nonce,
+          hlc: rec.hlc,
+          deleted,
+          deviceId: auth.deviceId,
+          updatedAt: now,
+        });
+      }
+
+      this.setMeta("vault_seq", String(currentVaultSeq));
+      finalSeq = currentVaultSeq;
+    });
+
+    if (err) {
+      return { ok: false, ...(err as { status: number; code: string; message: string; currentSeq?: number }) };
+    }
+
+    if (applied.length > 0) {
+      const event: VaultCatalogChangedEvent = {
+        type: "catalog_changed",
+        vaultSeq: finalSeq,
+        originDeviceId: auth.deviceId,
+        serverTime: now,
+      };
+      this.fanOutToOthers(auth.deviceId, event);
+    }
+
+    return {
+      ok: true,
+      response: {
+        vaultSeq: finalSeq,
+        applied,
+        serverTime: now,
+      },
+    };
+  }
+
+  private async handleCatalogPushHttp(request: Request, auth: VerifiedDevice): Promise<Response> {
+    let body: CatalogPushRequest;
+    try {
+      body = (await request.json()) as CatalogPushRequest;
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+    const res = await this.applyCatalogPush(auth, body);
+    if (!res.ok) {
+      return errorResponse(res.status, res.code, res.message, res.currentSeq);
+    }
+    return jsonResponse(res.response);
+  }
+
+  private queryCatalogPull(cursor: number, limit: number): CatalogPullResponse {
+    const safeCursor = Math.max(0, cursor);
+    const safeLimit = Math.min(Math.max(1, limit), 1000);
+    const vaultSeq = this.getVaultSeq();
+
+    const rows = this.sql
+      .exec<{
+        record_id: string;
+        seq: number;
+        ciphertext: string;
+        nonce: string;
+        hlc: string;
+        deleted: number;
+        device_id: string;
+        updated_at: number;
+      }>(
+        `SELECT record_id, seq, ciphertext, nonce, hlc, deleted, device_id, updated_at
+         FROM catalog_records
+         WHERE seq > ?
+         ORDER BY seq ASC
+         LIMIT ?`,
+        safeCursor,
+        safeLimit + 1
+      )
+      .toArray();
+
+    const hasMore = rows.length > safeLimit;
+    const page = hasMore ? rows.slice(0, safeLimit) : rows;
+    const records: CatalogRecordEnvelope[] = page.map((r) => ({
+      recordId: r.record_id,
+      seq: r.seq,
+      ciphertext: r.ciphertext,
+      nonce: r.nonce,
+      hlc: r.hlc,
+      deleted: r.deleted === 1,
+      deviceId: r.device_id,
+      updatedAt: r.updated_at,
+    }));
+    const nextCursor = records.length > 0 ? records[records.length - 1].seq : safeCursor;
+
+    return {
+      cursor: safeCursor,
+      nextCursor,
+      hasMore,
+      vaultSeq,
+      records,
+    };
+  }
+
+  private async handleNotifyNoteChanged(request: Request): Promise<Response> {
+    let body: { noteId: string; latestSeq: number; originDeviceId: string; noteBytes?: number };
+    try {
+      body = (await request.json()) as { noteId: string; latestSeq: number; originDeviceId: string; noteBytes?: number };
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+    this.trackKnownNote(body.noteId, body.noteBytes);
+    const event: VaultNoteChangedEvent = {
+      type: "note_changed",
+      noteId: body.noteId,
+      latestSeq: body.latestSeq,
+      originDeviceId: body.originDeviceId,
+      serverTime: Date.now(),
+    };
+    const delivered = this.fanOutToOthers(body.originDeviceId, event);
+    return jsonResponse({ ok: true, delivered });
+  }
+
+  private async handleBlobInit(request: Request, accountId: string): Promise<Response> {
+    let body: Parameters<BlobStore["initBlob"]>[1];
+    try {
+      body = (await request.json()) as Parameters<BlobStore["initBlob"]>[1];
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+
+    const res = await this.blobStore.initBlob(accountId, body, {
+      maxBlobBytes: this.getMaxBlobBytes(),
+      maxAccountBytes: this.getMaxAccountBytes(),
+      currentNonBlobBytes: this.getCatalogBytes() + this.getNoteBytes(),
+    });
+    if (!res.ok) {
+      return errorResponse(res.status, res.code, res.message);
+    }
+    this.trackKnownNote(body.noteId);
+    return jsonResponse(res.response, res.status);
+  }
+
+  private async handleBlobChunkPut(
+    request: Request,
+    accountId: string,
+    blobId: string,
+    chunkIndex: number
+  ): Promise<Response> {
+    const buf = new Uint8Array(await request.arrayBuffer());
+    const res = await this.blobStore.putChunk(accountId, blobId, chunkIndex, buf);
+    if (!res.ok) {
+      return errorResponse(res.status, res.code, res.message);
+    }
+    return jsonResponse(res.response);
+  }
+
+  private async handleBlobManifest(accountId: string, blobId: string): Promise<Response> {
+    const manifest = await this.blobStore.getManifest(accountId, blobId);
+    if (!manifest) return errorResponse(404, "BLOB_NOT_FOUND", "Blob not found");
+    return jsonResponse(manifest);
+  }
+
+  private async handleBlobGet(accountId: string, blobId: string): Promise<Response> {
+    const res = await this.blobStore.getBlob(accountId, blobId);
+    if (!res.ok) {
+      return errorResponse(res.status, res.code, res.message);
+    }
+    return new Response(res.data, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(res.contentLength),
+        "Cache-Control": "private, immutable",
+        ...CORS_HEADERS,
+      },
+    });
+  }
+
+  private async handleQuota(accountId: string): Promise<Response> {
+    const blobBytes = await this.blobStore.getTotalBlobBytes(accountId);
+    const catalogBytes = this.getCatalogBytes();
+    const noteBytes = this.getNoteBytes();
+    const resp: QuotaResponse = {
+      accountId,
+      usedBytes: blobBytes + catalogBytes + noteBytes,
+      maxAccountBytes: this.getMaxAccountBytes(),
+      maxBlobBytes: this.getMaxBlobBytes(),
+      blobBytes,
+      catalogBytes,
+      noteBytes,
+      blobStore: this.blobStore.kind,
+    };
+    return jsonResponse(resp);
+  }
+
+  private async handleDeleteAccount(request: Request, auth: VerifiedDevice): Promise<Response> {
+    let body: AccountDeleteRequest;
+    try {
+      body = (await request.json()) as AccountDeleteRequest;
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+    if (body.confirm !== "DELETE_ACCOUNT") {
+      return errorResponse(400, "CONFIRMATION_REQUIRED", 'Body must include {"confirm":"DELETE_ACCOUNT"}');
+    }
+
+    const noteIds = new Set<string>();
+    for (const r of this.sql.exec<{ note_id: string }>("SELECT note_id FROM known_notes").toArray()) {
+      noteIds.add(r.note_id);
+    }
+    for (const r of this.sql.exec<{ note_id: string }>("SELECT DISTINCT note_id FROM blob_manifests").toArray()) {
+      noteIds.add(r.note_id);
+    }
+    if (Array.isArray(body.noteIds)) {
+      for (const id of body.noteIds) {
+        if (typeof id === "string" && id.trim().length > 0) noteIds.add(id.trim());
+      }
+    }
+
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.close(4002, "Account deleted");
+      } catch {
+        // ignore
+      }
+    }
+
+    const destroyResults = await Promise.allSettled(
+      Array.from(noteIds).map(async (noteId) => {
+        const stub = this.env.NOTE_ROOM_DO.get(this.env.NOTE_ROOM_DO.idFromName(`${auth.accountId}:${noteId}`));
+        const res = await stub.fetch("https://note.internal/internal/destroy", {
+          method: "POST",
+          headers: { "X-Account-Id": auth.accountId, "X-Note-Id": noteId },
+        });
+        if (!res.ok) throw new Error(`Failed to destroy note ${noteId}`);
+        return (await res.json()) as { deletedBytes?: number };
+      })
+    );
+
+    let deletedNotes = 0;
+    let deletedNoteBytes = 0;
+    for (const r of destroyResults) {
+      if (r.status === "fulfilled") {
+        deletedNotes++;
+        deletedNoteBytes += r.value.deletedBytes ?? 0;
+      }
+    }
+
+    const catalogBytes = this.getCatalogBytes();
+    const { deletedBlobs, deletedBytes: deletedBlobBytes } = await this.blobStore.deleteAllForAccount(auth.accountId);
+
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM devices");
+      this.sql.exec("DELETE FROM pairing_codes");
+      this.sql.exec("DELETE FROM catalog_records");
+      this.sql.exec("DELETE FROM blob_chunks");
+      this.sql.exec("DELETE FROM blob_r2_chunks");
+      this.sql.exec("DELETE FROM blob_manifests");
+      this.sql.exec("DELETE FROM known_notes");
+      this.sql.exec("DELETE FROM rate_limits");
+      this.sql.exec("DELETE FROM meta");
+    });
+
+    const resp: AccountDeleteResponse = {
+      deleted: true,
+      accountId: auth.accountId,
+      deletedNotes,
+      deletedBlobs,
+      deletedBytes: deletedBlobBytes + catalogBytes + deletedNoteBytes,
+      serverTime: Date.now(),
+    };
+    return jsonResponse(resp);
+  }
+
+  private handleVaultWebSocket(request: Request, auth: VerifiedDevice): Response {
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return errorResponse(426, "UPGRADE_REQUIRED", "Expected WebSocket upgrade");
+    }
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    this.ctx.acceptWebSocket(server, [auth.deviceId]);
+    const attachment: VaultSocketAttachment = {
+      accountId: auth.accountId,
+      deviceId: auth.deviceId,
+      vaultEpoch: auth.vaultEpoch,
+    };
+    server.serializeAttachment(attachment);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private sendWsError(ws: WebSocket, code: string, message: string, reqId?: string, currentSeq?: number): void {
+    const err: VaultServerError = {
+      type: "error",
+      code,
+      message,
+      ...(reqId !== undefined ? { reqId } : {}),
+      ...(currentSeq !== undefined ? { currentSeq } : {}),
+    };
+    ws.send(JSON.stringify(err));
+  }
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const att = ws.deserializeAttachment() as VaultSocketAttachment | null;
+    if (!att) {
+      ws.close(1011, "Missing socket attachment");
+      return;
+    }
+    if (!this.isDeviceActive(att.deviceId)) {
+      ws.close(4001, "Device revoked");
+      return;
+    }
+    if (typeof message !== "string") {
+      this.sendWsError(ws, "UNSUPPORTED_FRAME", "Expected JSON text frame");
+      return;
+    }
+
+    let parsed: VaultClientMessage;
+    try {
+      parsed = JSON.parse(message) as VaultClientMessage;
+    } catch {
+      this.sendWsError(ws, "BAD_JSON", "Invalid JSON message");
+      return;
+    }
+
+    if (parsed.type === "ping") {
+      const pong: VaultServerPong = {
+        type: "pong",
+        ts: parsed.ts,
+        serverTime: Date.now(),
+      };
+      ws.send(JSON.stringify(pong));
+      return;
+    }
+
+    const auth: VerifiedDevice = {
+      accountId: att.accountId,
+      deviceId: att.deviceId,
+      vaultEpoch: att.vaultEpoch,
+      exp: Number.MAX_SAFE_INTEGER,
+    };
+
+    if (parsed.type === "catalog_push") {
+      const res = await this.applyCatalogPush(auth, {
+        expectedVaultSeq: parsed.expectedVaultSeq,
+        records: parsed.records,
+      });
+      if (!res.ok) {
+        this.sendWsError(ws, res.code, res.message, parsed.reqId, res.currentSeq);
+        return;
+      }
+      const ack: VaultCatalogPushAck = {
+        type: "catalog_push_ack",
+        reqId: parsed.reqId,
+        vaultSeq: res.response.vaultSeq,
+        applied: res.response.applied,
+        serverTime: res.response.serverTime,
+      };
+      ws.send(JSON.stringify(ack));
+      return;
+    }
+
+    if (parsed.type === "catalog_pull") {
+      const pulled = this.queryCatalogPull(parsed.cursor ?? 0, parsed.limit ?? 200);
+      const res: VaultCatalogPullRes = {
+        type: "catalog_pull_res",
+        reqId: parsed.reqId,
+        ...pulled,
+      };
+      ws.send(JSON.stringify(res));
+      return;
+    }
+
+    if (parsed.type === "note_push") {
+      if (!parsed.noteId || !parsed.updateId || !parsed.ciphertext || !parsed.nonce) {
+        this.sendWsError(ws, "INVALID_REQUEST", "noteId, updateId, ciphertext, and nonce are required", parsed.reqId);
+        return;
+      }
+      const stub = this.env.NOTE_ROOM_DO.get(this.env.NOTE_ROOM_DO.idFromName(`${att.accountId}:${parsed.noteId}`));
+      const doRes = await stub.fetch("https://note.internal/internal/updates", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Account-Id": att.accountId,
+          "X-Device-Id": att.deviceId,
+          "X-Note-Id": parsed.noteId,
+          "X-Vault-Epoch": String(this.getVaultEpoch()),
+          "X-Skip-Vault-Notify": "1",
+        },
+        body: JSON.stringify({
+          updateId: parsed.updateId,
+          ...(parsed.expectedBaseSeq !== undefined ? { expectedBaseSeq: parsed.expectedBaseSeq } : {}),
+          ciphertext: parsed.ciphertext,
+          nonce: parsed.nonce,
+        }),
+      });
+
+      if (!doRes.ok) {
+        const errBody = (await doRes.json().catch(() => ({ code: "NOTE_PUSH_FAILED", message: "Note push failed" }))) as {
+          code?: string;
+          message?: string;
+          currentSeq?: number;
+        };
+        this.sendWsError(
+          ws,
+          errBody.code ?? "NOTE_PUSH_FAILED",
+          errBody.message ?? "Note push failed",
+          parsed.reqId,
+          errBody.currentSeq
+        );
+        return;
+      }
+
+      const pushed = (await doRes.json()) as NoteUpdatePushResponse;
+      const noteBytesHeader = doRes.headers.get("X-Note-Bytes");
+      this.trackKnownNote(parsed.noteId, noteBytesHeader ? Number(noteBytesHeader) : undefined);
+
+      const ack: VaultNotePushAck = {
+        type: "note_push_ack",
+        reqId: parsed.reqId,
+        noteId: pushed.noteId,
+        seq: pushed.seq,
+        updateId: pushed.updateId,
+        serverTime: pushed.serverTime,
+      };
+      ws.send(JSON.stringify(ack));
+
+      if (doRes.status === 201) {
+        const event: VaultNoteChangedEvent = {
+          type: "note_changed",
+          noteId: pushed.noteId,
+          latestSeq: pushed.seq,
+          originDeviceId: att.deviceId,
+          serverTime: pushed.serverTime,
+        };
+        this.fanOutToOthers(att.deviceId, event);
+      }
+      return;
+    }
+
+    if (parsed.type === "note_pull") {
+      if (!parsed.noteId) {
+        this.sendWsError(ws, "INVALID_REQUEST", "noteId is required", parsed.reqId);
+        return;
+      }
+      const cursor = Math.max(0, parsed.cursor ?? 0);
+      const limit = Math.min(Math.max(1, parsed.limit ?? 200), 1000);
+      const stub = this.env.NOTE_ROOM_DO.get(this.env.NOTE_ROOM_DO.idFromName(`${att.accountId}:${parsed.noteId}`));
+      const doRes = await stub.fetch(`https://note.internal/internal/updates?cursor=${cursor}&limit=${limit}`, {
+        method: "GET",
+        headers: {
+          "X-Account-Id": att.accountId,
+          "X-Device-Id": att.deviceId,
+          "X-Note-Id": parsed.noteId,
+          "X-Vault-Epoch": String(this.getVaultEpoch()),
+        },
+      });
+      if (!doRes.ok) {
+        const errBody = (await doRes.json().catch(() => ({ code: "NOTE_PULL_FAILED", message: "Note pull failed" }))) as {
+          code?: string;
+          message?: string;
+        };
+        this.sendWsError(ws, errBody.code ?? "NOTE_PULL_FAILED", errBody.message ?? "Note pull failed", parsed.reqId);
+        return;
+      }
+      const pulled = (await doRes.json()) as NotePullResponse;
+      const res: VaultNotePullRes = {
+        type: "note_pull_res",
+        reqId: parsed.reqId,
+        ...pulled,
+      };
+      ws.send(JSON.stringify(res));
+      return;
+    }
+
+    this.sendWsError(ws, "UNSUPPORTED_MESSAGE", "Unknown Vault WebSocket message type");
+  }
+
+  webSocketClose(ws: WebSocket, code: number, reason: string): void {
+    try {
+      ws.close(code, reason);
+    } catch {
+      // already closed
+    }
+  }
+
+  webSocketError(ws: WebSocket): void {
+    try {
+      ws.close(1011, "Socket error");
+    } catch {
+      // ignore
+    }
+  }
+}

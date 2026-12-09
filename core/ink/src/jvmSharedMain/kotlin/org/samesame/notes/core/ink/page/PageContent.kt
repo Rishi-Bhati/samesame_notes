@@ -4,6 +4,7 @@ import androidx.ink.geometry.ImmutableBox
 import androidx.ink.geometry.ImmutableVec
 import androidx.ink.strokes.Stroke
 import org.samesame.notes.core.model.document.rotatedBounds
+import org.samesame.notes.core.model.document.withId
 
 @JvmInline
 value class ElementId(val value: Long)
@@ -28,6 +29,21 @@ fun ObjectElement.floating(): org.samesame.notes.core.model.document.FloatingObj
 /** New element with the same id for [f]; bounds follow its (rotated) frame. */
 fun ObjectElement.withFloating(f: org.samesame.notes.core.model.document.FloatingObject): ObjectElement =
     newObjectElement(id, f)
+
+/** The object id a floating object carries inside its JSON: its element id in decimal (what every writer uses). */
+fun ElementId.objectIdText(): String = value.toString()
+
+/**
+ * This element with the object id inside its JSON equal to [id] (the stable-id rule: element id == object id). The same
+ * element is returned when it already complies or the JSON can't be read (kept as-is, like every other edit does).
+ */
+fun ObjectElement.withCanonicalObjectId(): ObjectElement {
+    val wanted = id.objectIdText()
+    if (json.contains("\"id\":\"$wanted\"")) return this
+    val f = floating() ?: return this
+    if (f.obj.id == wanted) return this
+    return ObjectElement(id, f.copy(obj = f.obj.withId(wanted)).toJson(), bounds)
+}
 
 fun newObjectElement(id: ElementId, f: org.samesame.notes.core.model.document.FloatingObject): ObjectElement {
     val b = f.rotatedBounds // axis-aligned bounds of the (possibly rotated) frame

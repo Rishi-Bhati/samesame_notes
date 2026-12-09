@@ -81,7 +81,7 @@ class PageLayerCodecTest {
     @Test
     fun newerVersionThrows() {
         val out = ByteArrayOutputStream()
-        DataOutputStream(out).apply { writeInt(0x53534E4B); writeShort(3); writeShort(0); writeInt(0) }
+        DataOutputStream(out).apply { writeInt(0x53534E4B); writeShort(4); writeShort(0); writeInt(0) }
         assertThrows(IOException::class.java) { PageLayerCodec.decode(ByteArrayInputStream(out.toByteArray())) }
     }
 
