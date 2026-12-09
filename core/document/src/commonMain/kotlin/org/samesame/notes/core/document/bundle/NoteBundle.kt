@@ -78,21 +78,25 @@ class NoteBundle(
             if (documentBytes.size > Limits.MAX_DOCUMENT_JSON_BYTES) {
                 throw NoteBundleException("$DOCUMENT_FILE is too large")
             }
-            val document = try {
-                NoteDocument.fromJson(documentBytes.decodeToString())
+            val documentText = documentBytes.decodeToString()
+            val version = try {
+                NoteJson.parseToJsonElement(documentText).jsonObject["formatVersion"]?.jsonPrimitive?.intOrNull ?: 1
             } catch (e: Exception) {
-                throw NoteBundleException(
-                    "Cannot read $DOCUMENT_FILE (v1 notes need the app's importer)",
-                    e,
-                )
+                throw NoteBundleException("Cannot read $DOCUMENT_FILE", e)
             }
-            val upgraded = if (document.formatVersion < NOTE_DOCUMENT_FORMAT_VERSION) {
-                // Same as NoteDocumentMigrations on the JVM: v2..v10 only added defaulted fields, so decoding with
-                // the current serializer is the migration and the version is what gets stamped.
-                document.copy(formatVersion = NOTE_DOCUMENT_FORMAT_VERSION)
-            } else {
-                document
+            if (version > NOTE_DOCUMENT_FORMAT_VERSION) {
+                throw NoteBundleException("Note format version $version is newer than this app supports")
             }
+            if (version < DocumentUpgrade.OLDEST_VERSION) {
+                throw NoteBundleException("Note format version $version needs the app's importer")
+            }
+            val document = try {
+                NoteDocument.fromJson(documentText)
+            } catch (e: Exception) {
+                throw NoteBundleException("Cannot read $DOCUMENT_FILE", e)
+            }
+            // The same steps as NoteDocumentStore on the JVM (DocumentUpgrade holds the ones that change data).
+            val upgraded = if (version < NOTE_DOCUMENT_FORMAT_VERSION) DocumentUpgrade.upgrade(document, version) else document
             val pageIds = upgraded.pages.map { it.id }.toSet()
             val layers = LinkedHashMap<String, List<LayerElement>>()
             for (pageId in pageIds) {

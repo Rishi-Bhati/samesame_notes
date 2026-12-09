@@ -18,6 +18,11 @@ import org.samesame.notes.core.ink.page.ElementId
 import org.samesame.notes.core.ink.page.InkElement
 import org.samesame.notes.core.ink.page.PageContent
 import org.samesame.notes.core.ink.page.PageLayerCodec
+import org.samesame.notes.core.ink.page.box
+import org.samesame.notes.core.ink.page.ObjectElement as JvmObjectElement
+import org.samesame.notes.core.model.document.FloatingObject
+import org.samesame.notes.core.model.document.ImageObject
+import org.samesame.notes.core.model.document.RectPu
 import org.samesame.notes.core.model.PenSettings
 import org.samesame.notes.core.model.PenType
 
@@ -122,5 +127,30 @@ class InkFormatParityTest {
             p[i] = input.pressure
         }
         return StrokeInputs(x, y, t, p, null, null, StrokeInputs.ToolType.Stylus)
+    }
+
+    private fun imageJson(objectId: String) = FloatingObject(
+        obj = ImageObject(id = objectId, media = "media/a.png", widthPu = 10f, heightPu = 10f),
+        rect = RectPu(0f, 0f, 10f, 10f),
+    ).toJson()
+
+    @Test
+    fun `both v3 writers put the element id into the object JSON and both readers accept the other`() {
+        // JVM -> common: PageLayerCodec v3 rewrites the stale object id; the common reader sees the same JSON.
+        val jvmBytes = ByteArrayOutputStream().also {
+            PageLayerCodec.encode(
+                PageContent("p1", listOf(JvmObjectElement(ElementId(21L), imageJson("stale"), box(0f, 0f, 10f, 10f))), 0),
+                it,
+            )
+        }.toByteArray()
+        val common = InkLayerFile.read(jvmBytes).single() as ObjectElement
+        assertThat(common.id).isEqualTo(21L)
+        assertThat(FloatingObject.fromJson(common.json).obj.id).isEqualTo("21")
+
+        // common -> JVM: the common writer applies the same rule, PageLayerCodec reads it unchanged.
+        val webBytes = InkLayerFile.write(listOf(ObjectElement(22L, LayerBounds(0f, 0f, 10f, 10f), imageJson("old"))))
+        val jvm = PageLayerCodec.decode(ByteArrayInputStream(webBytes)).single() as JvmObjectElement
+        assertThat(jvm.id.value).isEqualTo(22L)
+        assertThat(jvm.json).isEqualTo(common.json.replace("21", "22"))
     }
 }

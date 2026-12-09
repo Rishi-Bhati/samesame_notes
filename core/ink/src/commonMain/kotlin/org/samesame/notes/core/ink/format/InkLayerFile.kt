@@ -4,6 +4,8 @@ import kotlin.random.Random
 import org.samesame.notes.core.ink.PenKeys
 import org.samesame.notes.core.model.Limits
 import org.samesame.notes.core.model.PenType
+import org.samesame.notes.core.model.document.FloatingObject
+import org.samesame.notes.core.model.document.withId
 
 /** Axis-aligned bounds in page units. */
 data class LayerBounds(val xMin: Float, val yMin: Float, val xMax: Float, val yMax: Float)
@@ -34,31 +36,48 @@ class ObjectElement(
     override val id: Long,
     val bounds: LayerBounds,
     val json: String,
-) : LayerElement
+) : LayerElement {
+    /**
+     * This element with the object id inside its JSON equal to [id] (v3's stable-id rule: element id == object id, the
+     * id in decimal). The same element comes back when it already complies or the JSON isn't a readable floating
+     * object (kept as-is, like the JVM's `withCanonicalObjectId`).
+     */
+    fun withCanonicalObjectId(): ObjectElement {
+        val wanted = id.toString()
+        if (json.contains("\"id\":\"$wanted\"")) return this
+        val f = runCatching { FloatingObject.fromJson(json) }.getOrNull() ?: return this
+        if (f.obj.id == wanted) return this
+        return ObjectElement(id, bounds, f.copy(obj = f.obj.withId(wanted)).toJson())
+    }
+}
 
 /**
- * Reader and writer for `ink/<page>.ink`, the page layer file of `core:ink`'s `PageLayerCodec` (v2) and
+ * Reader and writer for `ink/<page>.ink`, the page layer file of `core:ink`'s `PageLayerCodec` (v3, reads v2) and
  * `StrokeCodec` (v1), in common code and without libink:
  *
  * ```
- * magic "SSNK" · u16 version = 2 · u16 flags(0) · u32 elementCount
+ * magic "SSNK" · u16 version = 3 · u16 flags(0) · u32 elementCount
  * element: u8 tag · u32 byteLength · payload   (unknown tags are skipped)
  *   tag 1 STROKE: i64 id · utf familyKey · i32 argb · f32 size · f32 epsilon · u32 n · StrokeInputBatch (gzip)
  *   tag 2 OBJECT: i64 id · 4 x f32 bounds (xMin,yMin,xMax,yMax) · utf8 JSON (rest of payload)
  * ```
  *
- * v1 files (no ids, pen type + pressure instead of a key) are read too and get fresh ids, exactly like the JVM
- * reader. The same limits apply ([Limits.MAX_PAGE_ELEMENTS], [Limits.MAX_PAGE_ELEMENT_BYTES]); unknown element tags
+ * v3 is v2's byte layout plus the stable-id rule cloud sync keys on: element ids are unique within a page and an
+ * object's element id equals the object id in its JSON. [write] enforces it; v1 and v2 files are normalised on read
+ * (a repeated id gets a fresh one, a mismatching object id is rewritten), like the JVM reader.
+ *
+ * v1 files (no ids, pen type + pressure instead of a key) are read too and get ids 1, 2, ... (the JVM reader picks
+ * random ones; sequential ids keep a read-only viewer deterministic, and both are unique within the page). The same limits apply ([Limits.MAX_PAGE_ELEMENTS], [Limits.MAX_PAGE_ELEMENT_BYTES]); unknown element tags
  * and proto fields are skipped. A file this reader can open is byte-compatible with the JVM writer and vice versa
  * (the desktop parity test checks both directions).
  */
 object InkLayerFile {
     private const val MAGIC = 0x53534E4B // "SSNK"
-    private const val VERSION = 2
+    const val VERSION = 3
     private const val TAG_STROKE = 1
     private const val TAG_OBJECT = 2
 
-    /** Encodes [elements] as a v2 page file. Strokes are gzipped stored-block protos (see [StrokeInputBatchProto]). */
+    /** Encodes [elements] as a v3 page file (objects carry their element id). Strokes are gzipped stored-block protos (see [StrokeInputBatchProto]). */
     fun write(elements: List<LayerElement>): ByteArray {
         val out = ByteWriter(64 + elements.size * 64)
         out.i32(MAGIC)
@@ -83,7 +102,7 @@ object InkLayerFile {
                     out.bytes(body)
                 }
                 is ObjectElement -> {
-                    val json = element.json.encodeToByteArray()
+                    val json = element.withCanonicalObjectId().json.encodeToByteArray()
                     val payload = ByteWriter(24 + json.size)
                     payload.i64(element.id)
                     payload.f32(element.bounds.xMin)
@@ -101,13 +120,13 @@ object InkLayerFile {
         return out.toByteArray()
     }
 
-    /** Decodes v1 and v2 page files. Throws [InkFormatException] for bad magic or an unsupported version. */
+    /** Decodes v1, v2 and v3 page files (v1/v2 normalised to the stable-id rule). Throws [InkFormatException] for bad magic or an unsupported version. */
     fun read(bytes: ByteArray, inflater: Inflater = KotlinInflater): List<LayerElement> {
         val r = ByteReader(bytes)
         if (r.i32() != MAGIC) throw InkFormatException("Not a SameSame notes ink layer")
         val version = r.u16()
         if (version > VERSION) throw InkFormatException("Ink layer version $version is newer than this reader")
-        if (version == 1) return readV1(r, inflater)
+        if (version == 1) return normalise(readV1(r, inflater))
         r.u16() // flags
         val count = r.checkedElementCount(r.i32())
         // Never pre-size from the file: a short stream must fail on read, not on allocation.
@@ -121,7 +140,26 @@ object InkLayerFile {
                 else -> Unit // unknown tag: skipped
             }
         }
-        return out
+        return if (version < 3) normalise(out) else out
+    }
+
+    /**
+     * The stable-id rule for a list read from an older file: an element whose id was used earlier in the list gets a
+     * fresh one (the first keeps it), and every object's JSON carries its element id. Nothing else changes.
+     */
+    fun normalise(elements: List<LayerElement>): List<LayerElement> {
+        val seen = HashSet<Long>(elements.size * 2)
+        return elements.map { e ->
+            val unique = if (seen.add(e.id)) e else {
+                var fresh = newElementId()
+                while (!seen.add(fresh)) fresh = newElementId()
+                when (e) {
+                    is StrokeElement -> StrokeElement(fresh, e.familyKey, e.argb, e.size, e.epsilon, e.inputs)
+                    is ObjectElement -> ObjectElement(fresh, e.bounds, e.json)
+                }
+            }
+            if (unique is ObjectElement) unique.withCanonicalObjectId() else unique
+        }
     }
 
     /** A fresh element id: positive, never 0 (v1 files get ids 1, 2, ...). */

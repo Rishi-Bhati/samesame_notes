@@ -1,6 +1,9 @@
 package org.samesame.notes.core.ink.format
 
 import kotlin.test.Test
+import org.samesame.notes.core.model.document.FloatingObject
+import org.samesame.notes.core.model.document.ImageObject
+import org.samesame.notes.core.model.document.RectPu
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
@@ -160,5 +163,43 @@ class InkFormatCommonTest {
         val decoded = InkLayerFile.read(bytes)
         assertEquals(1, decoded.size)
         assertEquals(5L, decoded.single().id)
+    }
+
+    private fun imageJson(objectId: String) = FloatingObject(
+        obj = ImageObject(id = objectId, media = "media/a.png", widthPu = 10f, heightPu = 10f),
+        rect = RectPu(0f, 0f, 10f, 10f),
+    ).toJson()
+
+    @Test
+    fun writesV3AndObjectsCarryTheirElementId() {
+        val bytes = InkLayerFile.write(listOf(ObjectElement(77L, LayerBounds(0f, 0f, 10f, 10f), imageJson("other"))))
+        assertEquals(3, ByteReader(bytes).let { it.i32(); it.u16() })
+        val o = InkLayerFile.read(bytes).single() as ObjectElement
+        assertEquals(77L, o.id)
+        assertEquals("77", FloatingObject.fromJson(o.json).obj.id)
+    }
+
+    @Test
+    fun v2FilesAreNormalisedToStableIds() {
+        // Two elements share id 9 and the object's JSON id doesn't match its element id: the first keeps 9, the second
+        // gets a fresh unique id, and the object JSON is rewritten to carry that id.
+        fun obj(id: Long, json: String): ByteArray {
+            val body = json.encodeToByteArray()
+            return ByteWriter().u8(2).i32(24 + body.size).i64(id).f32(0f).f32(0f).f32(10f).f32(10f).bytes(body).toByteArray()
+        }
+        val bytes = ByteWriter().i32(0x53534E4B).u16(2).u16(0).i32(2)
+            .bytes(obj(9L, imageJson("9")))
+            .bytes(obj(9L, imageJson("stale")))
+            .toByteArray()
+        val decoded = InkLayerFile.read(bytes).map { it as ObjectElement }
+        assertEquals(9L, decoded[0].id)
+        assertTrue(decoded[1].id != 9L && decoded[1].id > 0L)
+        assertEquals("9", FloatingObject.fromJson(decoded[0].json).obj.id)
+        assertEquals(decoded[1].id.toString(), FloatingObject.fromJson(decoded[1].json).obj.id)
+
+        // A v3 file is read as written (the writer already enforced the rule).
+        val again = InkLayerFile.read(InkLayerFile.write(decoded))
+        assertEquals(decoded.map { it.id }, again.map { it.id })
+        assertEquals(decoded.map { it.json }, again.map { (it as ObjectElement).json })
     }
 }

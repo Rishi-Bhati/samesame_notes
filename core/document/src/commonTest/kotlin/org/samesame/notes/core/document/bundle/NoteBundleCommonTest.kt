@@ -11,7 +11,10 @@ import org.samesame.notes.core.ink.format.StrokeElement
 import org.samesame.notes.core.ink.format.StrokeInputs
 import org.samesame.notes.core.model.PageRatio
 import org.samesame.notes.core.model.PageTemplate
+import org.samesame.notes.core.model.document.NOTE_DOCUMENT_FORMAT_VERSION
 import org.samesame.notes.core.model.document.NoteDocument
+import org.samesame.notes.core.model.document.NoteRecording
+import org.samesame.notes.core.model.document.PageSize
 import org.samesame.notes.core.model.document.PageLayout
 import org.samesame.notes.core.model.document.PageSpec
 import org.samesame.notes.core.model.document.TemplateRef
@@ -95,6 +98,51 @@ class NoteBundleCommonTest {
         val doc = bundle().document
         val read = NoteBundle.read(NoteBundleWriter.write(bundle()))
         assertEquals(doc.toJson(), read.document.toJson())
+    }
+
+    @Test
+    fun olderDocumentsRunTheSameUpgradesAsTheStore() {
+        // A v11 document with a repeated recording id and a v5 page with a size: v11 -> v12 makes the recording ids
+        // unique (the first keeps its id) and v5 -> v6 drops the page size, exactly like NoteDocumentMigrations.
+        val doc = bundle().document.copy(
+            recordings = listOf(
+                NoteRecording(id = "r1", media = "media/a.m4a"),
+                NoteRecording(id = "r1", media = "media/b.m4a"),
+                NoteRecording(id = "", media = "media/c.m4a"),
+            ),
+        )
+        val v11 = withDocumentVersion(doc, 11)
+        val read11 = NoteBundle.read(v11).document
+        assertEquals(NOTE_DOCUMENT_FORMAT_VERSION, read11.formatVersion)
+        val ids = read11.recordings.map { it.id }
+        assertEquals("r1", ids[0])
+        assertEquals(3, ids.toSet().size)
+        assertTrue(ids.none { it.isBlank() })
+
+        val current = NoteBundle.read(withDocumentVersion(doc, NOTE_DOCUMENT_FORMAT_VERSION)).document
+        assertEquals(listOf("r1", "r1", ""), current.recordings.map { it.id }) // current files are taken as written
+
+        val sized = doc.copy(pages = doc.pages.map { it.copy(size = PageSize(100f, 200f)) })
+        assertTrue(NoteBundle.read(withDocumentVersion(sized, 5)).document.pages.all { it.size == null })
+        assertTrue(NoteBundle.read(withDocumentVersion(sized, 6)).document.pages.all { it.size != null })
+
+        assertFailsWith<NoteBundleException> { NoteBundle.read(withDocumentVersion(doc, NOTE_DOCUMENT_FORMAT_VERSION + 1)) }
+        assertFailsWith<NoteBundleException> { NoteBundle.read(withDocumentVersion(doc, 1)) }
+    }
+
+    @Test
+    fun randomUuidLooksLikeAVersion4Uuid() {
+        val id = DocumentUpgrade.randomUuid()
+        assertTrue(Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}").matches(id), id)
+        assertTrue(id != DocumentUpgrade.randomUuid())
+    }
+
+    /** A bundle whose document.json is [doc] stamped with [version] (written with the current serializer). */
+    private fun withDocumentVersion(doc: NoteDocument, version: Int): ByteArray {
+        val zip = ZipWriter()
+        zip.add(NoteBundle.MANIFEST_FILE, """{"format":"samesame-note","formatVersion":$version,"noteId":"${doc.id}"}""".encodeToByteArray())
+        zip.add(NoteBundle.DOCUMENT_FILE, doc.copy(formatVersion = version).toJson().encodeToByteArray())
+        return zip.toByteArray()
     }
 
     private fun manifestOnly(noteId: String, extra: String): ByteArray {

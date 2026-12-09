@@ -1,6 +1,7 @@
 package org.samesame.notes.core.document
 
 import kotlinx.serialization.Serializable
+import org.samesame.notes.core.document.bundle.DocumentUpgrade
 import org.samesame.notes.core.document.legacy.NoteDocumentV1
 import org.samesame.notes.core.ink.page.PageContent
 import org.samesame.notes.core.ink.page.PageLayerCodec
@@ -32,29 +33,10 @@ object NoteDocumentMigrations {
      * gives a recording or a markup whose id is blank or repeats an earlier one a fresh id (a damaged or hand-made file), so the
      * ids of one note are unique per kind. Pages and inline objects are referenced by name (ink file, body runs) and are left
      * alone. The page files get their ids as they are read ([org.samesame.notes.core.ink.page.PageLayerCodec] v3).
-     * Idempotent: a document that already has unique ids comes back equal apart from the version.
+     * Shared with the web reader ([DocumentUpgrade]). Idempotent: a document that already has unique ids comes back equal apart from the version.
      */
-    fun v11ToV12(v11: NoteDocument, newId: () -> String = { UUID.randomUUID().toString() }): NoteDocument {
-        val usedRecordings = HashSet<String>()
-        val recordings = v11.recordings.map { r ->
-            if (r.id.isNotBlank() && usedRecordings.add(r.id)) r else r.copy(id = freshUnique(usedRecordings, newId))
-        }
-        val usedMarkup = HashSet<String>()
-        val pages = v11.pages.map { page ->
-            if (page.textMarkup.isEmpty()) page else page.copy(
-                textMarkup = page.textMarkup.map { m ->
-                    if (m.id.isNotBlank() && usedMarkup.add(m.id)) m else m.copy(id = freshUnique(usedMarkup, newId))
-                },
-            )
-        }
-        return v11.copy(formatVersion = NOTE_DOCUMENT_FORMAT_VERSION, recordings = recordings, pages = pages)
-    }
-
-    private fun freshUnique(used: MutableSet<String>, newId: () -> String): String {
-        var id = newId()
-        while (!used.add(id)) id = newId()
-        return id
-    }
+    fun v11ToV12(v11: NoteDocument, newId: () -> String = { UUID.randomUUID().toString() }): NoteDocument =
+        DocumentUpgrade.v11ToV12(v11, newId)
 
     /** v10 -> v11 only adds the defaulted [org.samesame.notes.core.model.document.PageSpec.textMarkup] (empty) and `rotation` (0). */
     fun v10ToV11(v10: NoteDocument): NoteDocument = v10.copy(formatVersion = NOTE_DOCUMENT_FORMAT_VERSION)
@@ -83,10 +65,7 @@ object NoteDocumentMigrations {
      * v5 -> v6 only adds the defaulted [org.samesame.notes.core.model.document.PageSpec.size]. A v5 page has none, which
      * means "the note's global page ratio", so every old page (imported PDF pages included) keeps exactly its old shape.
      */
-    fun v5ToV6(v5: NoteDocument): NoteDocument = v5.copy(
-        formatVersion = NOTE_DOCUMENT_FORMAT_VERSION,
-        pages = v5.pages.map { if (it.size == null) it else it.copy(size = null) },
-    )
+    fun v5ToV6(v5: NoteDocument): NoteDocument = DocumentUpgrade.v5ToV6(v5)
 
     /** v4 -> v5 only adds the [org.samesame.notes.core.model.document.PaintingObject] type, so nothing in a v4 document changes. */
     fun v4ToV5(v4: NoteDocument): NoteDocument = v4.copy(formatVersion = NOTE_DOCUMENT_FORMAT_VERSION)

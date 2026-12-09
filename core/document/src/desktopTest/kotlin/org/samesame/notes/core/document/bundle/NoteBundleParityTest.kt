@@ -34,7 +34,10 @@ class NoteBundleParityTest {
             )
         }
         assertThat(bundle.noteId).isEqualTo(jvmDocument.id)
-        assertThat(bundle.document.toJson()).isEqualTo(jvmDocument.toJson())
+        // The fixture is a v11 note: the store upgrades it in memory (v11 -> v12, ids already unique), so does the bundle.
+        assertThat(jvmDocument.formatVersion).isEqualTo(11)
+        val jvmUpgraded = org.samesame.notes.core.document.NoteDocumentMigrations.v11ToV12(jvmDocument)
+        assertThat(bundle.document.toJson()).isEqualTo(jvmUpgraded.toJson())
         assertThat(bundle.document.pages.map { it.id }).containsExactlyElementsIn(jvmDocument.pages.map { it.id }).inOrder()
 
         for (page in jvmDocument.pages) {
