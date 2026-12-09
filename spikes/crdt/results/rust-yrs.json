@@ -1,0 +1,104 @@
+{
+  "load": {
+    "body_chars": 200000,
+    "build_ms": 29.594875,
+    "build_text_ok": true,
+    "extra_snapshots": [
+      {
+        "bytes": 233285,
+        "deflate_bytes": 52379,
+        "name": "update_v2"
+      }
+    ],
+    "formatted_runs": 2001,
+    "lib": "yrs",
+    "load_ms": 1.0938729999999999,
+    "load_rss_delta_kb": 72,
+    "load_text_ok": true,
+    "marks": 1000,
+    "rss_kb": {
+      "after_build": 5220,
+      "after_drop": 6556,
+      "after_load_only": 6628,
+      "baseline": 3076,
+      "peak_hwm": 6628
+    },
+    "snapshot_bytes": 300285,
+    "snapshot_deflate_bytes": 76046,
+    "snapshot_export_ms": 0.540755,
+    "to_string_ms": 0.035685999999999996
+  },
+  "merge": {
+    "apply_local_ms": {
+      "a": 12.102579,
+      "b": 11.717359
+    },
+    "edits_per_replica": 500,
+    "final_len": 203260,
+    "lib": "yrs",
+    "marks_per_replica": 20,
+    "merge_ms": {
+      "a_imports_b": 0.389747,
+      "b_imports_a": 0.469675
+    },
+    "runs_converged": true,
+    "snapshot_after_merge_bytes": 338139,
+    "text_converged": true,
+    "update_bytes": {
+      "a_to_b": 18078,
+      "b_to_a": 17345
+    }
+  },
+  "peak_rss_kb_total": 9472,
+  "typing": {
+    "lib": "yrs",
+    "typing_10k_as_1000x10": {
+      "batches": 1000,
+      "chars_per_batch": 10,
+      "local_us": {
+        "max": 102,
+        "p50": 30,
+        "p95": 45,
+        "total_ms": 31.91859800000001
+      },
+      "remote_apply_us": {
+        "max": 6,
+        "p50": 1,
+        "p95": 2
+      },
+      "replicas_converged": true,
+      "snapshot_after_typing_bytes": 310332,
+      "snapshot_after_typing_deflate_bytes": 84089,
+      "update_bytes": {
+        "max": 46,
+        "p50": 46,
+        "p95": 46,
+        "total": 45976
+      }
+    },
+    "typing_10k_as_100x100": {
+      "batches": 100,
+      "chars_per_batch": 100,
+      "local_us": {
+        "max": 54,
+        "p50": 30,
+        "p95": 46,
+        "total_ms": 3.237101000000001
+      },
+      "remote_apply_us": {
+        "max": 3,
+        "p50": 1,
+        "p95": 2
+      },
+      "replicas_converged": true,
+      "snapshot_after_typing_bytes": 310332,
+      "snapshot_after_typing_deflate_bytes": 84088,
+      "update_bytes": {
+        "max": 136,
+        "p50": 136,
+        "p95": 136,
+        "total": 13598
+      }
+    }
+  }
+}

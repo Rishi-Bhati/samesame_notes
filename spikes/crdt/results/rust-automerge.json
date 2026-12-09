@@ -1,0 +1,98 @@
+{
+  "load": {
+    "body_chars": 200000,
+    "build_ms": 168.69666899999999,
+    "build_text_ok": true,
+    "extra_snapshots": [],
+    "formatted_runs": 2001,
+    "lib": "automerge",
+    "load_ms": 66.059756,
+    "load_rss_delta_kb": 8864,
+    "load_text_ok": true,
+    "marks": 1000,
+    "rss_kb": {
+      "after_build": 16008,
+      "after_drop": 16072,
+      "after_load_only": 24936,
+      "baseline": 3036,
+      "peak_hwm": 67088
+    },
+    "snapshot_bytes": 74058,
+    "snapshot_deflate_bytes": 73953,
+    "snapshot_export_ms": 8.264385,
+    "to_string_ms": 3.018313
+  },
+  "merge": {
+    "apply_local_ms": {
+      "a": 10.245875999999999,
+      "b": 11.083535
+    },
+    "edits_per_replica": 500,
+    "final_len": 203260,
+    "lib": "automerge",
+    "marks_per_replica": 20,
+    "merge_ms": {
+      "a_imports_b": 39.476552999999996,
+      "b_imports_a": 39.919343000000005
+    },
+    "runs_converged": true,
+    "snapshot_after_merge_bytes": 87572,
+    "text_converged": true,
+    "update_bytes": {
+      "a_to_b": 8966,
+      "b_to_a": 8942
+    }
+  },
+  "peak_rss_kb_total": 67088,
+  "typing": {
+    "lib": "automerge",
+    "typing_10k_as_1000x10": {
+      "batches": 1000,
+      "chars_per_batch": 10,
+      "local_us": {
+        "max": 523,
+        "p50": 90,
+        "p95": 142,
+        "total_ms": 98.41423099999989
+      },
+      "remote_apply_us": {
+        "max": 53362,
+        "p50": 35209,
+        "p95": 38193
+      },
+      "replicas_converged": true,
+      "snapshot_after_typing_bytes": 83435,
+      "snapshot_after_typing_deflate_bytes": 83465,
+      "update_bytes": {
+        "max": 139,
+        "p50": 134,
+        "p95": 134,
+        "total": 133879
+      }
+    },
+    "typing_10k_as_100x100": {
+      "batches": 100,
+      "chars_per_batch": 100,
+      "local_us": {
+        "max": 246,
+        "p50": 135,
+        "p95": 172,
+        "total_ms": 14.112385000000003
+      },
+      "remote_apply_us": {
+        "max": 37939,
+        "p50": 34529,
+        "p95": 36248
+      },
+      "replicas_converged": true,
+      "snapshot_after_typing_bytes": 83435,
+      "snapshot_after_typing_deflate_bytes": 83465,
+      "update_bytes": {
+        "max": 236,
+        "p50": 231,
+        "p95": 231,
+        "total": 23105
+      }
+    }
+  }
+}

@@ -1,0 +1,23 @@
+[
+  {
+    "apply_changes_ms_avg": 3.582777179999999,
+    "len": 20000,
+    "load_incremental_ms_avg": 3.752039919999999,
+    "marks": true,
+    "merge_ms_avg": 3.3869645200000003
+  },
+  {
+    "apply_changes_ms_avg": 30.991784159999998,
+    "len": 200000,
+    "load_incremental_ms_avg": 32.31488504000001,
+    "marks": false,
+    "merge_ms_avg": 30.313027840000014
+  },
+  {
+    "apply_changes_ms_avg": 32.48153883999999,
+    "len": 200000,
+    "load_incremental_ms_avg": 33.88399360000001,
+    "marks": true,
+    "merge_ms_avg": 32.584198320000006
+  }
+]

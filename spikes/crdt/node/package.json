@@ -1,0 +1,2 @@
+{ "name": "crdt-spike-node", "private": true, "type": "module",
+  "dependencies": { "loro-crdt": "1.20.0", "@automerge/automerge": "3.5.0", "yjs": "13.6.33", "ywasm": "0.28.2" } }
