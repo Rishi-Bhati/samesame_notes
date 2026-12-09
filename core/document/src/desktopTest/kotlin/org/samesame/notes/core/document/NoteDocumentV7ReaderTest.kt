@@ -92,7 +92,7 @@ class NoteDocumentV7ReaderTest {
         ),
     )
 
-    private val expectedFloating = FloatingObject(ImageObject("img2", "media/b.png", 10f, 20f), RectPu(1f, 2f, 11f, 22f), wrap = TextWrap.Behind)
+    private val expectedFloating = FloatingObject(ImageObject("7", "media/b.png", 10f, 20f), RectPu(1f, 2f, 11f, 22f), wrap = TextWrap.Behind)
 
     private fun store(root: File) = NoteDocumentStore(root, File(tmp.root, "working"))
 

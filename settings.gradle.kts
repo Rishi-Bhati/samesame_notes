@@ -69,6 +69,9 @@ include(":core:render-api")
 include(":core:render-skia")
 include(":core:render-android")
 
+// Cloud sync record model (cloud-and-web.md 5.2).
+include(":sync:records")
+
 include(":feature:notes")
 include(":feature:notes-android")
 include(":feature:composer")
@@ -114,3 +117,6 @@ include(":desktop:text-input-api")
 include(":desktop:text-input")
 include(":desktop:gallery")
 include(":desktop:app")
+
+// The web app: Compose Multiplatform on wasmJs (cloud-and-web.md 6). WEB-0 is a skeleton that opens .ssnote files.
+include(":web:app")

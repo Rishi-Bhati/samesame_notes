@@ -15,7 +15,6 @@ import org.samesame.notes.core.model.PenType
  * breaking saved notes.
  */
 object PenBrushes {
-    private const val KEY_PREFIX = "samesame/"
     private const val EPSILON = 0.1f
 
     private val families = HashMap<String, BrushFamily>()
@@ -47,7 +46,7 @@ object PenBrushes {
     }
 
     /** Key of the round marker tip ("Marker pen" tips of the highlighter panel); stored as a highlighter-kind stroke. */
-    const val ROUND_MARKER_KEY = "samesame/Highlighter/round"
+    const val ROUND_MARKER_KEY = PenKeys.ROUND_MARKER_KEY
 
     /** The round-tipped marker family (the flat tip is [PenType.Highlighter]'s). */
     fun markerFamily(): BrushFamily = synchronized(families) {
@@ -66,14 +65,7 @@ object PenBrushes {
         families.getOrPut(key) { PenFamilies.build(type, pressureSensitive, key) }
     }
 
-    internal fun keyOf(type: PenType, pressureSensitive: Boolean) =
-        "$KEY_PREFIX${type.name}/${if (pressureSensitive) "pressure" else "fixed"}"
+    internal fun keyOf(type: PenType, pressureSensitive: Boolean): String = PenKeys.keyOf(type, pressureSensitive)
 
-    internal fun parseKey(key: String): Pair<PenType, Boolean>? {
-        if (key == ROUND_MARKER_KEY) return PenType.Highlighter to false
-        val parts = key.removePrefix(KEY_PREFIX).split('/')
-        if (!key.startsWith(KEY_PREFIX) || parts.size != 2) return null
-        val type = PenType.entries.firstOrNull { it.name == parts[0] } ?: return null
-        return type to (parts[1] == "pressure")
-    }
+    internal fun parseKey(key: String): Pair<PenType, Boolean>? = PenKeys.parse(key)
 }
