@@ -4,8 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SameSame</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <meta name="theme-color" content="#f6f6f6">
   <style>html,body{margin:0;height:100%;overflow:hidden;background:#f6f6f6}</style>
+  <script>
+    window.samesame = { navStartMs: 0 };
+    if ('serviceWorker' in navigator && location.protocol !== 'file:')
+      navigator.serviceWorker.register('sw.js').then(r => { window.samesame.sw = 'registered'; })
+        .catch(e => { window.samesame.sw = 'failed: ' + e; });
+  </script>
   <script type="application/javascript" src="samesame.js"></script>
 </head>
-<body></body>
+<body><div id="app" style="width:100%;height:100%"></div></body>
 </html>
