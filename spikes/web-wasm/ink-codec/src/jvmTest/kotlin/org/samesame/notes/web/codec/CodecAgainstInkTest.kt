@@ -1,6 +1,7 @@
 package org.samesame.notes.web.codec
 
 import androidx.ink.storage.decode
+import androidx.ink.storage.encode
 import androidx.ink.strokes.StrokeInput
 import androidx.ink.strokes.StrokeInputBatch
 import java.io.ByteArrayInputStream
@@ -69,7 +70,7 @@ class CodecAgainstInkTest {
                 )
             }
             val bos = ByteArrayOutputStream()
-            androidx.ink.storage.encode(batch, bos)
+            batch.encode(bos)
             assertSame(StrokeInputBatch.decode(ByteArrayInputStream(bos.toByteArray())), StrokeInputBatchProto.decodeGzipped(bos.toByteArray()))
         }
     }
