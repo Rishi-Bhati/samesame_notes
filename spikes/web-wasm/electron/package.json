@@ -1,0 +1,7 @@
+{
+  "name": "samesame-electron-spike",
+  "private": true,
+  "main": "main.js",
+  "description": "C0-c check: the same production web build inside Electron. Copy the dist into ./web first.",
+  "devDependencies": { "electron": "45.6.2" }
+}

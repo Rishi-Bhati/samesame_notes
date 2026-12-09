@@ -5,3 +5,4 @@ kotlin-js-store/
 electron/node_modules/
 electron/out/
 tools/node_modules/
+electron/web/

@@ -10,7 +10,7 @@
   <style>html,body{margin:0;height:100%;overflow:hidden;background:#f6f6f6}</style>
   <script>
     window.samesame = { navStartMs: 0 };
-    if ('serviceWorker' in navigator && location.protocol !== 'file:')
+    if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) // not in Electron's app://
       navigator.serviceWorker.register('sw.js').then(r => { window.samesame.sw = 'registered'; })
         .catch(e => { window.samesame.sw = 'failed: ' + e; });
   </script>
