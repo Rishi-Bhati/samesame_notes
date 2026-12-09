@@ -106,6 +106,10 @@ internal fun PageSorterScreen(
     onCopySelected: (Set<String>) -> Unit = {},
     onShareSelected: (Set<String>) -> Unit = {},
     onSaveSelected: (Set<String>) -> Unit = {},
+    /** Turn pages by 90 degrees clockwise (0.5.0 phase 4.3): edit-mode bar for the selection, tile menu for one page. */
+    onRotateSelected: (Set<String>) -> Unit = {},
+    /** Edit-mode ⋮ "Extract as note": the selected pages are copied into a new note (the note keeps them). */
+    onExtractSelected: (Set<String>) -> Unit = {},
     /** Tile menu Paste (normal mode, when [canPaste] says the page clipboard holds pages): paste after page [index]. */
     canPaste: () -> Boolean = { false },
     onPaste: (afterIndex: Int) -> Unit = {},
@@ -213,6 +217,7 @@ internal fun PageSorterScreen(
                                         PageThumb(
                                             spec = spec,
                                             heightOverWidth = spec.heightOverWidth(pageLayout),
+                                            contentHeightOverWidth = spec.copy(rotation = 0).heightOverWidth(pageLayout),
                                             content = content(spec.id),
                                             darkTheme = darkTheme,
                                             current = index == currentIndex && mode != SorterMode.Edit,
@@ -223,6 +228,7 @@ internal fun PageSorterScreen(
                                                 else onOpenPage(index)
                                             },
                                             onToggleBookmark = { onToggleBookmark(spec.id) },
+                                            onRotate = { onRotateSelected(setOf(spec.id)) },
                                             onDelete = { onDelete(spec.id) },
                                             canDelete = pages.size > 1,
                                             onSize = { tileSize = it },
@@ -258,7 +264,10 @@ internal fun PageSorterScreen(
                     onCopy = { onCopySelected(selected); setMode(SorterMode.Normal) },
                     onShare = { onShareSelected(selected); setMode(SorterMode.Normal) },
                     onDelete = { onDeleteSelected(selected); setMode(SorterMode.Normal) },
+                    // Rotate keeps the selection so the pages can be turned again.
+                    onRotate = { onRotateSelected(selected) },
                     onSave = { onSaveSelected(selected); setMode(SorterMode.Normal) },
+                    onExtract = { onExtractSelected(selected); setMode(SorterMode.Normal) },
                 )
             }
         }
@@ -333,19 +342,32 @@ private fun RecentSearches(recent: List<String>, onPick: (String) -> Unit, onCle
     )
 }
 
-/** Edit-mode bottom bar: Copy, Share, Delete and a ⋮ with "Save as file" (reference bottom menu). */
+/**
+ * Edit-mode bottom bar: Copy, Share, Delete and a ⋮ with "Save as file" (reference bottom menu). 0.5.0 phase 4.3 adds
+ * Rotate before Delete and "Extract as note" in the ⋮ (not in the reference; kept to the same bar and menu).
+ */
 @Composable
-private fun EditBottomBar(enabled: Boolean, onCopy: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit, onSave: () -> Unit) {
+private fun EditBottomBar(
+    enabled: Boolean,
+    onCopy: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
+    onRotate: () -> Unit,
+    onSave: () -> Unit,
+    onExtract: () -> Unit,
+) {
     val colors = SameSameTheme.colors
     var more by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().height(64.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
         BarAction(AppIcons.Copy, R.string.feature_composer_sel_copy, enabled, onCopy)
         BarAction(AppIcons.Share, R.string.feature_composer_ov_share, enabled, onShare)
+        BarAction(AppIcons.Rotate, R.string.feature_composer_rotate_page, enabled, onRotate)
         BarAction(AppIcons.Trash, R.string.feature_composer_ov_delete, enabled, onDelete)
         Box {
             BarAction(AppIcons.More, R.string.feature_composer_more_options, enabled) { more = true }
             DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
                 DropdownMenuItem(text = { Text(stringResource(R.string.feature_composer_ov_save_as_file), color = colors.textPrimary) }, onClick = { more = false; onSave() })
+                DropdownMenuItem(text = { Text(stringResource(R.string.feature_composer_extract_as_note), color = colors.textPrimary) }, onClick = { more = false; onExtract() })
             }
         }
     }
@@ -401,6 +423,8 @@ private fun AddPageTile(modifier: Modifier, onClick: () -> Unit) {
 private fun PageThumb(
     spec: PageSpec,
     heightOverWidth: Float,
+    /** Height over width of the page before its virtual rotation (= [heightOverWidth] for an upright page). */
+    contentHeightOverWidth: Float,
     content: PageContent?,
     darkTheme: Boolean,
     current: Boolean,
@@ -408,6 +432,7 @@ private fun PageThumb(
     renderer: CanvasStrokeRenderer,
     onOpen: () -> Unit,
     onToggleBookmark: () -> Unit,
+    onRotate: () -> Unit,
     onDelete: () -> Unit,
     canDelete: Boolean = true,
     onSize: (IntSize) -> Unit,
@@ -430,7 +455,7 @@ private fun PageThumb(
                     .clickable(onClick = onOpen)
                     .onSizeChanged { onSize(it) },
             ) {
-                PageThumbContent(spec, heightOverWidth, content, darkTheme, renderer)
+                PageThumbContent(spec, heightOverWidth, contentHeightOverWidth, content, darkTheme, renderer)
             }
             if (checked == null) {
                 // The flag in the top-right corner is the bookmark toggle (outline when off).
@@ -455,6 +480,7 @@ private fun PageThumb(
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text(stringResource(R.string.feature_composer_bookmark)) }, onClick = { menu = false; onToggleBookmark() })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.feature_composer_rotate_page)) }, onClick = { menu = false; onRotate() })
                     if (canPaste()) DropdownMenuItem(text = { Text(stringResource(R.string.feature_composer_sel_paste)) }, onClick = { menu = false; onPaste() })
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.feature_composer_delete_page)) },
@@ -470,11 +496,22 @@ private fun PageThumb(
 }
 
 @Composable
-private fun PageThumbContent(spec: PageSpec, heightOverWidth: Float, content: PageContent?, darkTheme: Boolean, renderer: CanvasStrokeRenderer) {
+internal fun PageThumbContent(
+    spec: PageSpec,
+    heightOverWidth: Float,
+    contentHeightOverWidth: Float,
+    content: PageContent?,
+    darkTheme: Boolean,
+    renderer: CanvasStrokeRenderer,
+) {
     val template = (spec.template as? TemplateRef.Builtin)?.template ?: PageTemplate.Blank
     Canvas(Modifier.fillMaxSize()) {
         val pageW = Limits.PAGE_WIDTH_PU
         val pageH = pageW * heightOverWidth
+        // A virtually rotated page: the content is drawn in its own space and turned onto the page (as in the editor).
+        val contentSize = Size(pageW, pageW * contentHeightOverWidth)
+        val turn = if (spec.normalizedRotation == 0) null
+        else org.samesame.notes.feature.composer.canvas.PageTurn(spec.normalizedRotation, contentSize, Size(pageW, pageH))
         // The tile keeps the A4 shape; a page of another shape (an imported PDF page) is fitted and centred in it.
         val f = minOf(size.width / pageW, size.height / pageH)
         val dx = (size.width - pageW * f) / 2f
@@ -484,8 +521,17 @@ private fun PageThumbContent(spec: PageSpec, heightOverWidth: Float, content: Pa
         drawRect(bg, Offset(dx, dy), Size(pageW * f, pageH * f))
         withTransform({ translate(dx, dy); scale(f, f, Offset.Zero) }) {
             clipRect(0f, 0f, pageW, pageH) {
-                TemplatePainter.draw(this, template, Size(pageW, pageH), line)
-                content?.elements?.forEach { if (it is InkElement) drawThumbStroke(renderer, it.stroke) }
+                withTransform({
+                    if (turn != null) {
+                        translate(pageW / 2f, pageH / 2f)
+                        rotate(turn.degrees.toFloat(), Offset.Zero)
+                        scale(turn.scale, turn.scale, Offset.Zero)
+                        translate(-contentSize.width / 2f, -contentSize.height / 2f)
+                    }
+                }) {
+                    TemplatePainter.draw(this, template, if (turn != null) contentSize else Size(pageW, pageH), line)
+                    content?.elements?.forEach { if (it is InkElement) drawThumbStroke(renderer, it.stroke) }
+                }
             }
         }
     }

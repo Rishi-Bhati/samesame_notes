@@ -350,4 +350,15 @@
     <string name="feature_composer_open_failed">Couldn\'t open this note.</string>
     <string name="feature_composer_lock_failed">Couldn\'t lock this note. Try again.</string>
     <string name="feature_composer_image_insert_failed">Couldn\'t add this picture.</string>
+    <!-- PDF page tools and outline (0.5.0 phase 4.3) -->
+    <string name="feature_composer_rotate_page">Rotate</string>
+    <string name="feature_composer_extract_as_note">Extract as note</string>
+    <string name="feature_composer_pages_extracted">Pages copied to a new note</string>
+    <string name="feature_composer_pages_extract_failed">Couldn\'t copy the pages to a new note</string>
+    <string name="feature_composer_outline">Outline</string>
+    <string name="feature_composer_outline_pages">Pages</string>
+    <string name="feature_composer_outline_bookmarks">Bookmarks</string>
+    <string name="feature_composer_outline_contents">Contents</string>
+    <string name="feature_composer_outline_no_contents">This PDF has no table of contents</string>
+    <string name="feature_composer_outline_no_bookmarks">No bookmarked pages</string>
 </resources>

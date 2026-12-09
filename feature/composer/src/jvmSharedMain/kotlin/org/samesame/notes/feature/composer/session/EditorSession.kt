@@ -889,6 +889,24 @@ class EditorSession(
     /** Reorders pages (page sorter). */
     fun reorderPages(newOrder: List<PageSpec>) = applyPageList(holder.current.pages, newOrder, emptyList())
 
+    /**
+     * Turns the pages [ids] by 90 degrees (clockwise, or counter-clockwise when [clockwise] is false): a virtual rotation
+     * (0.5.0 phase 4.3) stored in `PageSpec.rotation`, so the PDF, the ink and the markup keep their coordinates. One undo
+     * step for all of them. Returns false when none of [ids] is a page of this note.
+     */
+    fun rotatePages(ids: Set<String>, clockwise: Boolean = true): Boolean {
+        val before = holder.current.pages
+        if (before.none { it.id in ids }) return false
+        val step = if (clockwise) 90 else 270
+        val after = before.map { if (it.id in ids) it.copy(rotation = (it.normalizedRotation + step) % 360) else it }
+        history.breakBurst()
+        applyPageList(before, after, emptyList())
+        return true
+    }
+
+    /** [rotatePages] for one page. */
+    fun rotatePage(id: String, clockwise: Boolean = true): Boolean = rotatePages(setOf(id), clockwise)
+
     fun updatePageSpec(id: String, transform: (PageSpec) -> PageSpec) {
         val before = holder.current.pages.firstOrNull { it.id == id } ?: return
         val after = transform(before)
@@ -998,23 +1016,7 @@ class EditorSession(
     }
 
     /** Fresh element ids (repeated pastes never collide); image and voice objects point at the remapped media. */
-    private fun remapElement(e: PageElement, remap: Map<String, String>): PageElement {
-        val fresh = randomElementId()
-        return when (e) {
-            is InkElement -> InkElement(fresh, e.stroke)
-            is ObjectElement -> {
-                val f = e.floating() ?: return ObjectElement(fresh, e.json, e.bounds)
-                val obj = when (val o = f.obj) {
-                    is ImageObject -> o.copy(media = remap[o.media] ?: o.media)
-                    is VoiceObject -> o.copy(media = remap[o.media] ?: o.media)
-                    is PaintingObject -> o.copy(media = remap[o.media] ?: o.media, ink = remap[o.ink] ?: o.ink)
-                    else -> o
-                }
-                val json = if (obj === f.obj) e.json else f.copy(obj = obj).toJson()
-                ObjectElement(fresh, json, e.bounds)
-            }
-        }
-    }
+    private fun remapElement(e: PageElement, remap: Map<String, String>): PageElement = PageClipRemap.element(e, remap)
 
     private fun NoteObject.mediaPath(): String? = when (this) {
         is ImageObject -> media

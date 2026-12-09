@@ -609,6 +609,45 @@ class ComposerViewModel @AssistedInject constructor(
         closeGate.register(id.value, job)
     }
 
+    /** The outline (table of contents) of the note's PDF [media] file, for the outline side sheet; empty when it has none. */
+    suspend fun pdfOutline(media: String): List<org.samesame.notes.core.model.pdf.PdfOutlineNode> = withContext(Dispatchers.IO) {
+        val file = runCatching { notes.mediaFile(id, media) }.getOrNull() ?: return@withContext emptyList()
+        org.samesame.notes.core.data.pdf.PdfTextExtractor.init(appContext)
+        org.samesame.notes.core.data.pdf.PdfOutlineReader.read(file)
+    }
+
+    /**
+     * Page sorter "Extract as note" (0.5.0 phase 4.3): a new note in this note's folder holding [clip]'s pages (copied
+     * from the live session), titled [title]. Runs on the app scope so leaving the editor doesn't cut it short. Returns
+     * the new note, or null when it could not be made (nothing is left behind then).
+     */
+    suspend fun extractPagesAsNote(
+        clip: org.samesame.notes.feature.composer.session.PageClip,
+        source: org.samesame.notes.core.model.document.NoteDocument,
+        title: String,
+    ): NoteId? = appScope.async {
+        var newId: NoteId? = null
+        try {
+            val folder = notes.getNote(id)?.folderId
+            val created = notes.createNote(folder, org.samesame.notes.core.model.PageMode.Pages)
+            newId = created
+            notes.takeNewNote(created) // made with content: not an empty new note to discard
+            val blank = notes.openContent(created)
+            val built = org.samesame.notes.feature.composer.session.PageExtract.build(blank, source, clip, title) { bytes, ext ->
+                notes.saveMedia(created, bytes, ext)
+            } ?: throw java.io.IOException("Pages could not be copied")
+            notes.saveContent(created, org.samesame.notes.core.document.NoteSnapshot(built.document, built.pages))
+            notes.flushToContainer(created, close = true)
+            created
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log.log(Level.WARNING, "Could not extract pages of note ${id.value}", e)
+            newId?.let { runCatching { notes.deleteForever(listOf(it)) } }
+            null
+        }
+    }.await()
+
     private companion object {
         /** Shared by all view-models: a re-opened note waits for the previous session's close. */
         val closeGate = CloseGate<String>()

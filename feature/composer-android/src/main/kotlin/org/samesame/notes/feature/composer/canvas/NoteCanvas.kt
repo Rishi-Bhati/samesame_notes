@@ -367,6 +367,19 @@ private inline fun DrawScope.inPage(r: Rect, org: Offset, sc: Float, block: Draw
     }, block)
 
 /**
+ * Turns page space into the content space of a virtually rotated page ([PageTurn], 0.5.0 phase 4.3): the content is
+ * turned clockwise about the page centre and scaled to fit, so stored coordinates never change.
+ */
+private inline fun DrawScope.inTurn(turn: PageTurn?, block: DrawScope.() -> Unit) {
+    if (turn == null) block() else withTransform({
+        translate(turn.display.width / 2f, turn.display.height / 2f)
+        rotate(turn.degrees.toFloat(), Offset.Zero)
+        scale(turn.scale, turn.scale, Offset.Zero)
+        translate(-turn.content.width / 2f, -turn.content.height / 2f)
+    }, block)
+}
+
+/**
  * Draws the pages of one canvas frame from cached layers (docs 2.3), in passes: backgrounds/templates, "wrap behind"
  * objects, body text, ink and floating objects. Per frame it only checks plain-field keys and replays display lists:
  * no key lists, no slot strings, no closures, no JSON decoding. Layers of pages outside the visible +- 1 window are
@@ -441,10 +454,12 @@ private class PageDrawer(
         frameTileKeys.clear()
         for (i in visible) {
             val r = lay.pageRects[i]
+            val turn = lay.turnOrNull(i)
             val layer = backgroundLayer(this, i)
-            inPage(r, org, sc) { replay(layer) }
+            inPage(r, org, sc) { inTurn(turn) { replay(layer) } }
             val spec = d.pages[i]
-            if (sc > Limits.PDF_TILE_ZOOM_THRESHOLD && spec.pdf != null && pdfTileCache != null) {
+            // A rotated page keeps its base picture: sharp tiles are rendered upright only.
+            if (turn == null && sc > Limits.PDF_TILE_ZOOM_THRESHOLD && spec.pdf != null && pdfTileCache != null) {
                 drawPdfTiles(
                     scope = this,
                     spec = spec,
@@ -455,7 +470,7 @@ private class PageDrawer(
                     coroutineScope = coroutineScope,
                 )
             }
-            if (spec.textMarkup.isNotEmpty()) drawTextMarkup(this, spec, r, viewport)
+            if (spec.textMarkup.isNotEmpty()) drawTextMarkup(this, spec, r, turn, viewport)
             if (pdfSearchMatches.isNotEmpty()) {
                 val pageMatches = pdfSearchMatches.filter { it.pageIndex == i }
                 if (pageMatches.isNotEmpty()) {
@@ -463,6 +478,7 @@ private class PageDrawer(
                         scope = this,
                         spec = spec,
                         pageRect = r,
+                        turn = turn,
                         viewport = viewport,
                         matches = pageMatches,
                         activeMatch = activePdfSearchMatch,
@@ -477,6 +493,7 @@ private class PageDrawer(
                         scope = this,
                         spec = spec,
                         pageRect = r,
+                        turn = turn,
                         viewport = viewport,
                         selectionState = pdfSelectionState,
                         pageText = pt,
@@ -506,7 +523,7 @@ private class PageDrawer(
             if (!cache.hasBehindObjects(content)) continue
             val liveHere = live?.takeIf { it.pageId == spec.id }
             val layer = behindLayer(this, i, content, liveHere)
-            inPage(lay.pageRects[i], org, sc) { replay(layer) }
+            inPage(lay.pageRects[i], org, sc) { inTurn(lay.turnOrNull(i)) { replay(layer) } }
         }
         // 2. body text: static glyphs from a cached layer, selection / search / caret live
         if (pageText != null) {
@@ -533,17 +550,21 @@ private class PageDrawer(
             val content = source.content(spec.id) ?: continue
             if (content.elements.isEmpty()) continue
             val r = lay.pageRects[i]
+            val turn = lay.turnOrNull(i)
             if (live != null && live.pageId == spec.id) {
                 val adjusted = adjustsForDark(spec, darkAdjust)
+                val cs = lay.contentSize(i)
                 inPage(r, org, sc) {
-                    if (isPages) clipRect(0f, 0f, r.width, r.height) {
-                        drawInk(renderer, cache, spec, content.elements, adjusted, objectImage, live, painters, hidden, ObjectPass.Front)
-                    } else drawInk(renderer, cache, spec, content.elements, adjusted, objectImage, live, painters, hidden, ObjectPass.Front)
+                    inTurn(turn) {
+                        if (isPages) clipRect(0f, 0f, cs.width, cs.height) {
+                            drawInk(renderer, cache, spec, content.elements, adjusted, objectImage, live, painters, hidden, ObjectPass.Front)
+                        } else drawInk(renderer, cache, spec, content.elements, adjusted, objectImage, live, painters, hidden, ObjectPass.Front)
+                    }
                 }
                 continue
             }
             val layer = inkLayer(this, i, content)
-            inPage(r, org, sc) { replay(layer) }
+            inPage(r, org, sc) { inTurn(turn) { replay(layer) } }
         }
         // 4. Ahead of the viewport: record at most one stale layer of a neighbour page per frame, and only on frames that
         // recorded nothing visible (a keystroke frame re-records the visible text; it must not pay for a neighbour too).
@@ -570,7 +591,7 @@ private class PageDrawer(
 
     private fun backgroundKey(i: Int): LayerKey {
         val spec = d.pages[i]
-        val pageSize = lay.pageSize(i)
+        val pageSize = lay.contentSize(i)
         val bg = pageColor(spec, d.style.backgroundColor, darkTheme, adjustsForDark(spec, darkAdjust))
         val tpl = (spec.template as? TemplateRef.Builtin)?.template ?: PageTemplate.Blank
         val lineColor = if (bg.luminanceIsDark()) LINE_ON_DARK else LINE_ON_LIGHT
@@ -594,7 +615,7 @@ private class PageDrawer(
 
     private fun recordBackground(scope: DrawScope, i: Int) = with(scope) {
         val spec = d.pages[i]
-        val pageSize = lay.pageSize(i)
+        val pageSize = lay.contentSize(i)
         val bg = pageColor(spec, d.style.backgroundColor, darkTheme, adjustsForDark(spec, darkAdjust))
         val tpl = (spec.template as? TemplateRef.Builtin)?.template ?: PageTemplate.Blank
         val lineColor = if (bg.luminanceIsDark()) LINE_ON_DARK else LINE_ON_LIGHT
@@ -608,7 +629,7 @@ private class PageDrawer(
     }
 
     private fun behindKey(i: Int, content: PageContent, liveHere: LiveSelection?): LayerKey {
-        val pageSize = lay.pageSize(i)
+        val pageSize = lay.contentSize(i)
         return cache.key.set(
             a = content, b = objectKey, c = liveHere?.ids,
             l1 = if (adjustsForDark(d.pages[i], darkAdjust)) 1L else 0L, l2 = hiddenKey,
@@ -620,7 +641,7 @@ private class PageDrawer(
         val spec = d.pages[i]
         val k = behindKey(i, content, liveHere)
         return cache.layer(cache.slot(spec.id, LayerSlots.KIND_BEHIND), k, scope) {
-            val pageSize = lay.pageSize(i)
+            val pageSize = lay.contentSize(i)
             clipRect(0f, 0f, pageSize.width, pageSize.height) {
                 drawInk(renderer, cache, spec, content.elements, adjustsForDark(spec, darkAdjust), objectImage, liveHere, painters, hidden, ObjectPass.Behind)
             }
@@ -642,7 +663,7 @@ private class PageDrawer(
     }
 
     private fun inkKey(i: Int, content: PageContent): LayerKey {
-        val pageSize = lay.pageSize(i)
+        val pageSize = lay.contentSize(i)
         return cache.key.set(
             a = content, b = objectKey,
             l1 = if (adjustsForDark(d.pages[i], darkAdjust)) 1L else 0L, l2 = hiddenKey,
@@ -655,7 +676,7 @@ private class PageDrawer(
         val k = inkKey(i, content)
         return cache.layer(cache.slot(spec.id, LayerSlots.KIND_INK), k, scope) {
             cache.pruneDisplay(spec.id, content.elements.mapTo(HashSet()) { it.id })
-            val pageSize = lay.pageSize(i)
+            val pageSize = lay.contentSize(i)
             val adjusted = adjustsForDark(spec, darkAdjust)
             if (d.layout.mode == PageMode.Pages) clipRect(0f, 0f, pageSize.width, pageSize.height) {
                 drawInk(renderer, cache, spec, content.elements, adjusted, objectImage, null, painters, hidden, ObjectPass.Front)
@@ -768,8 +789,8 @@ private class PageDrawer(
     private val frameTileKeys = HashSet<org.samesame.notes.feature.composer.pdf.PdfTileKey>()
 
     /** Highlights (translucent fill), underlines and strike-throughs of a PDF page, quads in unrotated page units. */
-    private fun drawTextMarkup(scope: DrawScope, spec: PageSpec, pageRect: Rect, viewport: Viewport) = with(scope) {
-        inPage(pageRect, viewport.origin, viewport.scale) {
+    private fun drawTextMarkup(scope: DrawScope, spec: PageSpec, pageRect: Rect, turn: PageTurn?, viewport: Viewport) = with(scope) {
+        inPage(pageRect, viewport.origin, viewport.scale) { inTurn(turn) {
             for (m in spec.textMarkup) {
                 val argb = m.color.toInt()
                 val base = Color(argb)
@@ -790,21 +811,23 @@ private class PageDrawer(
                     }
                 }
             }
-        }
+        } }
     }
 
     private fun drawPdfSearchHighlights(
         scope: DrawScope,
         spec: PageSpec,
         pageRect: Rect,
+        turn: PageTurn?,
         viewport: Viewport,
         matches: List<org.samesame.notes.core.model.pdf.PdfSearchMatch>,
         activeMatch: org.samesame.notes.core.model.pdf.PdfSearchMatch?,
         rendererProvider: ((String) -> org.samesame.notes.core.data.pdf.PdfTileRenderer?)?,
     ) = with(scope) {
-        val (widthPt, transform) = pdfFit(spec, pageRect, rendererProvider) ?: return
-        inPage(pageRect, viewport.origin, viewport.scale) {
-            clipRect(0f, 0f, pageRect.width, pageRect.height) {
+        val content = turn?.let { Rect(Offset.Zero, it.content) } ?: pageRect
+        val (widthPt, transform) = pdfFit(spec, content, rendererProvider) ?: return
+        inPage(pageRect, viewport.origin, viewport.scale) { inTurn(turn) {
+            clipRect(0f, 0f, content.width, content.height) {
                 for (m in matches) {
                     val isActive = activeMatch != null && activeMatch.pageIndex == m.pageIndex &&
                         activeMatch.start == m.start && activeMatch.endExclusive == m.endExclusive
@@ -819,22 +842,24 @@ private class PageDrawer(
                     }
                 }
             }
-        }
+        } }
     }
 
     private fun drawPdfSelectionHighlights(
         scope: DrawScope,
         spec: PageSpec,
         pageRect: Rect,
+        turn: PageTurn?,
         viewport: Viewport,
         selectionState: org.samesame.notes.feature.composer.pdf.PdfSelectionState,
         pageText: org.samesame.notes.core.model.pdf.PdfPageText,
         rendererProvider: ((String) -> org.samesame.notes.core.data.pdf.PdfTileRenderer?)?,
     ) = with(scope) {
-        val (widthPt, transform) = pdfFit(spec, pageRect, rendererProvider) ?: return
+        val content = turn?.let { Rect(Offset.Zero, it.content) } ?: pageRect
+        val (widthPt, transform) = pdfFit(spec, content, rendererProvider) ?: return
         val rects = selectionState.selectionRectsPt(pageText)
-        inPage(pageRect, viewport.origin, viewport.scale) {
-            clipRect(0f, 0f, pageRect.width, pageRect.height) {
+        inPage(pageRect, viewport.origin, viewport.scale) { inTurn(turn) {
+            clipRect(0f, 0f, content.width, content.height) {
                 for (rectPt in rects) {
                     val puRect = org.samesame.notes.core.data.pdf.PdfCoordinates.ptToPagePu(rectPt, widthPt, transform)
                     drawRect(
@@ -844,7 +869,7 @@ private class PageDrawer(
                     )
                 }
             }
-        }
+        } }
     }
 
     private companion object {

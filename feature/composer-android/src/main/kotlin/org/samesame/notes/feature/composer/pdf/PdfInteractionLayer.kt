@@ -61,16 +61,15 @@ fun rememberPdfInteraction(
 
     fun fitOf(i: Int): Pair<Float, PdfCoordinates.PageTransform>? {
         val spec = pagesNow.getOrNull(i) ?: return null
-        val height = layoutNow.pageRects.getOrNull(i)?.height ?: return null
-        return host.pageFit(spec, height)
+        if (i !in 0 until layoutNow.pageCount) return null
+        // Fit to the unrotated content (a virtually rotated page keeps its PDF coordinates, 0.5.0 phase 4.3).
+        return host.pageFit(spec, layoutNow.contentSize(i).height)
     }
 
     fun toPt(view: Offset, i: Int): Offset? {
         val (width, transform) = fitOf(i) ?: return null
-        val o = layoutNow.pageOrigin(i)
-        val (x, y) = PdfCoordinates.viewToPt(
-            view.x, view.y, viewport.origin.x, viewport.origin.y, viewport.scale, o.x, o.y, width, transform,
-        )
+        val page = layoutNow.docToPage(i, viewport.viewToDoc(view))
+        val (x, y) = PdfCoordinates.viewToPt(page.x, page.y, 0f, 0f, 1f, 0f, 0f, width, transform)
         return Offset(x, y)
     }
 
@@ -81,7 +80,8 @@ fun rememberPdfInteraction(
         val fit = fitOf(target)?.second ?: return
         val yPu = if (yPt != null) yPt * fit.scale + fit.dy else 0f
         val margin = 24f
-        val dest = if (layoutNow.horizontal) Offset(o.x, viewport.scroll.y) else Offset(viewport.scroll.x, o.y + yPu - margin)
+        val topY = if (layoutNow.rotationOf(target) == 0) o.y + yPu else o.y // a rotated page: its top
+        val dest = if (layoutNow.horizontal) Offset(o.x, viewport.scroll.y) else Offset(viewport.scroll.x, topY - margin)
         viewport.scrollTo(dest)
         selection.clear()
     }
@@ -106,6 +106,8 @@ fun rememberPdfInteraction(
             onLongPress = { p ->
                 if (!enabledNow) return@pdfPresses false
                 val i = pageAt(p)
+                // Text selection handles are drawn upright: no selection on a virtually rotated page.
+                if (layoutNow.rotationOf(i) != 0) return@pdfPresses false
                 val pdf = pagesNow.getOrNull(i)?.pdf ?: return@pdfPresses false
                 val text = host.pageText(pdf, i) ?: return@pdfPresses false
                 val pt = toPt(p, i) ?: return@pdfPresses false
