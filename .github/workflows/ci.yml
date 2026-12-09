@@ -28,7 +28,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Unit tests, debug build and lint
-        run: ./gradlew testDebugUnitTest :core:model:test assembleDebug lint
+        run: ./gradlew testDebugUnitTest :core:model:testAndroidHostTest assembleDebug lint
 
       - name: Release build (R8, unsigned)
         run: ./gradlew assembleRelease
