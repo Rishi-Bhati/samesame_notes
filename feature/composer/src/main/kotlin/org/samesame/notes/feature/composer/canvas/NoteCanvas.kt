@@ -63,6 +63,7 @@ import org.samesame.notes.core.model.document.frame
 import org.samesame.notes.core.model.document.mapped
 import org.samesame.notes.core.model.document.transformedBy
 import org.samesame.notes.core.ink.tools.StrokeTransforms
+import org.samesame.notes.core.model.Limits
 import org.samesame.notes.core.model.PageMode
 import org.samesame.notes.core.model.PageTemplate
 import org.samesame.notes.core.model.document.FloatingObject
@@ -348,6 +349,33 @@ private inline fun DrawScope.inPage(r: Rect, org: Offset, sc: Float, block: Draw
         scale(sc, sc, Offset.Zero)
     }, block)
 
+/** Unrotated content size for [spec]; rotation is applied at draw time, content coordinates stay unrotated. */
+private fun unrotatedContentSize(spec: PageSpec, layout: org.samesame.notes.core.model.document.PageLayout): Size {
+    val w = Limits.PAGE_WIDTH_PU
+    val h = w * spec.heightOverWidth(layout)
+    return if (spec.normalizedRotation % 180 == 0) Size(w, h) else Size(h, w)
+}
+
+/** Rotates the page layer so unrotated content is drawn into the displayed page rect. */
+private inline fun DrawScope.withPageRotation(
+    spec: PageSpec,
+    layout: org.samesame.notes.core.model.document.PageLayout,
+    displaySize: Size,
+    crossinline block: DrawScope.() -> Unit,
+) {
+    val deg = spec.normalizedRotation
+    if (deg == 0) {
+        block()
+    } else {
+        val u = unrotatedContentSize(spec, layout)
+        withTransform({
+            translate(displaySize.width / 2f, displaySize.height / 2f)
+            rotate(deg.toFloat())
+            translate(-u.width / 2f, -u.height / 2f)
+        }) { block() }
+    }
+}
+
 /**
  * Draws the pages of one canvas frame from cached layers (docs 2.3), in passes: backgrounds/templates, "wrap behind"
  * objects, body text, ink and floating objects. Per frame it only checks plain-field keys and replays display lists:
@@ -416,7 +444,7 @@ private class PageDrawer(
         for (i in visible) {
             val r = lay.pageRects[i]
             val layer = backgroundLayer(this, i)
-            inPage(r, org, sc) { replay(layer) }
+            inPage(r, org, sc) { withPageRotation(d.pages[i], d.layout, r.size) { replay(layer) } }
             if (isPages) {
                 val adjusted = adjustsForDark(d.pages[i], darkAdjust)
                 val pageWidth = r.width
@@ -438,25 +466,34 @@ private class PageDrawer(
             if (!cache.hasBehindObjects(content)) continue
             val liveHere = live?.takeIf { it.pageId == spec.id }
             val layer = behindLayer(this, i, content, liveHere)
-            inPage(lay.pageRects[i], org, sc) { replay(layer) }
+            val r = lay.pageRects[i]
+            inPage(r, org, sc) { withPageRotation(spec, d.layout, r.size) { replay(layer) } }
         }
         // 2. body text: static glyphs from a cached layer, selection / search / caret live
         if (pageText != null) {
             textVersion = pageText.beginFrame()
             for (i in visible) {
                 val ps = lay.pageRects[i]
+                val unrot = lay.unrotatedPageSize(i)
                 inPage(ps, org, sc) {
-                    clipRect(0f, 0f, ps.width, ps.height) {
-                        drawIntoCanvas { pageText.drawUnder(it.nativeCanvas, i) }
-                        replay(textLayer(this, i, pageText))
-                        drawIntoCanvas { pageText.drawOver(it.nativeCanvas, i) }
+                    withPageRotation(d.pages[i], d.layout, ps.size) {
+                        clipRect(0f, 0f, unrot.width, unrot.height) {
+                            drawIntoCanvas { pageText.drawUnder(it.nativeCanvas, i) }
+                            replay(textLayer(this, i, pageText))
+                            drawIntoCanvas { pageText.drawOver(it.nativeCanvas, i) }
+                        }
                     }
                 }
             }
         } else if (drawPageText != null) {
             for (i in visible) {
                 val ps = lay.pageRects[i]
-                inPage(ps, org, sc) { clipRect(0f, 0f, ps.width, ps.height) { drawPageText.invoke(this, i) } }
+                val unrot = lay.unrotatedPageSize(i)
+                inPage(ps, org, sc) {
+                    withPageRotation(d.pages[i], d.layout, ps.size) {
+                        clipRect(0f, 0f, unrot.width, unrot.height) { drawPageText.invoke(this, i) }
+                    }
+                }
             }
         }
         // 3. ink and floating objects (cached layers; the live selection layer is drawn straight)
@@ -465,17 +502,20 @@ private class PageDrawer(
             val content = source.content(spec.id) ?: continue
             if (content.elements.isEmpty()) continue
             val r = lay.pageRects[i]
+            val unrot = unrotatedContentSize(spec, d.layout)
             if (live != null && live.pageId == spec.id) {
                 val adjusted = adjustsForDark(spec, darkAdjust)
                 inPage(r, org, sc) {
-                    if (isPages) clipRect(0f, 0f, r.width, r.height) {
-                        drawInk(renderer, cache, spec, content.elements, adjusted, objectImage, live, painters, hidden, ObjectPass.Front)
-                    } else drawInk(renderer, cache, spec, content.elements, adjusted, objectImage, live, painters, hidden, ObjectPass.Front)
+                    withPageRotation(spec, d.layout, r.size) {
+                        if (isPages) clipRect(0f, 0f, unrot.width, unrot.height) {
+                            drawInk(renderer, cache, spec, content.elements, adjusted, objectImage, live, painters, hidden, ObjectPass.Front)
+                        } else drawInk(renderer, cache, spec, content.elements, adjusted, objectImage, live, painters, hidden, ObjectPass.Front)
+                    }
                 }
                 continue
             }
             val layer = inkLayer(this, i, content)
-            inPage(r, org, sc) { replay(layer) }
+            inPage(r, org, sc) { withPageRotation(spec, d.layout, r.size) { replay(layer) } }
         }
         // 4. Ahead of the viewport: record at most one stale layer of a neighbour page per frame, and only on frames that
         // recorded nothing visible (a keystroke frame re-records the visible text; it must not pay for a neighbour too).
@@ -502,7 +542,7 @@ private class PageDrawer(
 
     private fun backgroundKey(i: Int): LayerKey {
         val spec = d.pages[i]
-        val pageSize = lay.pageSize(i)
+        val pageSize = unrotatedContentSize(spec, d.layout)
         val bg = pageColor(spec, d.style.backgroundColor, darkTheme, adjustsForDark(spec, darkAdjust))
         val tpl = (spec.template as? TemplateRef.Builtin)?.template ?: PageTemplate.Blank
         val lineColor = if (bg.luminanceIsDark()) LINE_ON_DARK else LINE_ON_LIGHT
@@ -514,7 +554,7 @@ private class PageDrawer(
         return cache.key.set(
             a = imagePath, b = tpl,
             l1 = bg.value.toLong(), l2 = TemplatePainter.key(tpl, phase, lineColor),
-            l3 = (if (lay.isInfinite) 1L else 0L) or (if (image != null) 2L else 0L),
+            l3 = (if (lay.isInfinite) 1L else 0L) or (if (image != null) 2L else 0L) or (spec.normalizedRotation.toLong() shl 2),
             width = pageSize.width.toInt(), height = (pageSize.height + extra).toInt() + 1,
         )
     }
@@ -526,7 +566,7 @@ private class PageDrawer(
 
     private fun recordBackground(scope: DrawScope, i: Int) = with(scope) {
         val spec = d.pages[i]
-        val pageSize = lay.pageSize(i)
+        val pageSize = unrotatedContentSize(spec, d.layout)
         val bg = pageColor(spec, d.style.backgroundColor, darkTheme, adjustsForDark(spec, darkAdjust))
         val tpl = (spec.template as? TemplateRef.Builtin)?.template ?: PageTemplate.Blank
         val lineColor = if (bg.luminanceIsDark()) LINE_ON_DARK else LINE_ON_LIGHT
@@ -540,10 +580,10 @@ private class PageDrawer(
     }
 
     private fun behindKey(i: Int, content: PageContent, liveHere: LiveSelection?): LayerKey {
-        val pageSize = lay.pageSize(i)
+        val pageSize = lay.unrotatedPageSize(i)
         return cache.key.set(
             a = content, b = objectKey, c = liveHere?.ids,
-            l1 = if (adjustsForDark(d.pages[i], darkAdjust)) 1L else 0L, l2 = hiddenKey,
+            l1 = if (adjustsForDark(d.pages[i], darkAdjust)) 1L else 0L, l2 = hiddenKey xor (d.pages[i].normalizedRotation.toLong() shl 40),
             width = pageSize.width.toInt(), height = pageSize.height.toInt() + 1,
         )
     }
@@ -552,7 +592,7 @@ private class PageDrawer(
         val spec = d.pages[i]
         val k = behindKey(i, content, liveHere)
         return cache.layer(cache.slot(spec.id, LayerSlots.KIND_BEHIND), k, scope) {
-            val pageSize = lay.pageSize(i)
+            val pageSize = unrotatedContentSize(spec, d.layout)
             clipRect(0f, 0f, pageSize.width, pageSize.height) {
                 drawInk(renderer, cache, spec, content.elements, adjustsForDark(spec, darkAdjust), objectImage, liveHere, painters, hidden, ObjectPass.Behind)
             }
@@ -560,10 +600,11 @@ private class PageDrawer(
     }
 
     private fun textKey(i: Int): LayerKey {
-        val pageSize = lay.pageSize(i)
+        val pageSize = lay.unrotatedPageSize(i)
         // l3: the page sits on a light surface in a dark note (PDF page), its text is painted with the light colours.
         val light = if (darkAdjust && !adjustsForDark(d.pages[i], darkAdjust)) 1L else 0L
-        return cache.key.set(l1 = textVersion, l2 = i.toLong(), l3 = light, width = pageSize.width.toInt(), height = pageSize.height.toInt() + 1)
+        val rot = d.pages[i].normalizedRotation.toLong()
+        return cache.key.set(l1 = textVersion xor (rot shl 48), l2 = i.toLong(), l3 = light, width = pageSize.width.toInt(), height = pageSize.height.toInt() + 1)
     }
 
     private fun textLayer(scope: DrawScope, i: Int, pageText: PageTextPainter): GraphicsLayer {
@@ -574,10 +615,10 @@ private class PageDrawer(
     }
 
     private fun inkKey(i: Int, content: PageContent): LayerKey {
-        val pageSize = lay.pageSize(i)
+        val pageSize = lay.unrotatedPageSize(i)
         return cache.key.set(
             a = content, b = objectKey,
-            l1 = if (adjustsForDark(d.pages[i], darkAdjust)) 1L else 0L, l2 = hiddenKey,
+            l1 = if (adjustsForDark(d.pages[i], darkAdjust)) 1L else 0L, l2 = hiddenKey xor (d.pages[i].normalizedRotation.toLong() shl 40),
             width = pageSize.width.toInt(), height = pageSize.height.toInt() + 1,
         )
     }
@@ -587,7 +628,7 @@ private class PageDrawer(
         val k = inkKey(i, content)
         return cache.layer(cache.slot(spec.id, LayerSlots.KIND_INK), k, scope) {
             cache.pruneDisplay(spec.id, content.elements.mapTo(HashSet()) { it.id })
-            val pageSize = lay.pageSize(i)
+            val pageSize = unrotatedContentSize(spec, d.layout)
             val adjusted = adjustsForDark(spec, darkAdjust)
             if (d.layout.mode == PageMode.Pages) clipRect(0f, 0f, pageSize.width, pageSize.height) {
                 drawInk(renderer, cache, spec, content.elements, adjusted, objectImage, null, painters, hidden, ObjectPass.Front)

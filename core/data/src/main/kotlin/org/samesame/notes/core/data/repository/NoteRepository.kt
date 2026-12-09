@@ -274,6 +274,12 @@ interface NoteRepository {
     suspend fun restoreVersion(id: NoteId, versionId: Long) {
         throw UnsupportedOperationException("Version history is not available")
     }
+
+    /**
+     * Creates a new note containing [pageIds] copied from [source], in that order, titled [title]. Returns null when the
+     * source is missing, locked, or the pages cannot be read.
+     */
+    suspend fun extractPagesAsNote(source: NoteId, pageIds: List<String>, title: String): NoteId? = null
 }
 
 /** One saved version in the history list. [id] is also the time it was taken (epoch ms). Title and preview are empty for locked notes. */

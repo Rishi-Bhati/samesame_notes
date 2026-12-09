@@ -861,6 +861,15 @@ class EditorSession(
         autosaver.onEdit()
     }
 
+    /** Virtual non-destructive page rotation (0/90/180/270), recorded as one undoable spec change. */
+    fun rotatePage(id: String, clockwise: Boolean = true) {
+        updatePageSpec(id) { it.copy(rotation = (it.rotation + if (clockwise) 90 else 270) % 360) }
+    }
+
+    /** Copies [pageIds] in note order with their layers and media, for "Extract as note". */
+    suspend fun extractPages(pageIds: List<String>): PageClip? = copyPages(pageIds.toSet())
+
+
     private fun applyPageList(before: List<PageSpec>, after: List<PageSpec>, detached: List<PageContent>) {
         history.record(PageListChange(before, after, detached))
         setPageSpecs(after)

@@ -636,6 +636,8 @@ internal class DefaultNoteRepository @Inject constructor(
     private suspend fun finishPdfImport(id: String, document: NoteDocument, folderId: FolderId?): NoteId {
         documents.writeDocument(document)
         documents.flush(id)
+        val pdfText = runCatching { extractPdfSearchText(id, document) }.getOrDefault("")
+        val body = listOf(pdfText).filter { it.isNotBlank() }.joinToString("\n").take(Limits.MARKDOWN_EXPORT_MAX_BYTES.toInt())
         val now = clock.now()
         noteDao.upsert(
             NoteEntity(
@@ -644,7 +646,7 @@ internal class DefaultNoteRepository @Inject constructor(
                 trashedAt = null, isDirty = true,
             ),
         )
-        searchDao.replace(NoteSearchEntity(noteId = id, title = document.title, body = "", inkText = ""))
+        searchDao.replace(NoteSearchEntity(noteId = id, title = document.title, body = body, inkText = ""))
         return NoteId(id)
     }
 
@@ -743,7 +745,7 @@ internal class DefaultNoteRepository @Inject constructor(
                 log.log(Level.WARNING, "File backlinks not updated", it)
             }
         }
-        val plain = doc.markdown?.content ?: doc.body.plainText()
+        val previewSource = doc.markdown?.content ?: doc.body.plainText()
         val now = clock.now()
         if (row.isLocked) {
             // Owner decision: a locked note's title stays in the catalog and is visible; only the body preview and the
@@ -753,9 +755,10 @@ internal class DefaultNoteRepository @Inject constructor(
             searchDao.replace(NoteSearchEntity(noteId = id.value, title = doc.title, body = "", inkText = ""))
             return
         }
+        val plain = buildSearchBody(id.value, doc)
         if (row.title != doc.title) noteDao.updateTitle(id.value, doc.title, now)
         val (done, total) = checklistCounts(doc.body)
-        noteDao.updatePreview(id.value, plain.take(PREVIEW_LENGTH), done, total, now)
+        noteDao.updatePreview(id.value, previewSource.take(PREVIEW_LENGTH), done, total, now)
         searchDao.replace(
             NoteSearchEntity(noteId = id.value, title = doc.title, body = plain, inkText = ""),
         )
@@ -981,17 +984,18 @@ internal class DefaultNoteRepository @Inject constructor(
         // Re-index the catalog from the restored content, the way a save does. The note is already restored on disk:
         // a failure past this point only leaves the list's title and preview stale until the next save.
         val doc = documents.readDocument(id.value)
-        val plain = doc.body.plainText()
+        val previewSource = doc.markdown?.content ?: doc.body.plainText()
+        val searchBody = if (locked) "" else buildSearchBody(id.value, doc)
         noteDao.upsert(
             row.copy(
                 title = doc.title,
-                previewText = if (locked) "" else plain.take(PREVIEW_LENGTH),
+                previewText = if (locked) "" else previewSource.take(PREVIEW_LENGTH),
                 pageMode = doc.layout.mode,
                 modifiedAt = clock.now(),
                 isDirty = true,
             ),
         )
-        searchDao.replace(NoteSearchEntity(noteId = id.value, title = doc.title, body = if (locked) "" else plain, inkText = ""))
+        searchDao.replace(NoteSearchEntity(noteId = id.value, title = doc.title, body = searchBody, inkText = ""))
         previewFailures.forget(id.value)
         previewCache?.forget(id.value)
         pagePictureIds.remove(id.value)
@@ -1034,16 +1038,148 @@ internal class DefaultNoteRepository @Inject constructor(
                 val row = noteDao.get(id.value) ?: return@withLock
                 if (!row.isLocked) return@withLock
                 val doc = org.samesame.notes.core.data.traced("lock:unlockNote") { documents.unlockNote(id.value, master) }
-                val plain = doc.body.plainText()
+                val previewSource = doc.markdown?.content ?: doc.body.plainText()
+                val body = buildSearchBody(id.value, doc)
                 val (done, total) = checklistCounts(doc.body)
-                noteDao.setLocked(id.value, false, title = doc.title, preview = plain.take(PREVIEW_LENGTH), done = done, total = total)
+                noteDao.setLocked(id.value, false, title = doc.title, preview = previewSource.take(PREVIEW_LENGTH), done = done, total = total)
                 // A marker left by a render that died while the note was unlocked must not block the fresh preview.
                 previewFailures.forget(id.value)
-                searchDao.replace(NoteSearchEntity(noteId = id.value, title = doc.title, body = plain, inkText = ""))
+                searchDao.replace(NoteSearchEntity(noteId = id.value, title = doc.title, body = body, inkText = ""))
             } }
         } finally {
             master.fill(0)
         }
+    }
+
+
+    override suspend fun extractPagesAsNote(source: NoteId, pageIds: List<String>, title: String): NoteId? {
+        if (pageIds.isEmpty()) return null
+        return lockFor(source.value).withLock {
+            val row = noteDao.get(source.value) ?: return@withLock null
+            if (row.isLocked || documents.isLocked(source.value)) return@withLock null
+            val sourceDoc = try { documents.readDocument(source.value, titleFromDb = row.title) } catch (_: Exception) { return@withLock null }
+            val wanted = LinkedHashSet(pageIds)
+            val selectedSpecs = sourceDoc.pages.filter { it.id in wanted }
+            if (selectedSpecs.isEmpty()) return@withLock null
+            val ordered = pageIds.mapNotNull { id -> selectedSpecs.firstOrNull { it.id == id } }.distinctBy { it.id }
+            if (ordered.isEmpty()) return@withLock null
+
+            val newId = java.util.UUID.randomUUID().toString()
+            val mediaRemap = HashMap<String, String>()
+
+            suspend fun remapMedia(path: String): String {
+                mediaRemap[path]?.let { return it }
+                val bytes = documents.readMedia(source.value, path) ?: return path
+                val ext = path.substringAfterLast('.', "bin")
+                val stored = try { documents.writeMedia(newId, bytes, ext) } catch (_: Exception) { path }
+                mediaRemap[path] = stored
+                return stored
+            }
+
+            // Seed container/working copy; real document written after pages/media are prepared.
+            documents.createFromDocument(sourceDoc.copy(id = newId, title = title, pages = emptyList(), recordings = emptyList()))
+
+            val newSpecs = ArrayList<org.samesame.notes.core.model.document.PageSpec>(ordered.size)
+            val newPages = ArrayList<org.samesame.notes.core.ink.page.PageContent>(ordered.size)
+            for (spec in ordered) {
+                val newPageId = java.util.UUID.randomUUID().toString()
+                val template = when (val t = spec.template) {
+                    is org.samesame.notes.core.model.document.TemplateRef.Image ->
+                        org.samesame.notes.core.model.document.TemplateRef.Image(remapMedia(t.media))
+                    else -> t
+                }
+                val pdf = spec.pdf?.let { it.copy(media = remapMedia(it.media)) }
+                newSpecs += spec.copy(id = newPageId, template = template, pdf = pdf)
+                val content = try { documents.readPage(source.value, spec.id) } catch (_: Exception) {
+                    org.samesame.notes.core.ink.page.PageContent(spec.id, emptyList(), 0)
+                }
+                val remappedElements = content.elements.map { e ->
+                    when (e) {
+                        is org.samesame.notes.core.ink.page.InkElement ->
+                            org.samesame.notes.core.ink.page.InkElement(randomElementId(), e.stroke)
+                        is org.samesame.notes.core.ink.page.ObjectElement -> {
+                            val f = e.floating()
+                            if (f == null) {
+                                org.samesame.notes.core.ink.page.ObjectElement(randomElementId(), e.json, e.bounds)
+                            } else {
+                                val obj = when (val o = f.obj) {
+                                    is org.samesame.notes.core.model.document.ImageObject -> o.copy(media = remapMedia(o.media))
+                                    is org.samesame.notes.core.model.document.VoiceObject -> o.copy(media = remapMedia(o.media))
+                                    is org.samesame.notes.core.model.document.PaintingObject -> o.copy(
+                                        media = remapMedia(o.media),
+                                        ink = remapMedia(o.ink),
+                                    )
+                                    else -> o
+                                }
+                                val nf = if (obj === f.obj) f else f.copy(obj = obj)
+                                org.samesame.notes.core.ink.page.newObjectElement(randomElementId(), nf)
+                            }
+                        }
+                    }
+                }
+                newPages += org.samesame.notes.core.ink.page.PageContent(newPageId, remappedElements, 0)
+            }
+
+            val outDoc = sourceDoc.copy(
+                id = newId,
+                title = title,
+                pages = newSpecs,
+                body = org.samesame.notes.core.model.richtext.RichText(),
+                recordings = emptyList(),
+                inlineObjects = emptyList(),
+                markdown = null,
+            )
+            for (page in newPages) documents.writePage(newId, page)
+            documents.writeDocument(outDoc)
+            documents.flush(newId)
+            val now = clock.now()
+            val pdfText = try { extractPdfSearchText(newId, outDoc) } catch (_: Exception) { "" }
+            val body = listOf(pdfText).filter { it.isNotBlank() }.joinToString("\n").take(Limits.MARKDOWN_EXPORT_MAX_BYTES.toInt())
+            noteDao.upsert(
+                NoteEntity(
+                    id = newId, title = title, previewText = "", folderId = row.folderId, isFavorite = false, isLocked = false,
+                    pageMode = outDoc.layout.mode, backgroundColor = sourceDoc.style.backgroundColor ?: 0L,
+                    createdAt = now, modifiedAt = now, lastOpenedAt = now, trashedAt = null, isDirty = true,
+                )
+            )
+            searchDao.replace(NoteSearchEntity(noteId = newId, title = title, body = body, inkText = ""))
+            NoteId(newId)
+        }
+    }
+
+    private fun randomElementId(): org.samesame.notes.core.ink.page.ElementId =
+        org.samesame.notes.core.ink.page.ElementId(ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE))
+
+
+    private suspend fun extractPdfSearchText(id: String, doc: NoteDocument): String = withContext(Dispatchers.IO) {
+        val seen = LinkedHashSet<String>()
+        val parts = ArrayList<String>()
+        suspend fun add(media: String) {
+            if (!seen.add(media)) return
+            val file = documents.mediaFile(id, media) ?: runCatching {
+                val bytes = documents.readMedia(id, media) ?: return@runCatching null
+                val dir = java.io.File(java.io.File(System.getProperty("java.io.tmpdir"), "pdf-search"), id)
+                dir.mkdirs()
+                java.io.File(dir, media.substringAfterLast('/')).also { it.writeBytes(bytes) }
+            }.getOrNull() ?: return
+            val text = org.samesame.notes.core.data.pdf.PdfTextExtractor.extractPlainText(file, Limits.PDF_MAX_PAGES).trim()
+            if (text.isNotEmpty()) parts += text
+        }
+        for (page in doc.pages) {
+            page.pdf?.media?.let { add(it) }
+            (page.template as? org.samesame.notes.core.model.document.TemplateRef.Image)?.media
+                ?.takeIf { it.endsWith(".pdf", ignoreCase = true) }?.let { add(it) }
+        }
+        parts.joinToString("\n")
+    }
+
+    private suspend fun buildSearchBody(id: String, doc: NoteDocument): String {
+        val text = listOfNotNull(
+            doc.body.plainText().takeIf { it.isNotBlank() },
+            doc.markdown?.content?.takeIf { it.isNotBlank() },
+            extractPdfSearchText(id, doc).takeIf { it.isNotBlank() },
+        ).joinToString("\n")
+        return text.take(Limits.MARKDOWN_EXPORT_MAX_BYTES.toInt())
     }
 
     /**
@@ -1085,11 +1221,12 @@ internal class DefaultNoteRepository @Inject constructor(
     private suspend fun reindex(noteId: String, title: String? = null, body: String? = null) {
         val note = noteDao.get(noteId) ?: return
         if (note.isLocked) return
+        val resolvedBody = body ?: runCatching { buildSearchBody(noteId, currentDocument(noteId)) }.getOrDefault(note.previewText)
         searchDao.replace(
             NoteSearchEntity(
                 noteId = noteId,
                 title = title ?: note.title,
-                body = body ?: note.previewText,
+                body = resolvedBody,
                 inkText = "", // TODO: filled by the handwriting recognition worker.
             ),
         )

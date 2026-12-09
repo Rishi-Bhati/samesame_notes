@@ -53,6 +53,9 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -106,6 +109,11 @@ internal fun PageSorterScreen(
     onCopySelected: (Set<String>) -> Unit = {},
     onShareSelected: (Set<String>) -> Unit = {},
     onSaveSelected: (Set<String>) -> Unit = {},
+    /** Rotate selected pages (edit mode) or a single page (tile menu). */
+    onRotateSelected: (Set<String>) -> Unit = {},
+    onRotatePage: (String) -> Unit = {},
+    /** Extract selected pages into a new note (edit mode overflow). */
+    onExtractSelected: (Set<String>) -> Unit = {},
     /** Tile menu Paste (normal mode, when [canPaste] says the page clipboard holds pages): paste after page [index]. */
     canPaste: () -> Boolean = { false },
     onPaste: (afterIndex: Int) -> Unit = {},
@@ -223,6 +231,7 @@ internal fun PageSorterScreen(
                                                 else onOpenPage(index)
                                             },
                                             onToggleBookmark = { onToggleBookmark(spec.id) },
+                                            onRotate = { onRotatePage(spec.id) },
                                             onDelete = { onDelete(spec.id) },
                                             canDelete = pages.size > 1,
                                             onSize = { tileSize = it },
@@ -258,7 +267,9 @@ internal fun PageSorterScreen(
                     onCopy = { onCopySelected(selected); setMode(SorterMode.Normal) },
                     onShare = { onShareSelected(selected); setMode(SorterMode.Normal) },
                     onDelete = { onDeleteSelected(selected); setMode(SorterMode.Normal) },
+                    onRotate = { onRotateSelected(selected) },
                     onSave = { onSaveSelected(selected); setMode(SorterMode.Normal) },
+                    onExtract = { onExtractSelected(selected); setMode(SorterMode.Normal) },
                 )
             }
         }
@@ -333,18 +344,28 @@ private fun RecentSearches(recent: List<String>, onPick: (String) -> Unit, onCle
     )
 }
 
-/** Edit-mode bottom bar: Copy, Share, Delete and a ⋮ with "Save as file" (reference bottom menu). */
+/** Edit-mode bottom bar: Copy, Share, Delete, Rotate and a ⋮ with "Save as file" / "Extract as note". */
 @Composable
-private fun EditBottomBar(enabled: Boolean, onCopy: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit, onSave: () -> Unit) {
+private fun EditBottomBar(
+    enabled: Boolean,
+    onCopy: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
+    onRotate: () -> Unit = {},
+    onSave: () -> Unit,
+    onExtract: () -> Unit = {},
+) {
     val colors = SameSameTheme.colors
     var more by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().height(64.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
         BarAction(AppIcons.Copy, R.string.feature_composer_sel_copy, enabled, onCopy)
         BarAction(AppIcons.Share, R.string.feature_composer_ov_share, enabled, onShare)
+        BarAction(RotatePageIcon, R.string.feature_composer_rotate_page, enabled, onRotate)
         BarAction(AppIcons.Trash, R.string.feature_composer_ov_delete, enabled, onDelete)
         Box {
             BarAction(AppIcons.More, R.string.feature_composer_more_options, enabled) { more = true }
             DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                DropdownMenuItem(text = { Text(stringResource(R.string.feature_composer_extract_as_note), color = colors.textPrimary) }, onClick = { more = false; onExtract() })
                 DropdownMenuItem(text = { Text(stringResource(R.string.feature_composer_ov_save_as_file), color = colors.textPrimary) }, onClick = { more = false; onSave() })
             }
         }
@@ -408,6 +429,7 @@ private fun PageThumb(
     renderer: CanvasStrokeRenderer,
     onOpen: () -> Unit,
     onToggleBookmark: () -> Unit,
+    onRotate: () -> Unit = {},
     onDelete: () -> Unit,
     canDelete: Boolean = true,
     onSize: (IntSize) -> Unit,
@@ -455,6 +477,7 @@ private fun PageThumb(
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text(stringResource(R.string.feature_composer_bookmark)) }, onClick = { menu = false; onToggleBookmark() })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.feature_composer_rotate_clockwise)) }, onClick = { menu = false; onRotate() })
                     if (canPaste()) DropdownMenuItem(text = { Text(stringResource(R.string.feature_composer_sel_paste)) }, onClick = { menu = false; onPaste() })
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.feature_composer_delete_page)) },
@@ -467,6 +490,31 @@ private fun PageThumb(
         }
         Text("$number", color = Color(0xFF8C8C8C), fontSize = fixedSp(14f), modifier = Modifier.padding(top = 9.dp))
     }
+}
+
+
+
+private val RotatePageIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "RotatePage",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(fill = null, stroke = androidx.compose.ui.graphics.SolidColor(Color.White), strokeLineWidth = 1.8f,
+            strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round, strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round) {
+            moveTo(7f, 7f)
+            curveTo(8.5f, 4.8f, 11f, 3.5f, 13.8f, 4f)
+            curveTo(17.2f, 4.6f, 19.5f, 7.6f, 19.5f, 11f)
+            curveTo(19.5f, 14.9f, 16.4f, 18f, 12.5f, 18f)
+            curveTo(10.4f, 18f, 8.5f, 17.1f, 7.2f, 15.6f)
+        }
+        path(fill = null, stroke = androidx.compose.ui.graphics.SolidColor(Color.White), strokeLineWidth = 1.8f,
+            strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round, strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round) {
+            moveTo(7f, 3.5f); lineTo(7f, 7f); lineTo(10.5f, 7f)
+        }
+    }.build()
 }
 
 @Composable

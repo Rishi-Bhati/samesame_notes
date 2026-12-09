@@ -30,8 +30,13 @@ import org.samesame.notes.feature.composer.session.EditorSession
 import kotlin.math.max
 import kotlin.math.min
 
-/** The page under a document-space point; page space = doc - [origin]. Implemented with `DocumentLayout` by the screen. */
-class PageHit(val pageId: String, val origin: Offset)
+/** The page under a document-space point. [origin] is the page rect origin in doc space; [pageIndex]/[layout] allow rotation-aware content mapping. */
+class PageHit(val pageId: String, val origin: Offset, val pageIndex: Int = -1, val layout: org.samesame.notes.feature.composer.canvas.DocumentLayout? = null) {
+    fun toPage(doc: Offset): Offset {
+        val l = layout
+        return if (l != null && pageIndex >= 0) l.docToPageContent(pageIndex, doc) else doc - origin
+    }
+}
 
 fun interface PageLocator {
     fun locate(doc: Offset): PageHit?
@@ -104,7 +109,7 @@ class EraserHandler(private val session: EditorSession, private val locator: Pag
         } else {
             area = AreaEraser(original, t.eraserRadiusPu, t.prefs.eraserHighlighterOnly)
         }
-        last = p.position - h.origin
+        last = h.toPage(p.position)
         sweep(last, last)
         _overlay.value = ToolOverlay.Circle(p.position, t.eraserRadiusPu)
     }
@@ -112,7 +117,7 @@ class EraserHandler(private val session: EditorSession, private val locator: Pag
     override fun onMove(points: List<DocPoint>) {
         val h = hit ?: return
         for (p in points) {
-            val now = p.position - h.origin
+            val now = h.toPage(p.position)
             sweep(last, now)
             last = now
             _overlay.value = ToolOverlay.Circle(p.position, session.tools.value.eraserRadiusPu)
@@ -202,7 +207,7 @@ class SelectionGestureHandler(
         val h = locator.locate(p.position) ?: return
         hit = h
         val sel = session.selection.current
-        val page = p.position - h.origin
+        val page = h.toPage(p.position)
         downPage = page
         maxDisp = 0f
         val b = sel.bounds
@@ -258,7 +263,7 @@ class SelectionGestureHandler(
         for (pt in points) maxDisp = max(maxDisp, (pt.position - h.origin - downPage).getDistance())
         if (handle != null) {
             val p = points.lastOrNull() ?: return
-            val now = p.position - h.origin
+            val now = h.toPage(p.position)
             val fr = frame
             val m = when {
                 fr != null && rotating ->
@@ -270,7 +275,7 @@ class SelectionGestureHandler(
             matrix = m
             session.selection.setLiveTransform(m)
         } else {
-            points.forEach { path += it.position - h.origin }
+            points.forEach { path += h.toPage(it.position) }
             updateOverlay()
         }
     }
@@ -365,7 +370,7 @@ class SelectionGestureHandler(
 
     private fun updateOverlay() {
         val h = hit ?: return
-        val pts = path.map { it + h.origin }
+        val pts = path.map { pt -> h.layout?.pageContentToDoc(h.pageIndex, pt) ?: (pt + h.origin) }
         _overlay.value = if (session.tools.value.selectionShape == SelectionShape.Lasso) ToolOverlay.Path(pts, closed = false)
         else if (pts.size >= 2) ToolOverlay.Rect(pts.first(), pts.last()) else null
     }

@@ -572,6 +572,18 @@ class ComposerViewModel @AssistedInject constructor(
         closeGate.register(id.value, job)
     }
 
+
+    /**
+     * Extracts [pageIds] of this note (in note order) into a new note titled [title]. No-op when nothing is extracted.
+     */
+    fun extractPagesAsNote(title: String, pageIds: List<String>) {
+        if (pageIds.isEmpty()) return
+        appScope.launch {
+            runCatching { notes.extractPagesAsNote(id, pageIds, title) }
+                .onFailure { log.log(Level.WARNING, "Could not extract pages of note ${id.value}", it) }
+        }
+    }
+
     private companion object {
         /** Shared by all view-models: a re-opened note waits for the previous session's close. */
         val closeGate = CloseGate<String>()

@@ -155,7 +155,7 @@ private fun SheetEditor(
             session,
             locator = PageLocator { p ->
                 val l = DocumentLayout(session.holder.current.pages.take(1), session.holder.current.layout)
-                if (l.pageAt(p) == null) null else PageHit(DrawingGeometry.SHEET_PAGE_ID, l.pageOrigin(0))
+                if (l.pageAt(p) == null) null else PageHit(DrawingGeometry.SHEET_PAGE_ID, l.pageOrigin(0), 0, l)
             },
             handleRadiusPu = { 24f * density.density / viewport.scale },
         )

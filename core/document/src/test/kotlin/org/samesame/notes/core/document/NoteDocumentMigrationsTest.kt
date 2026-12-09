@@ -357,4 +357,24 @@ class NoteDocumentMigrationsTest {
         assertThrows(IOException::class.java) { runBlocking { other.import("nope".byteInputStream()) } }
         assertThat(File(tmp.root, "notes2").listFiles()!!.map { it.name }).containsExactly("$foreign.ssnote")
     }
+
+    @Test
+    fun v10DocumentLoadsAsV11WithDefaultRotationAndNoMarkup() = runBlocking<Unit> {
+        val root = tmp.newFolder("notes")
+        File(root, "n1").mkdirs()
+        File(root, "n1/document.json").writeText(
+            """{"formatVersion":10,"id":"n1","title":"pdf","layout":{"mode":"Pages","ratio":"A4Portrait"},""" +
+                """"pages":[{"id":"p1","template":{"type":"image","media":"media/a.png"},"pdf":{"media":"media/s.pdf","pageIndex":0}},""" +
+                """{"id":"p2"}]}""",
+        )
+        val doc = store(root).readDocument("n1")
+        assertThat(doc.formatVersion).isEqualTo(NOTE_DOCUMENT_FORMAT_VERSION)
+        assertThat(doc.pages).hasSize(2)
+        assertThat(doc.pages[0].rotation).isEqualTo(0)
+        assertThat(doc.pages[0].normalizedRotation).isEqualTo(0)
+        assertThat(doc.pages[0].textMarkup).isEmpty()
+        assertThat(doc.pages[1].rotation).isEqualTo(0)
+    }
+
+
 }

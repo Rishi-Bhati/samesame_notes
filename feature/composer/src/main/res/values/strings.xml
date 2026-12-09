@@ -343,4 +343,19 @@
     <string name="feature_composer_convert_to_richtext_warning">Tables, code blocks, and advanced markdown formatting cannot be represented in a rich text note and will be converted to plain text.</string>
     <string name="feature_composer_convert_to_md_warning">Handwriting, background colors, and page layouts will be removed or converted to static images.</string>
     <string name="feature_composer_convert_confirm">Convert</string>
+    <string name="feature_composer_outline">Outline</string>
+    <string name="feature_composer_outline_empty">No outline available</string>
+    <string name="feature_composer_outline_pages">Pages</string>
+    <string name="feature_composer_outline_bookmarks">Bookmarks</string>
+    <string name="feature_composer_rotate_page">Rotate</string>
+    <string name="feature_composer_rotate_clockwise">Rotate clockwise</string>
+    <string name="feature_composer_extract_pages">Extract</string>
+    <string name="feature_composer_extract_as_note">Extract as note</string>
+    <string name="feature_composer_insert_pages">Insert pages</string>
+    <string name="feature_composer_insert_pdf">Insert PDF</string>
+    <string name="feature_composer_insert_blank">Insert blank page</string>
+    <string name="feature_composer_pdf_password_title">Enter password</string>
+    <string name="feature_composer_pdf_password_hint">Password</string>
+    <string name="feature_composer_pdf_password_error">Incorrect password. Try again.</string>
+    <string name="feature_composer_pdf_password_unlock">Unlock</string>
 </resources>

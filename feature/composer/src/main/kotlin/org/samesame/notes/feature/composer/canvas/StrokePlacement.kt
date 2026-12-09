@@ -22,13 +22,13 @@ object StrokePlacement {
         if (inputs.size == 0) return null
         val first = StrokeInput().also { inputs.populate(0, it) }
         val index = pageFor(Offset(first.x, first.y), layout) ?: return null
-        val origin = layout.pageOrigin(index)
         val batch = MutableStrokeInputBatch()
         val tmp = StrokeInput()
         for (i in 0 until inputs.size) {
             inputs.populate(i, tmp)
+            val p = layout.docToPageContent(index, Offset(tmp.x, tmp.y))
             batch.add(
-                tmp.toolType, tmp.x - origin.x, tmp.y - origin.y, tmp.elapsedTimeMillis,
+                tmp.toolType, p.x, p.y, tmp.elapsedTimeMillis,
                 tmp.strokeUnitLengthCm, tmp.pressure, tmp.tiltRadians, tmp.orientationRadians,
             )
         }

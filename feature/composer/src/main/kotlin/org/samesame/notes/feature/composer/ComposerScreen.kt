@@ -223,6 +223,8 @@ import org.samesame.notes.feature.composer.canvas.ObjectPainters
 import org.samesame.notes.feature.share.PageSaveFormats
 import org.samesame.notes.feature.share.PageShareFormats
 import org.samesame.notes.core.data.pdf.PdfImportException
+import org.samesame.notes.core.data.pdf.PdfPasswordManager
+import org.samesame.notes.feature.composer.dialog.PdfPasswordDialog
 import org.samesame.notes.feature.share.SaveAsFileDialog
 import org.samesame.notes.feature.share.ShareFiles
 import org.samesame.notes.feature.share.ShareFormatDialog
@@ -349,6 +351,7 @@ fun ComposerRoute(
             voiceFile = viewModel::voiceFile,
             newDrawingSession = viewModel::newDrawingSession,
             fileLinks = viewModel.fileLinks,
+            onExtractPages = { title, pageIds -> viewModel.extractPagesAsNote(title, pageIds) },
             startAction = startAction,
             isOnWidget = viewModel::isOnWidget,
         )
@@ -448,6 +451,8 @@ internal fun ComposerEditor(
     newDrawingSession: ((kotlinx.coroutines.CoroutineScope, List<org.samesame.notes.core.ink.page.PageElement>) -> EditorSession)? = null,
     /** The Files library (link taps, paste of file links, Show in note); null leaves file links inert. */
     fileLinks: org.samesame.notes.feature.composer.files.NoteFileLinks? = null,
+    /** Extract selected pages into a new note (page sorter). */
+    onExtractPages: suspend (title: String, pageIds: List<String>) -> Unit = { _, _ -> },
     /** Widget button that created this note (see [ComposerRoute]); runs once. */
     startAction: String? = null,
     /** Whether a home-screen widget shows this note (it can't be locked then). */
@@ -482,8 +487,11 @@ internal fun ComposerEditor(
 
     // ---- document, viewport, canvas source
     // Keyed on the page sizes too (v6): a page of its own size moves every page after it. The templates take part
-    // because a ruled template changes the text line pitch (template rule alignment).
-    val layout = remember(doc.pages.size, doc.layout, doc.pages.map { it.size }, doc.pages.map { it.template }) {
+    // because a ruled template changes the text line pitch (template rule alignment). Rotation swaps the page aspect.
+    val layout = remember(
+        doc.pages.size, doc.layout,
+        doc.pages.map { it.size }, doc.pages.map { it.template }, doc.pages.map { it.rotation },
+    ) {
         DocumentLayout(doc.pages, doc.layout)
     }
     val latestLayout by rememberUpdatedState(layout)
@@ -494,9 +502,9 @@ internal fun ComposerEditor(
             session,
             locator = PageLocator { p ->
                 val d = session.holder.current
-                val l = DocumentLayout(d.pages, d.layout)
+                val l = latestLayout
                 val i = l.pageAt(p) ?: return@PageLocator null
-                PageHit(d.pages[i].id, l.pageOrigin(i))
+                PageHit(d.pages[i].id, l.pageOrigin(i), i, l)
             },
             handleRadiusPu = { 24f * density.density / viewport.scale },
         )
@@ -618,7 +626,7 @@ internal fun ComposerEditor(
         val pageId = sel.pageId ?: return false
         val index = session.holder.current.pages.indexOfFirst { it.id == pageId }
         if (index < 0) return false
-        return handlers.selection.grabs(viewport.viewToDoc(view) - latestLayout.pageOrigin(index))
+        return handlers.selection.grabs(latestLayout.docToPageContent(index, viewport.viewToDoc(view)))
     }
     SideEffect { handlers.selection.allowLasso = { session.chrome.value.toolbar.mode == EditorMode.Pen } }
     SideEffect {
@@ -972,7 +980,7 @@ internal fun ComposerEditor(
         val l = latestLayout
         val index = l.pageAt(d) ?: return null
         val pageId = session.holder.current.pages.getOrNull(index)?.id ?: return null
-        val el = session.objectAt(pageId, d - l.pageOrigin(index)) ?: return null
+        val el = session.objectAt(pageId, l.docToPageContent(index, d)) ?: return null
         return if (el.floating()?.obj is TextBoxObject) pageId to el else null
     }
 
@@ -985,7 +993,7 @@ internal fun ComposerEditor(
         val l = latestLayout
         val index = l.pageAt(d) ?: return null
         val pageId = session.holder.current.pages.getOrNull(index)?.id ?: return null
-        val el = session.objectAt(pageId, d - l.pageOrigin(index)) ?: return null
+        val el = session.objectAt(pageId, l.docToPageContent(index, d)) ?: return null
         val f = el.floating() ?: return null
         if (f.obj !is org.samesame.notes.core.model.document.ImageObject && f.obj !is PaintingObject) return null
         if (f.wrap == TextWrap.Behind && textState.engine.isOnText(d.x, d.y)) return null
@@ -1038,7 +1046,7 @@ internal fun ComposerEditor(
             val index = session.holder.current.pages.indexOfFirst { it.id == pageId }
             val f = el.floating()
             if (index < 0 || f == null) d
-            else Offset(d.x, latestLayout.pageOrigin(index).y + f.rotatedBounds.bottom + 1f)
+            else latestLayout.pageContentToDoc(index, Offset(latestLayout.docToPageContent(index, d).x, f.rotatedBounds.bottom + 1f))
         } ?: d
         textState.dismissSelectionUi()
         body.setSelection(body.selection.max)
@@ -1392,7 +1400,7 @@ internal fun ComposerEditor(
         val aspect = if (w > 0 && h > 0) w.toFloat() / h.toFloat() else 1f
         val widthPu = Limits.PAGE_WIDTH_PU * 0.7f
         // Several pictures at once are staggered so none hides another.
-        val center = viewport.visibleDoc.center - latestLayout.pageOrigin(pageIndex) + Offset(nth * 48f, nth * 48f)
+        val center = latestLayout.docToPageContent(pageIndex, viewport.visibleDoc.center) + Offset(nth * 48f, nth * 48f)
         return session.insertImage(pageId, bytes, ext, widthPu, widthPu / aspect, center, libraryFileId)
     }
     fun insertImageFrom(uri: Uri, afterInsert: () -> Unit = {}) {
@@ -1471,24 +1479,46 @@ internal fun ComposerEditor(
     }
     // Insert > PDF: the picked PDF is copied to the cache (the renderer needs a seekable file), its pages become page
     // backgrounds after the current page as one undo step, like the page sorter's paste.
-    fun insertPdfFrom(uri: Uri) {
+    var pdfPasswordFile by remember { mutableStateOf<File?>(null) }
+    var pdfPasswordAttempts by remember { mutableStateOf(0) }
+    var pdfPasswordError by remember { mutableStateOf(false) }
+    suspend fun copyPdfToCache(uri: Uri): File = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "pdf-insert").apply { mkdirs() }
+        File(dir, "insert-${System.currentTimeMillis()}.pdf").also { target ->
+            val input = context.contentResolver.openInputStream(uri) ?: throw IOException("no stream")
+            input.use { source -> target.outputStream().use { source.copyTo(it) } }
+        }
+    }
+    fun clearPdfPasswordState(deleteFile: Boolean = true) {
+        if (deleteFile) pdfPasswordFile?.delete()
+        pdfPasswordFile = null
+        pdfPasswordAttempts = 0
+        pdfPasswordError = false
+    }
+    suspend fun insertPdfFile(file: File, deleteAfter: Boolean) {
         val afterPageId = doc.pages.getOrNull(currentPage)?.id ?: return
+        try {
+            insertPdf(file, afterPageId)
+            if (deleteAfter) withContext(Dispatchers.IO) { file.delete() }
+            clearPdfPasswordState(deleteFile = false)
+        } catch (e: PdfImportException) {
+            if (e.reason == org.samesame.notes.core.data.pdf.PdfImportError.PasswordProtected) {
+                pdfPasswordFile = file
+                pdfPasswordAttempts = 0
+                pdfPasswordError = false
+            } else {
+                if (deleteAfter) withContext(Dispatchers.IO) { file.delete() }
+                snackbar.showSnackbar(pdfFailed)
+            }
+        } catch (e: IOException) {
+            if (deleteAfter) withContext(Dispatchers.IO) { file.delete() }
+            snackbar.showSnackbar(pdfFailed)
+        }
+    }
+    fun insertPdfFrom(uri: Uri) {
         scope.launch {
             try {
-                val file = withContext(Dispatchers.IO) {
-                    val dir = File(context.cacheDir, "pdf-insert").apply { deleteRecursively(); mkdirs() }
-                    File(dir, "insert.pdf").also { target ->
-                        val input = context.contentResolver.openInputStream(uri) ?: throw IOException("no stream")
-                        input.use { source -> target.outputStream().use { source.copyTo(it) } }
-                    }
-                }
-                try {
-                    insertPdf(file, afterPageId)
-                } finally {
-                    withContext(Dispatchers.IO) { file.delete() }
-                }
-            } catch (e: PdfImportException) {
-                snackbar.showSnackbar(pdfFailed)
+                insertPdfFile(copyPdfToCache(uri), deleteAfter = true)
             } catch (e: IOException) {
                 snackbar.showSnackbar(pdfFailed)
             }
@@ -1496,6 +1526,43 @@ internal fun ComposerEditor(
     }
     val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) insertPdfFrom(uri)
+    }
+    if (pdfPasswordFile != null) {
+        val attemptsLeft = (Limits.PDF_PASSWORD_MAX_ATTEMPTS - pdfPasswordAttempts).coerceAtLeast(0)
+        PdfPasswordDialog(
+            error = pdfPasswordError,
+            attemptsLeft = attemptsLeft,
+            onDismiss = { clearPdfPasswordState(deleteFile = true) },
+            onUnlock = { password ->
+                val source = pdfPasswordFile ?: return@PdfPasswordDialog
+                scope.launch {
+                    val out = withContext(Dispatchers.IO) { File(source.parentFile, "unlocked-${System.currentTimeMillis()}.pdf") }
+                    val unlockResult = withContext(Dispatchers.IO) {
+                        runCatching { PdfPasswordManager.unlock(source, out, password) }
+                    }
+                    val unlocked = unlockResult.getOrElse {
+                        withContext(Dispatchers.IO) { out.delete() }
+                        clearPdfPasswordState(deleteFile = true)
+                        snackbar.showSnackbar(pdfFailed)
+                        return@launch
+                    }
+                    if (unlocked) {
+                        withContext(Dispatchers.IO) { source.delete() }
+                        pdfPasswordFile = null
+                        pdfPasswordError = false
+                        insertPdfFile(out, deleteAfter = true)
+                    } else {
+                        withContext(Dispatchers.IO) { out.delete() }
+                        pdfPasswordAttempts += 1
+                        pdfPasswordError = true
+                        if (pdfPasswordAttempts >= Limits.PDF_PASSWORD_MAX_ATTEMPTS) {
+                            clearPdfPasswordState(deleteFile = true)
+                            snackbar.showSnackbar(pdfFailed)
+                        }
+                    }
+                }
+            },
+        )
     }
     fun applyTemplate(template: PageTemplate, applyAll: Boolean) {
         val ref = TemplateRef.Builtin(template)
@@ -1553,7 +1620,7 @@ internal fun ComposerEditor(
         val pageId = doc.pages.getOrNull(pageIndex)?.id ?: return
         endTextBoxEdit()
         session.clearSelection()
-        val center = viewport.visibleDoc.center - latestLayout.pageOrigin(pageIndex)
+        val center = latestLayout.docToPageContent(pageIndex, viewport.visibleDoc.center)
         drawing = DrawingRequest(pageId, null, null, center)
     }
     /** Re-edit of the single selected painting (menu "Drawing" or a tap on it): same object, same place. */
@@ -1658,7 +1725,7 @@ internal fun ComposerEditor(
     fun startRecording() {
         val pageIndex = currentPage
         val pageId = doc.pages.getOrNull(pageIndex)?.id
-        val center = viewport.visibleDoc.center - latestLayout.pageOrigin(pageIndex)
+        val center = latestLayout.docToPageContent(pageIndex, viewport.visibleDoc.center)
         player.close()
         when (recorder.start(session.noteId, RecordingAnchor(pageId, center.x, center.y))) {
             StartOutcome.Started -> {
@@ -1705,7 +1772,7 @@ internal fun ComposerEditor(
         val l = latestLayout
         val index = l.pageAt(d) ?: return null
         val pageId = session.holder.current.pages.getOrNull(index)?.id ?: return null
-        val el = session.objectAt(pageId, d - l.pageOrigin(index)) ?: return null
+        val el = session.objectAt(pageId, l.docToPageContent(index, d)) ?: return null
         return if (el.floating()?.obj is VoiceObject) pageId to el else null
     }
     fun playVoice(el: ObjectElement) {
@@ -2778,6 +2845,13 @@ internal fun ComposerEditor(
                     SearchNavigator.pagesWithHits(org.samesame.notes.core.richtext.TextSearch.find(body.editable, q)) { o -> textState.engine.caret(o).pageIndex }
                 },
                 onDeleteSelected = { ids -> scope.launch { session.deletePages(ids) } },
+                onRotatePage = { id -> session.rotatePage(id) },
+                onRotateSelected = { ids -> ids.forEach { session.rotatePage(it) } },
+                onExtractSelected = { ids ->
+                    val title = chrome.title.ifBlank { context.getString(R.string.feature_composer_extract_as_note) }
+                    val orderedIds = doc.pages.filter { it.id in ids }.map { it.id }
+                    scope.launch { onExtractPages(title, orderedIds) }
+                },
                 // Copy / Paste use the app clipboard; the locked-note notice covers Share / Save / Copy like the editor's.
                 canPaste = { !locked && session.clipboard.hasPages },
                 onPaste = { afterIndex -> session.clipboard.pages?.let { clip -> scope.launch { session.pastePages(afterIndex, clip) } } },
