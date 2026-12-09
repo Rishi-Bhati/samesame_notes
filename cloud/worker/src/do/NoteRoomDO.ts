@@ -14,11 +14,26 @@ import type {
   RoomServerPong,
   RoomServerPresence,
   RoomServerState,
+  ShareCreateRequest,
+  ShareCreateResponse,
+  ShareInfo,
+  ShareListResponse,
+  SharePermission,
+  ShareRevokeResponse,
   SnapshotUploadRequest,
   SnapshotUploadResponse,
 } from "../../../protocol/generated/ts/protocol.js";
-import type { Env, RoomSocketAttachment } from "../env.js";
+import { encodeShareToken, randomId, randomToken, sha256Hex, timingSafeEqual } from "../crypto/token.js";
+import {
+  DEFAULT_NOTIFY_COALESCE_MS,
+  type Env,
+  parsePositiveInt,
+  type RoomPermission,
+  type RoomSocketAttachment,
+} from "../env.js";
 import { errorResponse, jsonResponse } from "../http.js";
+
+const VALID_SHARE_PERMISSIONS = new Set<SharePermission>(["view", "edit"]);
 
 export class NoteRoomDO extends DurableObject<Env> {
   private sql: SqlStorage;
@@ -58,6 +73,17 @@ export class NoteRoomDO extends DurableObject<Env> {
         byte_length INTEGER NOT NULL,
         created_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS note_shares (
+        share_id TEXT PRIMARY KEY,
+        secret_hash TEXT NOT NULL,
+        permission TEXT NOT NULL,
+        label TEXT,
+        created_by_device_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER,
+        revoked_at INTEGER
+      );
     `);
   }
 
@@ -74,8 +100,28 @@ export class NoteRoomDO extends DurableObject<Env> {
     );
   }
 
+  private deleteMeta(key: string): void {
+    this.sql.exec("DELETE FROM room_meta WHERE key = ?", key);
+  }
+
   private getLatestSeq(): number {
     return Number(this.getMeta("latest_seq") ?? "0");
+  }
+
+  private getMinVaultEpoch(): number {
+    return Number(this.getMeta("min_vault_epoch") ?? "1");
+  }
+
+  private getNoteStoredBytes(): number {
+    const updBytes = Number(
+      this.sql.exec<{ total: number | null }>("SELECT COALESCE(SUM(byte_length), 0) AS total FROM note_updates").toArray()[0]
+        ?.total ?? 0
+    );
+    const snapBytes = Number(
+      this.sql.exec<{ total: number | null }>("SELECT COALESCE(SUM(byte_length), 0) AS total FROM note_snapshots").toArray()[0]
+        ?.total ?? 0
+    );
+    return updBytes + snapBytes;
   }
 
   private broadcastToOthers(originWs: WebSocket | null, originDeviceId: string | null, msg: RoomServerMessage): void {
@@ -101,6 +147,71 @@ export class NoteRoomDO extends DurableObject<Env> {
       if (att?.deviceId) ids.add(att.deviceId);
     }
     return Array.from(ids);
+  }
+
+  private enforceOwnerEpoch(vaultEpochHeader: string | null): Response | null {
+    if (!vaultEpochHeader) return null;
+    const tokenEpoch = Number(vaultEpochHeader);
+    if (!Number.isInteger(tokenEpoch) || tokenEpoch < 1) {
+      return errorResponse(401, "INVALID_TOKEN", "Invalid vault epoch");
+    }
+    const minEpoch = this.getMinVaultEpoch();
+    if (tokenEpoch < minEpoch) {
+      return errorResponse(401, "TOKEN_EPOCH_STALE", "Vault epoch changed; refresh token required");
+    }
+    if (tokenEpoch > minEpoch) {
+      this.setMeta("min_vault_epoch", String(tokenEpoch));
+      for (const ws of this.ctx.getWebSockets()) {
+        const att = ws.deserializeAttachment() as RoomSocketAttachment | null;
+        if (att && att.permission === "owner" && (att.vaultEpoch ?? 1) < tokenEpoch) {
+          try {
+            ws.close(4001, "Vault epoch advanced");
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  private async verifyShareHeaders(
+    request: Request,
+    requiredPermission: "view" | "edit"
+  ): Promise<{ ok: true; shareId: string; permission: SharePermission } | { ok: false; response: Response }> {
+    const shareId = request.headers.get("X-Share-Id");
+    const shareSecret = request.headers.get("X-Share-Secret");
+    if (!shareId || !shareSecret) {
+      return { ok: false, response: errorResponse(401, "UNAUTHORIZED", "Missing share credentials") };
+    }
+
+    const rows = this.sql
+      .exec<{ secret_hash: string; permission: SharePermission; expires_at: number | null; revoked_at: number | null }>(
+        "SELECT secret_hash, permission, expires_at, revoked_at FROM note_shares WHERE share_id = ?",
+        shareId
+      )
+      .toArray();
+    if (rows.length === 0) {
+      return { ok: false, response: errorResponse(401, "INVALID_SHARE_TOKEN", "Share token not found") };
+    }
+    const row = rows[0];
+    if (row.revoked_at !== null) {
+      return { ok: false, response: errorResponse(401, "SHARE_REVOKED", "Share token has been revoked") };
+    }
+    if (row.expires_at !== null && row.expires_at < Date.now()) {
+      return { ok: false, response: errorResponse(401, "SHARE_EXPIRED", "Share token has expired") };
+    }
+
+    const providedHash = await sha256Hex(shareSecret);
+    if (!timingSafeEqual(providedHash, row.secret_hash)) {
+      return { ok: false, response: errorResponse(401, "INVALID_SHARE_TOKEN", "Invalid share token secret") };
+    }
+
+    if (requiredPermission === "edit" && row.permission !== "edit") {
+      return { ok: false, response: errorResponse(403, "FORBIDDEN", "View-only share token cannot modify note") };
+    }
+
+    return { ok: true, shareId, permission: row.permission };
   }
 
   private appendUpdate(
@@ -174,11 +285,58 @@ export class NoteRoomDO extends DurableObject<Env> {
       await vaultStub.fetch("https://vault.internal/internal/notify/note-changed", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ noteId, latestSeq, originDeviceId }),
+        body: JSON.stringify({
+          noteId,
+          latestSeq,
+          originDeviceId,
+          noteBytes: this.getNoteStoredBytes(),
+        }),
       });
+      const count = Number(this.getMeta("vault_notify_count") ?? "0") + 1;
+      this.setMeta("vault_notify_count", String(count));
     } catch {
       // Best-effort fan-out; clients also catch up by cursor on reconnect.
     }
+  }
+
+  private async scheduleCoalescedVaultNotify(
+    accountId: string,
+    noteId: string,
+    latestSeq: number,
+    originDeviceId: string
+  ): Promise<void> {
+    this.ctx.storage.transactionSync(() => {
+      this.setMeta("pending_notify_account", accountId);
+      this.setMeta("pending_notify_note", noteId);
+      this.setMeta("pending_notify_seq", String(latestSeq));
+      this.setMeta("pending_notify_device", originDeviceId);
+    });
+    const existingAlarm = await this.ctx.storage.getAlarm();
+    if (existingAlarm === null) {
+      const coalesceMs = parsePositiveInt(this.env.NOTIFY_COALESCE_MS, DEFAULT_NOTIFY_COALESCE_MS);
+      await this.ctx.storage.setAlarm(Date.now() + coalesceMs);
+    }
+  }
+
+  private async flushPendingVaultNotify(): Promise<void> {
+    const accountId = this.getMeta("pending_notify_account");
+    const noteId = this.getMeta("pending_notify_note");
+    const seqStr = this.getMeta("pending_notify_seq");
+    const deviceId = this.getMeta("pending_notify_device");
+    if (!accountId || !noteId || !seqStr || !deviceId) return;
+
+    this.ctx.storage.transactionSync(() => {
+      this.deleteMeta("pending_notify_account");
+      this.deleteMeta("pending_notify_note");
+      this.deleteMeta("pending_notify_seq");
+      this.deleteMeta("pending_notify_device");
+    });
+
+    await this.notifyVault(accountId, noteId, Number(seqStr), deviceId);
+  }
+
+  async alarm(): Promise<void> {
+    await this.flushPendingVaultNotify();
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -187,33 +345,228 @@ export class NoteRoomDO extends DurableObject<Env> {
     const method = request.method;
 
     const noteId = request.headers.get("X-Note-Id") ?? this.getMeta("note_id") ?? "unknown";
-    const deviceId = request.headers.get("X-Device-Id") ?? "unknown";
     const accountId = request.headers.get("X-Account-Id") ?? "default";
+    const authMode = request.headers.get("X-Auth-Mode") ?? "owner";
+
+    if (method === "POST" && path === "/internal/destroy") {
+      return this.handleDestroy();
+    }
+    if (method === "POST" && path === "/internal/epoch") {
+      const body = (await request.json().catch(() => ({}))) as { minVaultEpoch?: number };
+      if (typeof body.minVaultEpoch === "number" && body.minVaultEpoch > this.getMinVaultEpoch()) {
+        this.enforceOwnerEpoch(String(body.minVaultEpoch));
+      }
+      return jsonResponse({ ok: true, minVaultEpoch: this.getMinVaultEpoch() });
+    }
+
+    if (authMode === "owner") {
+      const epochErr = this.enforceOwnerEpoch(request.headers.get("X-Vault-Epoch"));
+      if (epochErr) return epochErr;
+    }
+
+    const deviceId = request.headers.get("X-Device-Id") ?? "unknown";
+
+    if (path === "/internal/shares" || path.startsWith("/internal/shares/")) {
+      if (authMode !== "owner") {
+        return errorResponse(403, "FORBIDDEN", "Only vault devices can manage share tokens");
+      }
+      if (method === "POST" && path === "/internal/shares") {
+        return this.handleCreateShare(request, accountId, noteId, deviceId);
+      }
+      if (method === "GET" && path === "/internal/shares") {
+        return this.handleListShares(noteId);
+      }
+      const shareRevokeMatch = path.match(/^\/internal\/shares\/([^/]+)$/);
+      if (method === "DELETE" && shareRevokeMatch) {
+        return this.handleRevokeShare(noteId, decodeURIComponent(shareRevokeMatch[1]));
+      }
+      return errorResponse(404, "NOT_FOUND", `Unknown share route: ${method} ${path}`);
+    }
 
     if (method === "POST" && path === "/internal/updates") {
-      return this.handlePushUpdate(request, accountId, noteId, deviceId);
+      let effectiveDeviceId = deviceId;
+      if (authMode === "share") {
+        const shareCheck = await this.verifyShareHeaders(request, "edit");
+        if (!shareCheck.ok) return shareCheck.response;
+        effectiveDeviceId = `guest:${shareCheck.shareId}`;
+      }
+      return this.handlePushUpdate(request, accountId, noteId, effectiveDeviceId);
     }
+
     if (method === "GET" && path === "/internal/updates") {
+      if (authMode === "share") {
+        const shareCheck = await this.verifyShareHeaders(request, "view");
+        if (!shareCheck.ok) return shareCheck.response;
+      }
       return this.handlePullUpdates(url, noteId);
     }
+
     if (method === "POST" && path === "/internal/snapshot") {
-      return this.handleUploadSnapshot(request, noteId, deviceId);
+      let effectiveDeviceId = deviceId;
+      if (authMode === "share") {
+        const shareCheck = await this.verifyShareHeaders(request, "edit");
+        if (!shareCheck.ok) return shareCheck.response;
+        effectiveDeviceId = `guest:${shareCheck.shareId}`;
+      }
+      return this.handleUploadSnapshot(request, noteId, effectiveDeviceId);
     }
+
     if (method === "GET" && path === "/internal/ws/note") {
-      return this.handleRoomWebSocket(request, accountId, noteId, deviceId);
+      if (authMode === "share") {
+        const shareCheck = await this.verifyShareHeaders(request, "view");
+        if (!shareCheck.ok) return shareCheck.response;
+        return this.handleRoomWebSocket(
+          request,
+          accountId,
+          noteId,
+          `guest:${shareCheck.shareId}`,
+          shareCheck.permission,
+          shareCheck.shareId
+        );
+      }
+      const vaultEpoch = Number(request.headers.get("X-Vault-Epoch") ?? "1") || 1;
+      return this.handleRoomWebSocket(request, accountId, noteId, deviceId, "owner", undefined, vaultEpoch);
     }
+
     if (method === "GET" && path === "/internal/stats") {
       const updateCount = this.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM note_updates").toArray()[0].c;
       return jsonResponse({
         noteId,
         latestSeq: this.getLatestSeq(),
         updateCount,
+        minVaultEpoch: this.getMinVaultEpoch(),
+        vaultNotifyCount: Number(this.getMeta("vault_notify_count") ?? "0"),
         databaseSizeBytes: this.sql.databaseSize,
         connectedSockets: this.ctx.getWebSockets().length,
       });
     }
 
     return errorResponse(404, "NOT_FOUND", `Unknown NoteRoomDO route: ${method} ${path}`);
+  }
+
+  private async handleCreateShare(
+    request: Request,
+    accountId: string,
+    noteId: string,
+    deviceId: string
+  ): Promise<Response> {
+    let body: ShareCreateRequest;
+    try {
+      body = (await request.json()) as ShareCreateRequest;
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+    if (!VALID_SHARE_PERMISSIONS.has(body.permission)) {
+      return errorResponse(400, "INVALID_REQUEST", 'permission must be "view" or "edit"');
+    }
+
+    const shareId = randomId("shr");
+    const secret = randomToken(24);
+    const secretHash = await sha256Hex(secret);
+    const now = Date.now();
+    const expiresAt =
+      body.expiresInSeconds !== undefined ? now + Math.max(60, Math.floor(body.expiresInSeconds)) * 1000 : null;
+    const label = body.label ? body.label.slice(0, 120) : null;
+
+    this.ctx.storage.transactionSync(() => {
+      if (this.getMeta("note_id") === null) this.setMeta("note_id", noteId);
+      this.sql.exec(
+        `INSERT INTO note_shares (share_id, secret_hash, permission, label, created_by_device_id, created_at, expires_at, revoked_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+        shareId,
+        secretHash,
+        body.permission,
+        label,
+        deviceId,
+        now,
+        expiresAt
+      );
+    });
+
+    const token = encodeShareToken({ accountId, noteId, shareId, secret });
+    const resp: ShareCreateResponse = {
+      shareId,
+      token,
+      noteId,
+      permission: body.permission,
+      createdAt: now,
+      ...(expiresAt !== null ? { expiresAt } : {}),
+    };
+    return jsonResponse(resp, 201);
+  }
+
+  private handleListShares(noteId: string): Response {
+    const rows = this.sql
+      .exec<{
+        share_id: string;
+        permission: SharePermission;
+        label: string | null;
+        created_by_device_id: string;
+        created_at: number;
+        expires_at: number | null;
+        revoked_at: number | null;
+      }>(
+        `SELECT share_id, permission, label, created_by_device_id, created_at, expires_at, revoked_at
+         FROM note_shares ORDER BY created_at ASC`
+      )
+      .toArray();
+
+    const shares: ShareInfo[] = rows.map((r) => ({
+      shareId: r.share_id,
+      noteId,
+      permission: r.permission,
+      ...(r.label !== null ? { label: r.label } : {}),
+      createdByDeviceId: r.created_by_device_id,
+      createdAt: r.created_at,
+      ...(r.expires_at !== null ? { expiresAt: r.expires_at } : {}),
+      ...(r.revoked_at !== null ? { revokedAt: r.revoked_at } : {}),
+    }));
+    const resp: ShareListResponse = { noteId, shares };
+    return jsonResponse(resp);
+  }
+
+  private handleRevokeShare(noteId: string, shareId: string): Response {
+    const now = Date.now();
+    const rows = this.sql
+      .exec<{ revoked_at: number | null }>("SELECT revoked_at FROM note_shares WHERE share_id = ?", shareId)
+      .toArray();
+    if (rows.length === 0) {
+      return errorResponse(404, "SHARE_NOT_FOUND", `Share ${shareId} not found`);
+    }
+    this.sql.exec("UPDATE note_shares SET revoked_at = ? WHERE share_id = ? AND revoked_at IS NULL", now, shareId);
+
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as RoomSocketAttachment | null;
+      if (att?.shareId === shareId) {
+        try {
+          ws.close(4003, "Share revoked");
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const resp: ShareRevokeResponse = { ok: true, shareId, noteId, revokedAt: now };
+    return jsonResponse(resp);
+  }
+
+  private async handleDestroy(): Promise<Response> {
+    const deletedBytes = this.getNoteStoredBytes();
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.close(4002, "Account deleted");
+      } catch {
+        // ignore
+      }
+    }
+    await this.ctx.storage.deleteAlarm();
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM note_updates");
+      this.sql.exec("DELETE FROM note_snapshots");
+      this.sql.exec("DELETE FROM note_shares");
+      this.sql.exec("DELETE FROM room_meta");
+    });
+    return jsonResponse({ ok: true, deletedBytes });
   }
 
   private async handlePushUpdate(
@@ -244,6 +597,8 @@ export class NoteRoomDO extends DurableObject<Env> {
       return errorResponse(409, res.code, res.message, res.currentSeq);
     }
 
+    const skipVaultNotify = request.headers.get("X-Skip-Vault-Notify") === "1";
+
     if (!res.duplicate) {
       const broadcastMsg: RoomServerOp = {
         type: "op",
@@ -257,7 +612,9 @@ export class NoteRoomDO extends DurableObject<Env> {
         serverTime: res.createdAt,
       };
       this.broadcastToOthers(null, deviceId, broadcastMsg);
-      await this.notifyVault(accountId, noteId, res.seq, deviceId);
+      if (!skipVaultNotify) {
+        await this.notifyVault(accountId, noteId, res.seq, deviceId);
+      }
     }
 
     const resp: NoteUpdatePushResponse = {
@@ -266,7 +623,9 @@ export class NoteRoomDO extends DurableObject<Env> {
       updateId: body.updateId,
       serverTime: res.createdAt,
     };
-    return jsonResponse(resp, res.duplicate ? 200 : 201);
+    return jsonResponse(resp, res.duplicate ? 200 : 201, {
+      "X-Note-Bytes": String(this.getNoteStoredBytes()),
+    });
   }
 
   private handlePullUpdates(url: URL, noteId: string): Response {
@@ -425,15 +784,31 @@ export class NoteRoomDO extends DurableObject<Env> {
     return jsonResponse(resp);
   }
 
-  private handleRoomWebSocket(request: Request, accountId: string, noteId: string, deviceId: string): Response {
+  private handleRoomWebSocket(
+    request: Request,
+    accountId: string,
+    noteId: string,
+    deviceId: string,
+    permission: RoomPermission,
+    shareId?: string,
+    vaultEpoch?: number
+  ): Response {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return errorResponse(426, "UPGRADE_REQUIRED", "Expected WebSocket upgrade");
     }
     this.setMeta("note_id", noteId);
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-    this.ctx.acceptWebSocket(server, [deviceId]);
-    const attachment: RoomSocketAttachment = { accountId, noteId, deviceId };
+    const tags = shareId ? [deviceId, `share:${shareId}`] : [deviceId];
+    this.ctx.acceptWebSocket(server, tags);
+    const attachment: RoomSocketAttachment = {
+      accountId,
+      noteId,
+      deviceId,
+      permission,
+      ...(shareId ? { shareId } : {}),
+      ...(vaultEpoch !== undefined ? { vaultEpoch } : {}),
+    };
     server.serializeAttachment(attachment);
 
     const peers = this.activePeerDeviceIds();
@@ -459,7 +834,7 @@ export class NoteRoomDO extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const att = ws.deserializeAttachment() as RoomSocketAttachment | null;
     if (!att) {
       ws.close(1011, "Missing socket attachment");
@@ -501,6 +876,16 @@ export class NoteRoomDO extends DurableObject<Env> {
     }
 
     if (parsed.type === "op") {
+      if (att.permission === "view") {
+        const err: RoomServerError = {
+          type: "error",
+          code: "READ_ONLY",
+          message: "View-only share cannot send ops",
+        };
+        ws.send(JSON.stringify(err));
+        return;
+      }
+
       const persist = parsed.persist !== false;
       if (!persist) {
         const relayMsg: RoomServerOp = {
@@ -559,7 +944,7 @@ export class NoteRoomDO extends DurableObject<Env> {
           serverTime: res.createdAt,
         };
         this.broadcastToOthers(ws, att.deviceId, relayMsg);
-        this.ctx.waitUntil(this.notifyVault(att.accountId, att.noteId, res.seq, att.deviceId));
+        this.ctx.waitUntil(this.scheduleCoalescedVaultNotify(att.accountId, att.noteId, res.seq, att.deviceId));
       }
     }
   }
@@ -572,6 +957,7 @@ export class NoteRoomDO extends DurableObject<Env> {
       // ignore
     }
     if (att) {
+      const remainingSockets = this.ctx.getWebSockets().filter((s) => s !== ws);
       const remaining = this.activePeerDeviceIds().filter((id) => id !== att.deviceId);
       const leftMsg: RoomServerPeerEvent = {
         type: "peer_left",
@@ -581,6 +967,14 @@ export class NoteRoomDO extends DurableObject<Env> {
         serverTime: Date.now(),
       };
       this.broadcastToOthers(ws, att.deviceId, leftMsg);
+      if (remainingSockets.length === 0 && this.getMeta("pending_notify_seq") !== null) {
+        this.ctx.waitUntil(
+          (async () => {
+            await this.ctx.storage.deleteAlarm();
+            await this.flushPendingVaultNotify();
+          })()
+        );
+      }
     }
   }
 

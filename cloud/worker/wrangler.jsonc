@@ -5,9 +5,15 @@
   "compatibility_date": "2025-09-01",
   "workers_dev": false,
   "preview_urls": false,
+  // Secrets (never commit values; set via Cloudflare secrets or local .dev.vars / --var):
+  //   SETUP_CODE   - one-time bootstrap code (required; server refuses bootstrap if unset)
+  //   TOKEN_SECRET - HMAC-SHA256 signing key for stateless device tokens (required)
+  // Optional R2 binding for accounts that enable R2 blob storage (defaults to DO SQLite):
+  //   "r2_buckets": [{ "binding": "BLOBS_R2", "bucket_name": "samesame-blobs" }]
   "vars": {
-    "SETUP_CODE": "SAMESAME-DEV-SETUP",
-    "DEFAULT_ACCOUNT_ID": "default"
+    "DEFAULT_ACCOUNT_ID": "default",
+    "SERVER_VERSION": "0.2.0",
+    "MIN_CLIENT_VERSION": "0.5.0"
   },
   "durable_objects": {
     "bindings": [
