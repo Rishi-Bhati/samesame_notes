@@ -17,7 +17,8 @@ so it can be developed and tested without the Android build.
 ```sh
 # Nothing leaves the machine; prints every request the real run would send.
 ./gradlew -p cloud/deployer :deployer-jvm:installDist
-cloud/deployer/build/install/deployer-jvm/bin/deployer-jvm --dry-run
+cloud/deployer/deployer-jvm/build/install/deployer-jvm/bin/deployer-jvm --dry-run
+# (if the local Gradle setup redirects build dirs, `installDist` prints where it went)
 
 # Real HTTP through the JDK client against a fake Cloudflare on 127.0.0.1.
 …/bin/deployer-jvm --fake
