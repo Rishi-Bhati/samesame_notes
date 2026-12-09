@@ -62,6 +62,9 @@ include(":core:richtext-common")
 include(":core:export")
 include(":core:sdocx")
 include(":core:security")
+// Backup encryption (cloud-and-web.md 9a): key file, recovery code, file format; Argon2id implementation in its own module.
+include(":core:backup-crypto")
+include(":core:backup-crypto-bc")
 include(":core:files")
 include(":core:commands")
 // Ink renderer seam: interface + contract in render-api, one module per implementation (desktop-app.md 3a, 4).
