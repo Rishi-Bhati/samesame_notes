@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -175,7 +176,7 @@ private fun EmptyState(onSample: () -> Unit, onOpenFile: () -> Unit) {
         verticalArrangement = Arrangement.Center,
     ) {
         Text("SameSame notes", fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF1B1B1B))
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
             "Open a .ssnote file to view it. This is the WEB-0 skeleton: the shared document and ink codecs are " +
                 "already the ones the phone uses.",
@@ -262,7 +263,7 @@ private fun NoteView(bundle: NoteBundle, pageIndex: Int, onPage: (Int) -> Unit) 
                     fontSize = 14.sp,
                     color = Color(0xFF1B1B1B),
                 )
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
                     "${strokes.size} strokes · ${objects.size} objects · ${bundle.media.size} media files",
                     fontSize = 12.sp,
