@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
@@ -21,9 +22,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import org.samesame.notes.core.data.repository.AppSettingsRepository
 import org.samesame.notes.core.data.repository.FolderRepository
 import org.samesame.notes.core.data.repository.NoteRepository
 import org.samesame.notes.core.data.repository.UserPreferencesRepository
+import org.samesame.notes.core.model.AppSettings
 import org.samesame.notes.core.model.Folder
 import org.samesame.notes.core.model.FolderId
 import org.samesame.notes.core.model.Limits
@@ -142,6 +145,7 @@ open class NotesStateHolder(
     private val savedState: SavedViewState,
     private val previewDecoder: PreviewDecoder,
     screenWidthPx: Int,
+    private val appSettings: AppSettingsRepository? = null,
 ) : ViewModel() {
 
     // The current folder and the selection survive process death (the list scroll already survives through
@@ -160,18 +164,37 @@ open class NotesStateHolder(
 
     private val folderLists = combine(folders.observeFolders(), folders.observeTrashedFolders(), ::Pair)
 
-    /** One count query for both drawer badges: no full-catalog fetch, mapping or sorting. */
-    private val counts = notes.observeNoteCounts()
+    private val listSettings = combine(
+        preferences.preferences,
+        appSettings?.settings ?: flowOf(AppSettings()),
+        ::Pair,
+    )
+
+    /**
+     * One count query for both drawer badges: no full-catalog fetch, mapping or sorting. When locked notes are
+     * hidden from All notes, its badge leaves them out too, so the badge matches the list.
+     */
+    private val counts = combine(
+        notes.observeNoteCounts(),
+        appSettings?.settings?.map { it.hideLockedNotes } ?: flowOf(false),
+    ) { counts, hideLocked ->
+        if (hideLocked) counts.copy(allCount = counts.allCount - counts.lockedCount) else counts
+    }
 
     private val selectionState = combine(selecting, selection, folderSelection) { selecting, notes, folders ->
         Triple(selecting, notes, folders)
     }
     val uiState: StateFlow<NotesUiState> = combine(
-        filter, visibleNotes, folderLists, preferences.preferences, selectionState,
-    ) { filter, notes, (folders, trashedFolders), prefs, (selecting, selection, folderSelection) ->
+        filter, visibleNotes, folderLists, listSettings, selectionState,
+    ) { filter, notes, (folders, trashedFolders), (prefs, settings), (selecting, selection, folderSelection) ->
         val trashedIds = trashedFolders.mapTo(HashSet()) { it.id }
         // In the Recycle bin a trashed folder card stands for everything inside it.
-        val shownNotes = if (filter == NoteFilter.Trash) notes.filter { it.folderId !in trashedIds } else notes
+        val unTrashedNotes = if (filter == NoteFilter.Trash) notes.filter { it.folderId !in trashedIds } else notes
+        val shownNotes = if (settings.hideLockedNotes && filter == NoteFilter.All) {
+            unTrashedNotes.filter { !it.isLocked }
+        } else {
+            unTrashedNotes
+        }
         val shownTrashedFolders = trashedFolders.filter { it.parentId == null || it.parentId !in trashedIds }
         val visibleFolderIds = if (filter == NoteFilter.Trash) {
             shownTrashedFolders.map { it.id }.toSet()
