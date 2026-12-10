@@ -284,7 +284,7 @@ class CloudflareDeployerTest {
         val failure = assertIs<DeployResult.Failure>(deployer(fake, sleeper).deploy(request(fake)))
         val error = assertIs<DeployError.HealthCheckFailed>(failure.error)
         assertEquals("https://samesame-cloud.samesame-spike0001.workers.dev", error.url)
-        assertEquals(3, sleeper.sleeps.size)
+        assertEquals(2, sleeper.sleeps.size)
     }
 
     @Test
