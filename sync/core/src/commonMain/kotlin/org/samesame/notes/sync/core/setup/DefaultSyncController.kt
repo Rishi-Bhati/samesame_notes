@@ -154,7 +154,8 @@ class DefaultSyncController(
             val oldSession = keyStore.loadSession()
             val vaultKey = keyStore.loadVaultKey() ?: throw SyncSetupException(SyncSetupError.Other, "No vault key")
             val url = normalizeUrl(serverUrl)
-            val oldUrl = (oldSession?.serverUrl ?: oldSettings.serverUrl).trimEnd('/')
+            val oldRaw = oldSession?.serverUrl ?: oldSettings.serverUrl
+            val oldUrl = if (oldRaw.isBlank()) "" else normalizeUrl(oldRaw)
             if (url == oldUrl) throw SyncSetupException(SyncSetupError.Other, "This device already uses $url")
 
             stopEngineLocked()

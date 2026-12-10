@@ -88,6 +88,7 @@ class SelfHostWizardStateHolderTest {
         configStore: InMemoryConfigStore = InMemoryConfigStore(),
         bundleVersion: String = "0.2.0",
         pairedCalls: MutableList<Pair<String, String>> = mutableListOf(),
+        movedFromPreviousCloud: Boolean = false,
     ): SelfHostWizardStateHolder {
         val deployer = CloudflareDeployer(
             transport = fake,
@@ -104,7 +105,7 @@ class SelfHostWizardStateHolderTest {
             ownerPairer = CloudOwnerPairer { url, code, _ ->
                 pairedCalls += url to code
                 PairingOutcome.Success(
-                    AuthSession(
+                    session = AuthSession(
                         serverUrl = url,
                         accountId = "default",
                         deviceId = "dev-owner-1",
@@ -113,6 +114,7 @@ class SelfHostWizardStateHolderTest {
                         expiresAtMs = 999999999L,
                         vaultEpoch = 1L,
                     ),
+                    movedFromPreviousCloud = movedFromPreviousCloud,
                 )
             },
             random = FixedRandom(),
@@ -296,5 +298,26 @@ class SelfHostWizardStateHolderTest {
         holder.startUpdateMyCloud()
         assertEquals(WizardStage.PasteToken, holder.state.value.stage)
         assertTrue(holder.state.value.needsTokenForUpdate)
+    }
+
+    @Test
+    fun `moving existing vault sets movedFromPreviousCloud notice until dismissed`() = runTest(testDispatcher) {
+        val cfToken = "cfut_movetoken0123456789abcdef0123456"
+        val fake = FakeCloudflare(token = cfToken).apply { serverVersion = "0.2.0" }
+        val holder = createHolder(fake, this, movedFromPreviousCloud = true)
+
+        holder.startNewWizard()
+        holder.goToPasteToken()
+        holder.submitToken(cfToken)
+        advanceUntilIdle()
+        holder.startDeploy()
+        advanceUntilIdle()
+
+        assertEquals(WizardStage.Done, holder.state.value.stage)
+        assertEquals(PairingState.Paired, holder.state.value.pairingState)
+        assertTrue(holder.state.value.movedFromPreviousCloud)
+
+        holder.dismissMovedNotice()
+        assertFalse(holder.state.value.movedFromPreviousCloud)
     }
 }
