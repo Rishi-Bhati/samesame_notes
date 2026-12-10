@@ -4,6 +4,7 @@ package org.samesame.notes.web.app
 
 import kotlinx.coroutines.await
 import org.samesame.notes.web.library.LibrarySort
+import org.samesame.notes.web.library.export.ExportedFile
 import org.samesame.notes.web.viewer.ImportedFile
 import org.samesame.notes.web.viewer.ViewerPreferences
 import kotlin.js.ExperimentalWasmJsInterop
@@ -171,4 +172,33 @@ fun saveViewerPreferences(prefs: ViewerPreferences) {
     prefs.darkTheme?.let { jsStorageSet(PREF_DARK_THEME, it.toString()) }
     jsStorageSet(PREF_SORT, prefs.sort.name)
     jsStorageSet(PREF_GRID_VIEW, prefs.gridView.toString())
+}
+
+private fun jsNewDownloadArray(size: Int): JsAny = js("new Uint8Array(size)")
+private fun jsSetDownloadByte(arr: JsAny, index: Int, value: Int): Unit = js("arr[index] = value & 0xff")
+
+private fun jsTriggerDownload(fileName: String, mimeType: String, bytes: JsAny): Unit = js(
+    """(() => {
+      const blob = new Blob([bytes], { type: mimeType || 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName || 'download';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.samesame = window.samesame || {};
+      window.samesame.lastDownload = { name: a.download, mimeType: blob.type, size: blob.size };
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    })()""",
+)
+
+/** Triggers a browser file download via a Blob URL `<a download>`. */
+fun downloadBrowserFile(file: ExportedFile) {
+    val arr = jsNewDownloadArray(file.bytes.size)
+    for (i in file.bytes.indices) {
+        jsSetDownloadByte(arr, i, file.bytes[i].toInt())
+    }
+    jsTriggerDownload(file.fileName, file.mimeType, arr)
 }

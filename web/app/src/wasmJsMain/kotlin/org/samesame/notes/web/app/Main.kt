@@ -18,11 +18,13 @@ import kotlinx.coroutines.launch
 import org.samesame.notes.sync.core.pairing.BrowserPasskeyPrfUnlock
 import org.samesame.notes.sync.core.storage.BrowserIndexedDbKeyStore
 import org.samesame.notes.web.library.BlobNoteLibrary
+import org.samesame.notes.web.library.export.DefaultNoteExporter
 import org.samesame.notes.web.storage.InMemoryBlobStore
 import org.samesame.notes.web.storage.opfs.OpfsBlobStore
 import org.samesame.notes.web.storage.opfs.isOpfsAvailable
 import org.samesame.notes.web.viewer.ImportedFile
 import org.samesame.notes.web.viewer.WebViewerApp
+import org.samesame.notes.web.viewer.createPageRasterizer
 
 /**
  * Composition root for the SameSame web app (Compose Multiplatform on Wasm, WEB-1 + C6S).
@@ -59,6 +61,10 @@ fun App() {
     val syncRevoked by syncController.revoked.collectAsState()
     val syncStatusLabel by syncController.statusLabel.collectAsState()
     val initialPrefs = remember { loadViewerPreferences() }
+    val pdfPageRenderer = remember { PdfJsPageRenderer() }
+    val noteExporter = remember(pdfPageRenderer) {
+        DefaultNoteExporter(createPageRasterizer(pdfPageRenderer))
+    }
 
     var showPairing by remember { mutableStateOf(false) }
     var incomingFiles by remember { mutableStateOf<List<ImportedFile>>(emptyList()) }
@@ -119,6 +125,9 @@ fun App() {
             onOpenSync = { showPairing = true },
             onDismissSyncRevoked = { syncController.dismissRevoked() },
             onSyncNow = { scope.launch { syncController.syncNow() } },
+            pdfPageRenderer = pdfPageRenderer,
+            noteExporter = noteExporter,
+            onDownloadFile = ::downloadBrowserFile,
         )
 
         // Overlay PairingScreen above WebViewerApp so closing it never drops an open note.

@@ -41,6 +41,7 @@ kotlin {
             implementation(libs.compose.mp.material3)
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.serialization.json)
+            implementation(npm("pdfjs-dist", libs.versions.pdfjsDist.get()))
             }
         }
     }
