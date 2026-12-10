@@ -32,9 +32,9 @@ data class PairingInviteInfo(
 enum class SyncSetupError {
     /** The server can't be reached (offline, wrong address). */
     Network,
-    /** Setup code wrong or already used. */
+    /** Setup code wrong. */
     SetupCode,
-    /** This self-hosted cloud already has an owner (S2 SETUP_CODE_USED). */
+    /** The cloud's one-time setup code was already used: the cloud has an owner, pair from another device instead. */
     SetupCodeUsed,
     /** Pairing code wrong, used or expired. */
     PairingCode,
@@ -65,6 +65,14 @@ interface SyncController {
 
     /** Makes a new vault on [serverUrl] with the server's one-time [setupCode]; returns the 24 recovery words. */
     suspend fun createVault(serverUrl: String, setupCode: String, deviceName: String): List<String>
+
+    /**
+     * Moves this device's vault to another cloud (the user's own, made by the self-host wizard) with that cloud's
+     * one-time [setupCode]. The vault key stays the same (the server never sees it), so the recovery words stay valid.
+     * Every local note is pushed to the new cloud; this device stops using the old cloud. Nothing on the old cloud is
+     * deleted. Other devices must be added again. If the new cloud refuses, this device keeps using the old one.
+     */
+    suspend fun moveToCloud(serverUrl: String, setupCode: String, deviceName: String)
 
     /** The recovery words, only until [confirmRecoveryKit] (afterwards null: they are shown once). */
     suspend fun pendingRecoveryWords(): List<String>?

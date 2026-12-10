@@ -166,6 +166,7 @@ internal fun SyncSettingsPage(
 @Composable
 internal fun SelfHostWizardPage(
     onFinish: () -> Unit,
+    onAddDevice: () -> Unit = onFinish,
     viewModel: SelfHostWizardViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -253,6 +254,7 @@ internal fun SelfHostWizardPage(
                         Toast.makeText(context, "Setup code copied", Toast.LENGTH_SHORT).show()
                     },
                     onRetryPairing = { viewModel.retryOwnerPairing() },
+                    onAddDevice = onAddDevice,
                     onDone = onFinish,
                 )
                 WizardStage.Error -> ErrorStep(
@@ -643,6 +645,7 @@ private fun DoneStep(
     onOpenCloud: () -> Unit,
     onCopySetupCode: (String) -> Unit,
     onRetryPairing: () -> Unit,
+    onAddDevice: () -> Unit,
     onDone: () -> Unit,
 ) {
     val colors = SameSameTheme.colors
@@ -695,12 +698,33 @@ private fun DoneStep(
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             Text("Pairing this device as the owner…", fontSize = cappedSp(14f), color = colors.textPrimary)
         }
-        PairingState.Paired -> Text(
-            "This device is paired as the owner of your cloud.",
-            fontSize = cappedSp(14.5f),
-            fontWeight = FontWeight.Medium,
-            color = colors.accent,
-        )
+        PairingState.Paired -> if (state.movedFromPreviousCloud) {
+            GroupCard {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        stringResource(R.string.feature_settings_sync_moved_devices_title),
+                        fontSize = cappedSp(15f),
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.accent,
+                    )
+                    Text(
+                        stringResource(R.string.feature_settings_sync_moved_devices_summary),
+                        fontSize = cappedSp(13.5f),
+                        color = colors.textSecondary,
+                    )
+                    Button(onClick = onAddDevice, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.feature_settings_sync_moved_add_device))
+                    }
+                }
+            }
+        } else {
+            Text(
+                "This device is paired as the owner of your cloud.",
+                fontSize = cappedSp(14.5f),
+                fontWeight = FontWeight.Medium,
+                color = colors.accent,
+            )
+        }
         PairingState.Failed -> GroupCard {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(

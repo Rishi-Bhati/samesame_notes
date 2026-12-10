@@ -28,8 +28,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,11 +48,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -253,6 +261,8 @@ internal fun SyncPage(
     onBack: () -> Unit,
     onOpenSelfHostWizard: () -> Unit = {},
     initialPairingUri: String? = null,
+    openAddDevice: Boolean = false,
+    onConsumedOpenAddDevice: () -> Unit = {},
     viewModel: SyncViewModel = hiltViewModel(),
     selfHostViewModel: SelfHostWizardViewModel = hiltViewModel(),
 ) {
@@ -314,8 +324,16 @@ internal fun SyncPage(
         }
     }
 
-    LaunchedEffect(setup.enabled) {
+    LaunchedEffect(setup.enabled, setup.accountId, setup.serverUrl) {
         if (setup.enabled) viewModel.refreshDevices()
+    }
+
+    LaunchedEffect(openAddDevice, setup.enabled) {
+        if (openAddDevice && setup.enabled) {
+            onConsumedOpenAddDevice()
+            selfHostViewModel.dismissMovedNotice()
+            viewModel.createInvite()
+        }
     }
 
     LaunchedEffect(ui.pairedBrowserName) {
@@ -370,12 +388,29 @@ internal fun SyncPage(
     }
 
     SettingsScaffold(stringResource(R.string.feature_settings_sync), onBack) {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding(),
-        ) {
+        Column(Modifier.fillMaxSize()) {
+            if (ui.busy) {
+                // Creating or joining talks to the server for a few seconds: show it, so a tap never looks ignored.
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text(
+                        stringResource(R.string.feature_settings_sync_working),
+                        fontSize = cappedSp(14f),
+                        color = SameSameTheme.colors.textSecondary,
+                    )
+                }
+            }
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding(),
+            ) {
             if (!setup.enabled) {
                 SectionHeader(stringResource(R.string.feature_settings_sync_cloud_section))
                 GroupCard {
@@ -495,8 +530,38 @@ internal fun SyncPage(
                     }
                 }
 
+                if (selfHostState.movedFromPreviousCloud) {
+                    SectionHeader(stringResource(R.string.feature_settings_sync_moved_devices_title))
+                    GroupCard {
+                        SettingsRow(
+                            title = stringResource(R.string.feature_settings_sync_moved_add_device),
+                            summary = stringResource(R.string.feature_settings_sync_moved_devices_summary),
+                            enabled = !ui.busy,
+                            onClick = {
+                                selfHostViewModel.dismissMovedNotice()
+                                viewModel.createInvite()
+                            },
+                        )
+                        RowDivider()
+                        SettingsRow(
+                            title = stringResource(R.string.feature_settings_sync_dismiss),
+                            onClick = selfHostViewModel::dismissMovedNotice,
+                        )
+                    }
+                }
+
                 SectionHeader(stringResource(R.string.feature_settings_sync_manage_section))
                 GroupCard {
+                    SettingsRow(
+                        title = stringResource(R.string.feature_settings_sync_move_cloud),
+                        summary = stringResource(R.string.feature_settings_sync_move_cloud_summary),
+                        enabled = !ui.busy,
+                        onClick = {
+                            selfHostViewModel.startNewWizard()
+                            onOpenSelfHostWizard()
+                        },
+                    )
+                    RowDivider()
                     SettingsRow(
                         title = stringResource(R.string.feature_settings_sync_turn_off),
                         summary = stringResource(R.string.feature_settings_sync_turn_off_summary),
@@ -567,6 +632,7 @@ internal fun SyncPage(
                 }
             }
             Spacer(Modifier.height(24.dp))
+            }
         }
     }
 
@@ -975,16 +1041,33 @@ private fun CreateVaultDialog(
     var serverUrl by rememberSaveable { mutableStateOf(initialServerUrl) }
     var setupCode by rememberSaveable { mutableStateOf("") }
     var deviceName by rememberSaveable { mutableStateOf(initialDeviceName) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val canCreate = serverUrl.isNotBlank() && setupCode.isNotBlank()
+    // One tap on Create must work while the keyboard is up: the action itself closes the keyboard (so the dialog doesn't
+    // jump under the finger first), the code field has no autocorrect (no pending composition to commit), and the
+    // keyboard's Done key submits as well.
+    val submit = {
+        if (canCreate) {
+            keyboard?.hide()
+            focusManager.clearFocus(force = true)
+            onConfirm(serverUrl.trim(), setupCode.trim(), deviceName.trim())
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.feature_settings_sync_create_vault)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 OutlinedTextField(
                     value = serverUrl,
                     onValueChange = { serverUrl = it },
                     label = { Text(stringResource(R.string.feature_settings_sync_server_url)) },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -992,6 +1075,12 @@ private fun CreateVaultDialog(
                     onValueChange = { setupCode = it },
                     label = { Text(stringResource(R.string.feature_settings_sync_setup_code)) },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Characters,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -999,15 +1088,14 @@ private fun CreateVaultDialog(
                     onValueChange = { deviceName = it },
                     label = { Text(stringResource(R.string.feature_settings_sync_device_name)) },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         },
         confirmButton = {
-            TextButton(
-                enabled = serverUrl.isNotBlank() && setupCode.isNotBlank(),
-                onClick = { onConfirm(serverUrl.trim(), setupCode.trim(), deviceName.trim()) },
-            ) {
+            TextButton(enabled = canCreate, onClick = submit) {
                 Text(stringResource(R.string.feature_settings_sync_create_action))
             }
         },
@@ -1088,6 +1176,8 @@ private fun JoinManualDialog(
     )
 }
 
+private enum class RecoveryDialogStep { ShowWords, VerifyWords, SkipWarning }
+
 @Composable
 private fun RecoveryKitDialog(
     words: List<String>,
@@ -1095,48 +1185,175 @@ private fun RecoveryKitDialog(
     onConfirmSaved: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.feature_settings_sync_recovery_title)) },
-        text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    stringResource(R.string.feature_settings_sync_recovery_explain),
-                    fontSize = cappedSp(13.5f),
-                    color = SameSameTheme.colors.textSecondary,
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    words.chunked(2).forEachIndexed { rowIdx, pair ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            pair.forEachIndexed { colIdx, word ->
-                                val num = rowIdx * 2 + colIdx + 1
-                                Text(
-                                    text = "$num. $word",
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = cappedSp(13f),
-                                    color = SameSameTheme.colors.textPrimary,
-                                    modifier = Modifier.weight(1f),
-                                )
+    var step by rememberSaveable(words) { mutableStateOf(RecoveryDialogStep.ShowWords) }
+    val checkPositionsArray = rememberSaveable(words) { RecoveryKitCheck.pickPositions(words.size).toIntArray() }
+    val checkPositions = remember(checkPositionsArray) { checkPositionsArray.toList() }
+    var answer0 by rememberSaveable(words) { mutableStateOf("") }
+    var answer1 by rememberSaveable(words) { mutableStateOf("") }
+    var answer2 by rememberSaveable(words) { mutableStateOf("") }
+    var wrongWordError by rememberSaveable(words) { mutableStateOf(false) }
+
+    when (step) {
+        RecoveryDialogStep.ShowWords -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text(stringResource(R.string.feature_settings_sync_recovery_title)) },
+                text = {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.feature_settings_sync_recovery_explain),
+                            fontSize = cappedSp(13.5f),
+                            color = SameSameTheme.colors.textSecondary,
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            words.chunked(2).forEachIndexed { rowIdx, pair ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    pair.forEachIndexed { colIdx, word ->
+                                        val num = rowIdx * 2 + colIdx + 1
+                                        Text(
+                                            text = "$num. $word",
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = cappedSp(13f),
+                                            color = SameSameTheme.colors.textPrimary,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            wrongWordError = false
+                            step = RecoveryDialogStep.VerifyWords
+                        },
+                    ) {
+                        Text(stringResource(R.string.feature_settings_sync_recovery_confirm))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onCopy) {
+                        Text(stringResource(R.string.feature_settings_sync_recovery_copy))
+                    }
+                },
+            )
+        }
+        RecoveryDialogStep.VerifyWords -> {
+            val answers = listOf(answer0, answer1, answer2)
+            val allFilled = answers.all { it.isNotBlank() }
+            val keyboard = LocalSoftwareKeyboardController.current
+            val focusManager = LocalFocusManager.current
+            val submitCheck = {
+                if (allFilled) {
+                    if (RecoveryKitCheck.verifyWords(words, checkPositions, answers)) {
+                        keyboard?.hide()
+                        focusManager.clearFocus(force = true)
+                        onConfirmSaved()
+                    } else {
+                        wrongWordError = true
+                    }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirmSaved) {
-                Text(stringResource(R.string.feature_settings_sync_recovery_confirm))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onCopy) {
-                Text(stringResource(R.string.feature_settings_sync_recovery_copy))
-            }
-        },
-    )
+            AlertDialog(
+                onDismissRequest = {
+                    wrongWordError = false
+                    step = RecoveryDialogStep.ShowWords
+                },
+                title = { Text(stringResource(R.string.feature_settings_sync_recovery_check_title)) },
+                text = {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.feature_settings_sync_recovery_check_explain),
+                            fontSize = cappedSp(13.5f),
+                            color = SameSameTheme.colors.textSecondary,
+                        )
+                        checkPositions.forEachIndexed { idx, pos ->
+                            val value = when (idx) {
+                                0 -> answer0
+                                1 -> answer1
+                                else -> answer2
+                            }
+                            OutlinedTextField(
+                                value = value,
+                                onValueChange = { text ->
+                                    when (idx) {
+                                        0 -> answer0 = text
+                                        1 -> answer1 = text
+                                        else -> answer2 = text
+                                    }
+                                    wrongWordError = false
+                                },
+                                label = { Text(stringResource(R.string.feature_settings_sync_recovery_word_num, pos)) },
+                                singleLine = true,
+                                isError = wrongWordError,
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.None,
+                                    autoCorrectEnabled = false,
+                                    imeAction = if (idx < checkPositions.lastIndex) ImeAction.Next else ImeAction.Done,
+                                ),
+                                keyboardActions = if (idx == checkPositions.lastIndex) {
+                                    KeyboardActions(onDone = { submitCheck() })
+                                } else {
+                                    KeyboardActions.Default
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (wrongWordError) {
+                            Text(
+                                text = stringResource(R.string.feature_settings_sync_recovery_check_wrong),
+                                fontSize = cappedSp(12.5f),
+                                color = Color(0xFFB3261E),
+                            )
+                        }
+                        TextButton(onClick = { step = RecoveryDialogStep.SkipWarning }) {
+                            Text(stringResource(R.string.feature_settings_sync_recovery_skip))
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(enabled = allFilled, onClick = submitCheck) {
+                        Text(stringResource(R.string.feature_settings_sync_recovery_check_confirm))
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            wrongWordError = false
+                            step = RecoveryDialogStep.ShowWords
+                        },
+                    ) {
+                        Text(stringResource(R.string.feature_settings_sync_recovery_show_again))
+                    }
+                },
+            )
+        }
+        RecoveryDialogStep.SkipWarning -> {
+            AlertDialog(
+                onDismissRequest = { step = RecoveryDialogStep.VerifyWords },
+                title = { Text(stringResource(R.string.feature_settings_sync_recovery_skip_title)) },
+                text = { Text(stringResource(R.string.feature_settings_sync_recovery_skip_message)) },
+                confirmButton = {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.feature_settings_sync_recovery_skip_confirm))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { step = RecoveryDialogStep.VerifyWords }) {
+                        Text(stringResource(R.string.feature_settings_sync_recovery_go_back))
+                    }
+                },
+            )
+        }
+    }
 }
 
 @Composable

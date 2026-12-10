@@ -175,4 +175,33 @@ class GatewayLocalNoteStoreTest {
         assertThat(gw.createdConflicts[0].first).isEqualTo("Meeting (conflict copy)")
         assertThat(gw.createdConflicts[0].third).isEqualTo("work")
     }
+
+    @Test
+    fun resetForNewVaultForgetsPublishStateButKeepsPendingChanges() = runBlocking {
+        val gw = FakeNoteSyncGateway()
+        val store = newStore(gw, "nodeA")
+        store.markPublished("note-1", 100L)
+        store.rememberBlob("note-1", GatewayLocalNoteStore.MEDIA_PREFIX + "media/a.png", "blob_a")
+        store.saveCatalogEntry(CatalogEntry(recordId = "note-1", title = "One"))
+        // A remote change for another note still waits (editor open).
+        val remote = NoteRecords.fromDocument(
+            document = NoteDocument(id = "note-2", title = "Two", pages = emptyList()),
+            pages = emptyList(),
+            clock = HlcClock("nodeB", nowMs = { 5L }),
+        )
+        gw.openEditors += "note-2"
+        store.saveNoteRecords("note-2", remote)
+        assertThat(store.pendingNotes()).containsExactly("note-2")
+
+        store.resetForNewVault()
+
+        assertThat(store.publishedModifiedAt("note-1")).isNull()
+        assertThat(store.knownBlob("note-1", GatewayLocalNoteStore.MEDIA_PREFIX + "media/a.png")).isNull()
+        assertThat(store.listCatalogEntries()).isEmpty()
+        assertThat(store.pendingNotes()).containsExactly("note-2")
+        // A fresh instance reads the same (state is on disk).
+        val reopened = newStore(gw, "nodeA")
+        assertThat(reopened.publishedModifiedAt("note-1")).isNull()
+        assertThat(reopened.listCatalogEntries()).isEmpty()
+    }
 }

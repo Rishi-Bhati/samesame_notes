@@ -110,6 +110,7 @@ fun SettingsRoute(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val update = viewModel::update
     var page by rememberSaveable { mutableStateOf(if (openSync || !pairingUri.isNullOrBlank()) Page.Sync else Page.Main) }
+    var pendingOpenAddDevice by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(pairingUri) {
         if (!pairingUri.isNullOrBlank()) page = Page.Sync
     }
@@ -129,8 +130,16 @@ fun SettingsRoute(
             onBack = { if (openSync) onBack() else page = parent },
             onOpenSelfHostWizard = { page = Page.SelfHostWizard },
             initialPairingUri = pairingUri,
+            openAddDevice = pendingOpenAddDevice,
+            onConsumedOpenAddDevice = { pendingOpenAddDevice = false },
         )
-        Page.SelfHostWizard -> SelfHostWizardPage(onFinish = { page = Page.Sync })
+        Page.SelfHostWizard -> SelfHostWizardPage(
+            onFinish = { page = Page.Sync },
+            onAddDevice = {
+                pendingOpenAddDevice = true
+                page = Page.Sync
+            },
+        )
         Page.Unlock -> UnlockMethodsPage(settings, update, onBack = { page = parent })
         Page.Style -> StylePage(settings, update, onBack = { page = parent })
         Page.Toolbar -> ToolbarPage(settings, update, onBack = { page = parent })

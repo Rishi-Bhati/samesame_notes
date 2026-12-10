@@ -45,6 +45,11 @@ class DefaultSyncController(
     /** Server address offered before anything is set up. */
     private val defaultServerUrl: String = "",
     private val inviteTtlSeconds: Long = 300,
+    /**
+     * Forgets the platform's per-vault bookkeeping of local notes (what was published, blob ids), so a new vault gets
+     * every local note. Called whenever this device leaves a vault (turn off, before set up / join, move).
+     */
+    private val onVaultReset: suspend () -> Unit = {},
 ) : SyncController {
 
     private val mutex = Mutex()
@@ -135,6 +140,53 @@ class DefaultSyncController(
         refreshSetup()
         launchEngineLocked()
         RecoveryCode.encode(vaultKey)
+    }
+
+    override suspend fun moveToCloud(serverUrl: String, setupCode: String, deviceName: String) {
+        // Catch up with the old cloud first so changes waiting there come along.
+        val oldEngine = mutex.withLock {
+            ensureLoaded()
+            if (!_setup.value.enabled) throw SyncSetupException(SyncSetupError.Other, "Sync is off")
+            _engine.value
+        }
+        oldEngine?.let { runCatching { it.syncNow() } }
+
+        mutex.withLock {
+            val oldSettings = settingsStore.load()
+            val oldSession = keyStore.loadSession()
+            val vaultKey = keyStore.loadVaultKey() ?: throw SyncSetupException(SyncSetupError.Other, "No vault key")
+            val url = normalizeUrl(serverUrl)
+            val oldRaw = oldSession?.serverUrl ?: oldSettings.serverUrl
+            val oldUrl = if (oldRaw.isBlank()) "" else normalizeUrl(oldRaw)
+            if (url == oldUrl) throw SyncSetupException(SyncSetupError.Other, "This device already uses $url")
+
+            stopEngineLocked()
+            val accountId = newAccountId()
+            val t = transportFactory.create(url, accountId, keyStore)
+            _status.value = SyncStatus.Pairing
+            try {
+                t.bootstrap(setupCode.trim(), deviceName, platform)
+            } catch (e: Exception) {
+                // The new cloud said no: keep using the old one, nothing changed.
+                if (oldSession != null) keyStore.saveSession(oldSession) else keyStore.clearSession()
+                keyStore.saveVaultKey(vaultKey)
+                launchEngineLocked()
+                if (_engine.value == null) _status.value = SyncStatus.Off
+                throw mapError(e, SyncSetupError.SetupCode)
+            }
+            // Leave the old cloud on this device only (its data stays there) and start over on the new one with the
+            // same vault key: per-note keys, cursors and the local publish bookkeeping belong to the old vault.
+            for (noteId in keyStore.listWrappedNoteKeys().keys) keyStore.removeWrappedNoteKey(noteId)
+            keyStore.clearRetiredVaultKeys()
+            // S13: the new account needs the recovery-code verifier too.
+            runCatching { t.registerRecoveryVerifier(SyncCrypto.deriveRecoveryVerifier(vaultKey)) }
+            stateStore.clear()
+            onVaultReset()
+            settingsStore.save(oldSettings.copy(serverUrl = url, accountId = accountId))
+            transport = t
+            refreshSetup()
+            launchEngineLocked()
+        }
     }
 
     override suspend fun pendingRecoveryWords(): List<String>? = mutex.withLock {
@@ -335,6 +387,7 @@ class DefaultSyncController(
         keyStore.clearRetiredVaultKeys()
         for (noteId in keyStore.listWrappedNoteKeys().keys) keyStore.removeWrappedNoteKey(noteId)
         stateStore.clear()
+        runCatching { onVaultReset() }
         val settings = settingsStore.load()
         settingsStore.save(settings.copy(accountId = null, recoveryKitConfirmed = true))
     }
@@ -346,8 +399,8 @@ class DefaultSyncController(
         val status = t.httpStatus
         val error = when {
             t.isTransient || status == null -> SyncSetupError.Network
-            t.errorCode == "SETUP_CODE_USED" -> SyncSetupError.SetupCodeUsed
-            t.errorCode in SETUP_CODE_ERRORS || t.errorCode in PAIR_CODE_ERRORS -> codeError
+            codeError == SyncSetupError.SetupCode && t.errorCode in SETUP_CODE_USED_ERRORS -> SyncSetupError.SetupCodeUsed
+            t.errorCode in SETUP_CODE_ERRORS || t.errorCode in SETUP_CODE_USED_ERRORS || t.errorCode in PAIR_CODE_ERRORS -> codeError
             status == 401 || status == 409 || status == 410 -> codeError
             else -> SyncSetupError.Other
         }
@@ -355,7 +408,10 @@ class DefaultSyncController(
     }
 
     private companion object {
-        val SETUP_CODE_ERRORS = setOf("INVALID_SETUP_CODE", "SETUP_CODE_CONSUMED", "ALREADY_BOOTSTRAPPED")
+        val SETUP_CODE_ERRORS = setOf("INVALID_SETUP_CODE")
+
+        /** The cloud already has an owner (older servers say CONSUMED / ALREADY_BOOTSTRAPPED). */
+        val SETUP_CODE_USED_ERRORS = setOf("SETUP_CODE_USED", "SETUP_CODE_CONSUMED", "ALREADY_BOOTSTRAPPED")
         val PAIR_CODE_ERRORS = setOf(
             "INVALID_PAIR_CODE",
             "PAIR_CODE_USED",

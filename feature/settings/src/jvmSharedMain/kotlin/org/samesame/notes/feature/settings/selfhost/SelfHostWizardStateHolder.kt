@@ -97,6 +97,7 @@ data class SelfHostWizardUiState(
     val deployNotes: List<String> = emptyList(),
     val pairingState: PairingState = PairingState.Idle,
     val pairingError: String? = null,
+    val movedFromPreviousCloud: Boolean = false,
 
     // Error state
     val error: DeployError? = null,
@@ -244,6 +245,7 @@ open class SelfHostWizardStateHolder(
                 needsTokenForUpdate = false,
                 pairingState = PairingState.Idle,
                 pairingError = null,
+                movedFromPreviousCloud = false,
             )
         }
     }
@@ -517,6 +519,7 @@ open class SelfHostWizardStateHolder(
                 error = null,
                 pairingState = PairingState.Idle,
                 pairingError = null,
+                movedFromPreviousCloud = false,
             )
         }
 
@@ -614,7 +617,7 @@ open class SelfHostWizardStateHolder(
             is PairingOutcome.Success -> {
                 val updated = configStore.load()?.copy(
                     pairedAsOwner = true,
-                    pairedDeviceId = outcome.session.deviceId,
+                    pairedDeviceId = outcome.deviceId,
                 )
                 if (updated != null) configStore.save(updated)
                 _state.update {
@@ -622,6 +625,7 @@ open class SelfHostWizardStateHolder(
                         deployedCloud = updated ?: it.deployedCloud,
                         pairingState = PairingState.Paired,
                         pairingError = null,
+                        movedFromPreviousCloud = outcome.movedFromPreviousCloud,
                     )
                 }
             }
@@ -664,6 +668,11 @@ open class SelfHostWizardStateHolder(
             null,
             -> startDeploy()
         }
+    }
+
+    /** Clears the post-move "other devices need to be added again" notice once acknowledged. */
+    fun dismissMovedNotice() {
+        _state.update { it.copy(movedFromPreviousCloud = false) }
     }
 
     /** Removes the stored Cloudflare API token from the device keystore (FINDINGS token lifetime note). */

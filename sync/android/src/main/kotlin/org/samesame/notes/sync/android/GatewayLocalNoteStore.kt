@@ -207,6 +207,21 @@ class GatewayLocalNoteStore(
         writeState(noteId, state.copy(publishedModifiedAt = modifiedAt))
     }
 
+    /**
+     * This device left its vault (turn off, new vault, move to another cloud): forget what was published and the blob
+     * ids of that vault so the next vault gets every local note. Remote changes still waiting and conflict copies are
+     * kept; the notes themselves are never touched.
+     */
+    suspend fun resetForNewVault() = mutex.withLock {
+        for (file in notesDir.listFiles { f -> f.name.endsWith(".json") }.orEmpty()) {
+            val id = file.name.removeSuffix(".json")
+            val state = runCatching { readState(id) }.getOrNull() ?: continue
+            writeState(id, NoteState(pending = state.pending, conflicts = state.conflicts))
+        }
+        catalogMap().clear()
+        if (catalogFile.exists()) saveCatalog()
+    }
+
     /** Notes with remote records or conflict copies waiting. */
     suspend fun pendingNotes(): List<String> = mutex.withLock {
         notesDir.listFiles { f -> f.name.endsWith(".json") }.orEmpty().map { it.name.removeSuffix(".json") }

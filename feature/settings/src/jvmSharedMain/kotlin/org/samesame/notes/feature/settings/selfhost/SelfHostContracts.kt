@@ -41,7 +41,11 @@ fun interface WorkerBundleProvider {
 }
 
 sealed interface PairingOutcome {
-    data class Success(val session: AuthSession) : PairingOutcome
+    data class Success(
+        val session: AuthSession? = null,
+        val deviceId: String? = session?.deviceId,
+        val movedFromPreviousCloud: Boolean = false,
+    ) : PairingOutcome
     data class Failure(val message: String) : PairingOutcome
 }
 

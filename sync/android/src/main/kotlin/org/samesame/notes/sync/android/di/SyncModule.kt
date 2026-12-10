@@ -147,6 +147,7 @@ internal abstract class SyncModule {
             platform = SyncPlatform.ANDROID,
             scope = scope,
             defaultServerUrl = SyncDefaults.SERVER_URL,
+            onVaultReset = localStore::resetForNewVault,
         )
 
         @Provides @Singleton

@@ -76,9 +76,11 @@ class SyncCoordinator(
             var previous: Map<String, SyncNoteMeta>? = null
             gateway.observeCatalog().collect { list ->
                 val now = list.associateBy { it.id }
-                val changed = if (previous == null) changedSincePublished(now) else diff(previous!!, now)
+                val isInitial = previous == null
+                val changed = if (isInitial) changedSincePublished(now) else diff(previous!!, now)
                 previous = now
                 batcher.add(changed)
+                if (isInitial && changed.isNotEmpty()) launch { batcher.flushNow() }
             }
         }
         launch {

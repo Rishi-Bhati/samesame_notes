@@ -130,8 +130,8 @@ class DefaultSyncEngine(
             localStore.saveNoteRecords(noteId, updated)
 
             val newOutbox = state.outbox.toMutableList()
-            if (newlyCreated) {
-                val existingCatalog = localStore.loadCatalogEntry(noteId)
+            val existingCatalog = localStore.loadCatalogEntry(noteId)
+            if (newlyCreated || existingCatalog?.wrappedNoteKey == null) {
                 val wrapped = keyStore.loadWrappedNoteKey(noteId)!!
                 val catalogEntry = (existingCatalog ?: CatalogEntry(recordId = noteId)).copy(
                     title = updated.header.title.value,
