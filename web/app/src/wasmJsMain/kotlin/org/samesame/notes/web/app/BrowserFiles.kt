@@ -202,3 +202,10 @@ fun downloadBrowserFile(file: ExportedFile) {
     }
     jsTriggerDownload(file.fileName, file.mimeType, arr)
 }
+
+/** Last cloud server URL used to pair on this browser ([PairingServerDefault.LAST_SERVER_KEY]); '' when none. */
+fun loadLastPairingServer(): String = jsStorageGet(org.samesame.notes.web.library.ui.PairingServerDefault.LAST_SERVER_KEY)
+
+fun saveLastPairingServer(url: String) {
+    jsStorageSet(org.samesame.notes.web.library.ui.PairingServerDefault.LAST_SERVER_KEY, url)
+}

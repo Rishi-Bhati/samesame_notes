@@ -54,11 +54,37 @@ import org.samesame.notes.sync.core.pairing.BrowserPairingOutcome
 import org.samesame.notes.sync.core.pairing.BrowserPasskeyPrfUnlock
 import org.samesame.notes.sync.core.pairing.PendingBrowserPairing
 import org.samesame.notes.sync.core.storage.BrowserIndexedDbKeyStore
+import org.samesame.notes.web.library.ui.PairingServerDefault
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
 import kotlin.js.Promise
 
-private fun browserOrigin(): String = js("globalThis.location ? globalThis.location.origin : 'https://notes.rishibhati.in'")
+private fun browserOrigin(): String = js("(globalThis.location && /^https?:$/.test(globalThis.location.protocol)) ? globalThis.location.origin : ''")
+
+/** GETs `<origin>/api/health` (3 s timeout) and returns the body, or '' when it fails or isn't JSON. */
+private fun jsFetchOwnHealth(path: String): Promise<JsAny?> = js(
+    """(async () => {
+      try {
+        if (!globalThis.location || !/^https?:$/.test(globalThis.location.protocol)) return '';
+        const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = ctl ? setTimeout(() => ctl.abort(), 3000) : null;
+        const res = await fetch(globalThis.location.origin + path, { cache: 'no-store', signal: ctl ? ctl.signal : undefined });
+        if (timer) clearTimeout(timer);
+        if (!res.ok) return '';
+        const type = res.headers.get('content-type') || '';
+        if (type.indexOf('json') < 0) return '';
+        return await res.text();
+      } catch (_) {
+        return '';
+      }
+    })()""",
+)
+
+/** True when this page was served by a SameSame Cloud Worker (its own `/api/health` answers as samesame-cloud). */
+private suspend fun originIsSameSameCloud(): Boolean {
+    val body = runCatching { jsFetchOwnHealth(PairingServerDefault.HEALTH_PATH).await<JsAny?>()?.toString() }.getOrNull()
+    return PairingServerDefault.isCloudHealthBody(body)
+}
 private fun browserHostname(): String = js("globalThis.location ? globalThis.location.hostname : 'notes.rishibhati.in'")
 private fun browserUserAgent(): String = js("globalThis.navigator ? globalThis.navigator.userAgent : 'Web Browser'")
 
@@ -107,7 +133,10 @@ fun PairingScreen(
     onUnpaired: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
-    var serverUrl by remember { mutableStateOf(browserOrigin().ifBlank { "https://notes.rishibhati.in" }) }
+    // Prefilled once the saved session / own origin / last-used URL is known (PairingServerDefault); not overwritten
+    // after the user has typed.
+    var serverUrl by remember { mutableStateOf(PairingServerDefault.normalize(loadLastPairingServer()).orEmpty()) }
+    var serverUrlEdited by remember { mutableStateOf(false) }
     var rememberBrowser by remember { mutableStateOf(keyStore.rememberBrowser) }
     var passkeySupported by remember { mutableStateOf(false) }
     var hasPasskey by remember { mutableStateOf(false) }
@@ -136,6 +165,13 @@ fun PairingScreen(
         hasPasskey = passkeyUnlock.hasEnrollment()
         val existingSession = keyStore.loadSession()
         val existingKey = keyStore.loadVaultKey()
+        val resolved = PairingServerDefault.resolve(
+            sessionServerUrl = existingSession?.serverUrl,
+            origin = browserOrigin(),
+            originIsCloud = originIsSameSameCloud(),
+            lastUsedServerUrl = loadLastPairingServer(),
+        )
+        if (!serverUrlEdited && resolved.isNotEmpty()) serverUrl = resolved
         if (existingSession != null && existingKey != null) {
             uiState = PairingUiState.Paired(existingSession, hasPasskey)
         }
@@ -238,26 +274,40 @@ fun PairingScreen(
                     }
                     OutlinedTextField(
                         value = serverUrl,
-                        onValueChange = { serverUrl = it },
-                        label = { Text("Cloud server URL") },
+                        onValueChange = {
+                            serverUrl = it
+                            serverUrlEdited = true
+                        },
+                        label = { Text("SameSame Cloud server") },
+                        placeholder = { Text("https://…") },
+                        supportingText = {
+                            Text("The server your phone syncs with. Your phone shows it in Settings > Sync.")
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Button(
                         onClick = {
                             pollJob?.cancel()
+                            val chosenServer = PairingServerDefault.normalize(serverUrl)
+                            if (chosenServer == null) {
+                                uiState = PairingUiState.Error("Enter your SameSame Cloud server address (https://…).")
+                                return@Button
+                            }
+                            serverUrl = chosenServer
                             pollJob = scope.launch {
                                 try {
                                     keyStore.setRememberBrowser(rememberBrowser)
+                                    saveLastPairingServer(chosenServer)
                                     val transport = SameSameCloudTransport(
-                                        serverUrl = serverUrl.trim(),
+                                        serverUrl = chosenServer,
                                         keyStore = keyStore,
                                         defaultAccountId = null,
                                     )
                                     val client = BrowserPairingClient(transport, keyStore)
                                     val deviceName = browserUserAgent().take(60).ifBlank { "SameSame Web" }
                                     val pending = client.startPairing(
-                                        serverUrl = serverUrl.trim(),
+                                        serverUrl = chosenServer,
                                         accountId = null,
                                         deviceName = deviceName,
                                     )
