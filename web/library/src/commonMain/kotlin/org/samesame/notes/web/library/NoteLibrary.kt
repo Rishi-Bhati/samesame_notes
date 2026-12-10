@@ -33,6 +33,9 @@ interface NoteLibrary {
     /** Opens and decodes a stored note bundle by catalog [id]. */
     suspend fun openNote(id: String): NoteBundle
 
+    /** Returns the raw `.ssnote` archive bytes if stored verbatim, or null if it must be packed from [NoteBundle]. */
+    suspend fun readRawBundle(id: String): ByteArray? = null
+
     /** Removes a note's bundle and catalog entry. */
     suspend fun deleteNote(id: String)
 
@@ -164,6 +167,8 @@ class BlobNoteLibrary(
             ?: throw NoteBundleException("Note '$id' is not in local storage")
         return NoteBundle.read(bytes)
     }
+
+    override suspend fun readRawBundle(id: String): ByteArray? = store.read(noteKey(id))
 
     override suspend fun deleteNote(id: String) {
         mutex.withLock {
