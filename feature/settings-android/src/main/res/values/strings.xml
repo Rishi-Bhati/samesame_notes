@@ -262,6 +262,11 @@
     <string name="feature_settings_sync_turn_off_title">Turn off sync?</string>
     <string name="feature_settings_sync_turn_off_message">Your local notes will stay on this device. You\'ll need a pairing code or your recovery words to reconnect later.</string>
     <string name="feature_settings_sync_turn_off_confirm">Turn off</string>
+    <string name="feature_settings_sync_delete_account">Delete cloud account</string>
+    <string name="feature_settings_sync_delete_account_summary">Permanently erase your cloud vault and disconnect all devices</string>
+    <string name="feature_settings_sync_delete_account_title">Delete cloud account?</string>
+    <string name="feature_settings_sync_delete_account_message">Type your 24 recovery words to permanently delete your cloud vault. Your local notes on this device will stay.</string>
+    <string name="feature_settings_sync_delete_account_confirm">Delete account</string>
     <string name="feature_settings_sync_setup_code">Setup code</string>
     <string name="feature_settings_sync_device_name">Device name</string>
     <string name="feature_settings_sync_vault_id">Vault ID</string>
@@ -276,6 +281,7 @@
     <string name="feature_settings_sync_error_title">Sync error</string>
     <string name="feature_settings_sync_err_network">Couldn\'t reach the sync server. Check your connection and server URL.</string>
     <string name="feature_settings_sync_err_setup_code">That setup code is invalid or has already been used.</string>
+    <string name="feature_settings_sync_err_setup_code_used">This cloud already has an owner. Pair this device from one of your other devices.</string>
     <string name="feature_settings_sync_err_pairing_code">That pairing code is invalid or expired.</string>
     <string name="feature_settings_sync_err_recovery_words">The recovery words are invalid. Check spelling and order.</string>
     <string name="feature_settings_sync_err_wrong_vault">Those credentials don\'t match this vault.</string>
