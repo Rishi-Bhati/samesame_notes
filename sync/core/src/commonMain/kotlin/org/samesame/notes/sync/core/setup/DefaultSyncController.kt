@@ -1,0 +1,317 @@
+package org.samesame.notes.sync.core.setup
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.samesame.notes.sync.api.BrowserPairingApproval
+import org.samesame.notes.sync.api.DeviceInfo
+import org.samesame.notes.sync.api.KeyStore
+import org.samesame.notes.sync.api.PairingInviteInfo
+import org.samesame.notes.sync.api.SyncController
+import org.samesame.notes.sync.api.SyncEngine
+import org.samesame.notes.sync.api.SyncPlatform
+import org.samesame.notes.sync.api.SyncSetup
+import org.samesame.notes.sync.api.SyncSetupError
+import org.samesame.notes.sync.api.SyncSetupException
+import org.samesame.notes.sync.api.SyncStatus
+import org.samesame.notes.sync.api.SyncTransport
+import org.samesame.notes.sync.api.SyncTransportException
+import org.samesame.notes.sync.api.SyncTransportFactory
+import org.samesame.notes.sync.core.crypto.CryptoPrimitives
+import org.samesame.notes.sync.core.crypto.Encoding
+import org.samesame.notes.sync.core.crypto.RecoveryCode
+import org.samesame.notes.sync.core.crypto.SyncCrypto
+import org.samesame.notes.sync.core.outbox.SyncStateStore
+import org.samesame.notes.sync.core.pairing.PairingQrPayload
+import org.samesame.notes.sync.core.pairing.PhonePairingApprover
+
+/**
+ * Platform-neutral [SyncController]: set up / join / recovery kit / devices on top of a [SyncTransportFactory] and an
+ * engine made by [engineFactory]. The composition root of each app supplies the stores and factories.
+ */
+class DefaultSyncController(
+    private val keyStore: KeyStore,
+    private val settingsStore: SyncSettingsStore,
+    private val stateStore: SyncStateStore,
+    private val transportFactory: SyncTransportFactory,
+    private val engineFactory: (SyncTransport) -> SyncEngine,
+    private val platform: SyncPlatform,
+    private val scope: CoroutineScope,
+    /** Server address offered before anything is set up. */
+    private val defaultServerUrl: String = "",
+    private val inviteTtlSeconds: Long = 300,
+) : SyncController {
+
+    private val mutex = Mutex()
+    private val _setup = MutableStateFlow(SyncSetup(serverUrl = defaultServerUrl))
+    override val setup: StateFlow<SyncSetup> = _setup.asStateFlow()
+
+    private val _status = MutableStateFlow<SyncStatus>(SyncStatus.Off)
+    override val status: StateFlow<SyncStatus> = _status.asStateFlow()
+
+    private val _engine = MutableStateFlow<SyncEngine?>(null)
+
+    /** The running engine (null while sync is off); the platform's triggers enqueue local changes into it. */
+    val engine: StateFlow<SyncEngine?> = _engine.asStateFlow()
+
+    private var transport: SyncTransport? = null
+    private var statusJob: Job? = null
+    private var loaded = false
+
+    private suspend fun ensureLoaded() {
+        if (loaded) return
+        loaded = true
+        refreshSetup()
+    }
+
+    private suspend fun refreshSetup() {
+        val settings = settingsStore.load()
+        val session = keyStore.loadSession()
+        val key = keyStore.loadVaultKey()
+        _setup.value = SyncSetup(
+            enabled = session != null && key != null && settings.accountId != null,
+            serverUrl = settings.serverUrl.ifBlank { session?.serverUrl ?: defaultServerUrl },
+            accountId = settings.accountId,
+            deviceId = session?.deviceId,
+            recoveryKitConfirmed = settings.recoveryKitConfirmed,
+        )
+    }
+
+    override suspend fun start() {
+        mutex.withLock {
+            ensureLoaded()
+            if (!_setup.value.enabled || _engine.value != null) return
+            launchEngineLocked()
+        }
+    }
+
+    private suspend fun launchEngineLocked() {
+        val settings = settingsStore.load()
+        val accountId = settings.accountId ?: return
+        val serverUrl = keyStore.loadSession()?.serverUrl ?: settings.serverUrl
+        val t = transport ?: transportFactory.create(serverUrl, accountId, keyStore).also { transport = it }
+        val engine = engineFactory(t)
+        _engine.value = engine
+        statusJob?.cancel()
+        statusJob = scope.launch { engine.status.collect { _status.value = it } }
+        scope.launch { runCatching { engine.start() } }
+    }
+
+    private suspend fun stopEngineLocked() {
+        statusJob?.cancel()
+        statusJob = null
+        _engine.value?.let { runCatching { it.stop() } }
+        _engine.value = null
+        transport?.let { runCatching { it.disconnect() } }
+        transport = null
+        _status.value = SyncStatus.Off
+    }
+
+    override suspend fun createVault(serverUrl: String, setupCode: String, deviceName: String): List<String> = mutex.withLock {
+        ensureLoaded()
+        val url = normalizeUrl(serverUrl)
+        stopEngineLocked()
+        forgetLocked()
+        val accountId = newAccountId()
+        val t = transportFactory.create(url, accountId, keyStore)
+        _status.value = SyncStatus.Pairing
+        try {
+            t.bootstrap(setupCode.trim(), deviceName, platform)
+        } catch (e: Exception) {
+            _status.value = SyncStatus.Off
+            throw mapError(e, SyncSetupError.SetupCode)
+        }
+        val vaultKey = SyncCrypto.generateRandomKey()
+        keyStore.saveVaultKey(vaultKey)
+        settingsStore.save(settingsStore.load().copy(serverUrl = url, accountId = accountId, recoveryKitConfirmed = false))
+        transport = t
+        refreshSetup()
+        launchEngineLocked()
+        RecoveryCode.encode(vaultKey)
+    }
+
+    override suspend fun pendingRecoveryWords(): List<String>? = mutex.withLock {
+        ensureLoaded()
+        if (settingsStore.load().recoveryKitConfirmed) return null
+        keyStore.loadVaultKey()?.let(RecoveryCode::encode)
+    }
+
+    override suspend fun confirmRecoveryKit() = mutex.withLock {
+        settingsStore.save(settingsStore.load().copy(recoveryKitConfirmed = true))
+        refreshSetup()
+    }
+
+    override suspend fun joinWithInvite(payload: String, deviceName: String) {
+        val invite = PairingInvite.decode(payload)
+            ?: throw SyncSetupException(SyncSetupError.InvalidInvite, "Not a SameSame pairing code")
+        join(invite.serverUrl, invite.accountId, invite.code, invite.vaultKey, deviceName)
+    }
+
+    override suspend fun joinWithCode(
+        serverUrl: String,
+        accountId: String,
+        code: String,
+        recoveryWords: String,
+        deviceName: String,
+    ) {
+        val key = try {
+            RecoveryCode.decode(recoveryWords)
+        } catch (e: IllegalArgumentException) {
+            throw SyncSetupException(SyncSetupError.RecoveryWords, e.message ?: "Invalid recovery words", e)
+        }
+        join(normalizeUrl(serverUrl), accountId.trim(), normalizeCode(code), key, deviceName)
+    }
+
+    private suspend fun join(serverUrl: String, accountId: String, code: String, vaultKey: ByteArray, deviceName: String) =
+        mutex.withLock {
+            ensureLoaded()
+            stopEngineLocked()
+            forgetLocked()
+            val t = transportFactory.create(serverUrl, accountId, keyStore)
+            _status.value = SyncStatus.Pairing
+            try {
+                t.pairWithCode(code, deviceName, platform)
+            } catch (e: Exception) {
+                _status.value = SyncStatus.Off
+                keyStore.clearSession()
+                throw mapError(e, SyncSetupError.PairingCode)
+            }
+            // The words or QR must open this vault: try the first catalog record before keeping anything.
+            val opens = try {
+                val page = t.pullCatalog(cursor = 0, limit = 1)
+                val rec = page.records.firstOrNull()
+                rec == null || runCatching {
+                    SyncCrypto.decryptJsonString(SyncCrypto.deriveCatalogKey(vaultKey), rec.payload, aad = rec.recordId)
+                }.isSuccess
+            } catch (e: Exception) {
+                true // Can't check now (offline); the engine reports a key mismatch later.
+            }
+            if (!opens) {
+                runCatching { keyStore.loadSession()?.deviceId?.let { t.revokeDevice(it) } }
+                keyStore.clearSession()
+                _status.value = SyncStatus.Off
+                throw SyncSetupException(SyncSetupError.WrongVault, "The recovery words don't open this vault")
+            }
+            keyStore.saveVaultKey(vaultKey)
+            settingsStore.save(settingsStore.load().copy(serverUrl = serverUrl, accountId = accountId, recoveryKitConfirmed = true))
+            transport = t
+            refreshSetup()
+            launchEngineLocked()
+        }
+
+    override suspend fun createInvite(): PairingInviteInfo = mutex.withLock {
+        ensureLoaded()
+        val t = transport ?: throw SyncSetupException(SyncSetupError.Other, "Sync is off")
+        val key = keyStore.loadVaultKey() ?: throw SyncSetupException(SyncSetupError.Other, "No vault key")
+        val settings = settingsStore.load()
+        val accountId = settings.accountId ?: throw SyncSetupException(SyncSetupError.Other, "No vault")
+        val serverUrl = keyStore.loadSession()?.serverUrl ?: settings.serverUrl
+        val code = try {
+            t.createPairingCode(inviteTtlSeconds)
+        } catch (e: Exception) {
+            throw mapError(e, SyncSetupError.Other)
+        }
+        PairingInviteInfo(
+            payload = PairingInvite(serverUrl, accountId, code.code, key).encode(),
+            serverUrl = serverUrl,
+            accountId = accountId,
+            code = code.code,
+            expiresAtMs = code.expiresAtMs,
+        )
+    }
+
+    override suspend fun approveBrowserPairing(qrUri: String): BrowserPairingApproval = mutex.withLock {
+        ensureLoaded()
+        val t = transport ?: throw SyncSetupException(SyncSetupError.Other, "Sync is off")
+        val settings = settingsStore.load()
+        val accountId = settings.accountId ?: throw SyncSetupException(SyncSetupError.Other, "No vault")
+        val serverUrl = (keyStore.loadSession()?.serverUrl ?: settings.serverUrl).trimEnd('/')
+        val payload = try {
+            PairingQrPayload.parse(qrUri)
+        } catch (e: IllegalArgumentException) {
+            throw SyncSetupException(SyncSetupError.InvalidInvite, e.message ?: "Not a browser pairing QR", e)
+        }
+        if (payload.accountId != accountId || payload.serverUrl.trimEnd('/') != serverUrl) {
+            throw SyncSetupException(SyncSetupError.WrongVault, "This QR code belongs to a different vault or server")
+        }
+        try {
+            PhonePairingApprover(t, keyStore).approveFromQr(qrUri)
+        } catch (e: Exception) {
+            throw mapError(e, SyncSetupError.PairingCode)
+        }
+    }
+
+    override suspend fun listDevices(): List<DeviceInfo> {
+        val t = mutex.withLock { transport } ?: return emptyList()
+        return try {
+            t.listDevices().filter { !it.isRevoked }
+        } catch (e: Exception) {
+            throw mapError(e, SyncSetupError.Other)
+        }
+    }
+
+    override suspend fun removeDevice(deviceId: String) {
+        val (t, self) = mutex.withLock { transport to keyStore.loadSession()?.deviceId }
+        if (t == null) return
+        try {
+            t.revokeDevice(deviceId)
+        } catch (e: Exception) {
+            throw mapError(e, SyncSetupError.Other)
+        }
+        if (deviceId == self) turnOff()
+    }
+
+    override suspend fun syncNow() {
+        val engine = mutex.withLock { ensureLoaded(); _engine.value } ?: return
+        runCatching { engine.syncNow() }
+    }
+
+    override suspend fun turnOff() = mutex.withLock {
+        ensureLoaded()
+        stopEngineLocked()
+        forgetLocked()
+        refreshSetup()
+    }
+
+    private suspend fun forgetLocked() {
+        keyStore.clearSession()
+        keyStore.clearVaultKey()
+        for (noteId in keyStore.listWrappedNoteKeys().keys) keyStore.removeWrappedNoteKey(noteId)
+        stateStore.clear()
+        val settings = settingsStore.load()
+        settingsStore.save(settings.copy(accountId = null, recoveryKitConfirmed = true))
+    }
+
+    private fun mapError(e: Exception, codeError: SyncSetupError): SyncSetupException {
+        if (e is SyncSetupException) return e
+        val t = e as? SyncTransportException
+            ?: return SyncSetupException(SyncSetupError.Network, e.message ?: "Network error", e)
+        val status = t.httpStatus
+        val error = when {
+            t.isTransient || status == null -> SyncSetupError.Network
+            t.errorCode in SETUP_CODE_ERRORS || t.errorCode in PAIR_CODE_ERRORS -> codeError
+            status == 401 || status == 409 || status == 410 -> codeError
+            else -> SyncSetupError.Other
+        }
+        return SyncSetupException(error, t.message, t)
+    }
+
+    private companion object {
+        val SETUP_CODE_ERRORS = setOf("INVALID_SETUP_CODE", "SETUP_CODE_CONSUMED", "ALREADY_BOOTSTRAPPED")
+        val PAIR_CODE_ERRORS = setOf("INVALID_PAIR_CODE", "PAIR_CODE_USED", "PAIR_CODE_EXPIRED")
+
+        fun newAccountId(): String = "v" + Encoding.toHex(CryptoPrimitives.randomBytes(8))
+
+        fun normalizeUrl(url: String): String {
+            val trimmed = url.trim().trimEnd('/')
+            return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed else "https://$trimmed"
+        }
+
+        fun normalizeCode(code: String): String = code.trim().replace(" ", "")
+    }
+}

@@ -61,7 +61,8 @@ fun SameSameNavDisplay(
             entry<NotesKey> {
                 NotesRoute(
                     onOpenNote = { note -> context.startActivity(ComposerActivity.intent(context, note.value)) },
-                    onOpenSettings = { backStack.add(SettingsKey) },
+                    onOpenSettings = { backStack.add(SettingsKey()) },
+                    onOpenSyncSettings = { backStack.add(SettingsKey(openSync = true)) },
                     onOpenFiles = { backStack.add(FilesKey) },
                 )
             }
@@ -71,7 +72,7 @@ fun SameSameNavDisplay(
                     onOpenNote = { id -> context.startActivity(ComposerActivity.intent(context, id.value)) },
                 )
             }
-            entry<SettingsKey> { SettingsRoute(onBack = pop) }
+            entry<SettingsKey> { key -> SettingsRoute(onBack = pop, openSync = key.openSync) }
         },
     )
     }

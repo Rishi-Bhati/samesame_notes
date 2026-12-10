@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Title of the note made when the same text was changed on two devices at once. %1$s: the note's title. -->
+    <string name="sync_android_conflict_copy_title">%1$s (conflict copy)</string>
+    <string name="sync_android_conflict_copy_untitled">Note (conflict copy)</string>
+</resources>

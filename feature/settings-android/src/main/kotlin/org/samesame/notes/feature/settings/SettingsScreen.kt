@@ -94,23 +94,24 @@ import org.samesame.notes.core.designsystem.theme.fixed
 import org.samesame.notes.core.designsystem.theme.fixedSp
 
 @Serializable
-data object SettingsKey : NavKey
+data class SettingsKey(val openSync: Boolean = false) : NavKey
 
-internal enum class Page { Main, Style, Toolbar, About, Privacy, Licences, Unlock, Export, Font, Backup }
+internal enum class Page { Main, Style, Toolbar, About, Privacy, Licences, Unlock, Export, Font, Backup, Sync }
 
 @Composable
-fun SettingsRoute(onBack: () -> Unit, viewModel: SettingsViewModel = hiltViewModel()) {
+fun SettingsRoute(onBack: () -> Unit, openSync: Boolean = false, viewModel: SettingsViewModel = hiltViewModel()) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val update = viewModel::update
-    var page by rememberSaveable { mutableStateOf(Page.Main) }
+    var page by rememberSaveable { mutableStateOf(if (openSync) Page.Sync else Page.Main) }
     val parent = if (page == Page.Licences) Page.About else Page.Main
-    BackHandler(enabled = page != Page.Main) { page = parent }
+    BackHandler(enabled = page != Page.Main && !(openSync && page == Page.Sync)) { page = parent }
     val bulk = hiltViewModel<BulkTransferViewModel>()
     val importNotes = rememberImportLauncher(bulk)
     when (page) {
         Page.Main -> MainPage(settings, update, onBack = onBack, onOpen = { page = it }, onImport = importNotes)
         Page.Export -> ExportNotesPage(bulk, onBack = { page = parent })
         Page.Backup -> BackupPage(onBack = { page = parent })
+        Page.Sync -> SyncPage(onBack = { if (openSync) onBack() else page = parent })
         Page.Unlock -> UnlockMethodsPage(onBack = { page = parent })
         Page.Style -> StylePage(settings, update, onBack = { page = parent })
         Page.Toolbar -> ToolbarPage(settings, update, onBack = { page = parent })
@@ -276,6 +277,8 @@ private fun MainPage(
                 SettingsRow(stringResource(R.string.feature_settings_export_notes), onClick = { onOpen(Page.Export) })
                 RowDivider()
                 SettingsRow(stringResource(R.string.feature_settings_backup), onClick = { onOpen(Page.Backup) })
+                RowDivider()
+                SettingsRow(stringResource(R.string.feature_settings_sync), onClick = { onOpen(Page.Sync) })
                 RowDivider()
                 SettingsRow(stringResource(R.string.feature_settings_auto_save), checked = settings.autoSaveNotes, onChecked = { v -> update { it.copy(autoSaveNotes = v) } })
             }

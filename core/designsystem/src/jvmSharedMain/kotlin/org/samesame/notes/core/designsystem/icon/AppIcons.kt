@@ -303,6 +303,14 @@ object AppIcons {
     val Info: ImageVector
         @Composable get() = ouiIcon(OuiIcon.InfoOutline)
 
+    /** Save sync: shown in the notes list toolbar while syncing. */
+    val Sync: ImageVector
+        @Composable get() = ouiIcon(OuiIcon.Sync)
+
+    /** Save sync stopped on an error (notes list toolbar). */
+    val SyncError: ImageVector
+        @Composable get() = ouiIcon(OuiIcon.Error)
+
     /** Desktop window buttons drawn by our own title bar (Linux custom title bar). */
     val WindowMinimize: ImageVector
         @Composable get() = ouiIcon(OuiIcon.Minus)

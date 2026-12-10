@@ -22,6 +22,7 @@ ic_oui_create_folder
 ic_oui_delete_outline
 ic_oui_document
 ic_oui_drawer
+ic_oui_error
 ic_oui_expand
 ic_oui_eyes
 ic_oui_folder_outline
@@ -63,6 +64,7 @@ ic_oui_share
 ic_oui_spoid_outline
 ic_oui_star
 ic_oui_star_outline
+ic_oui_sync
 ic_oui_tag
 ic_oui_text_align_center
 ic_oui_text_align_left

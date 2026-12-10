@@ -7,7 +7,7 @@ export const PROTOCOL_VERSION = 1;
 export const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Account-Id, X-Share-Token, X-Client-Version",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Account-Id, X-Share-Token, X-Client-Version, X-Pairing-Poll-Token",
   "Access-Control-Expose-Headers": "X-Server-Version, X-Min-Client-Version, Retry-After",
 };
 

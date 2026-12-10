@@ -1,0 +1,636 @@
+package org.samesame.notes.sync.core
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import org.samesame.notes.sync.api.CatalogEntry
+import org.samesame.notes.sync.api.CatalogRecordUpload
+import org.samesame.notes.sync.api.ConflictCopy
+import org.samesame.notes.sync.api.KeyStore
+import org.samesame.notes.sync.api.LocalNoteStore
+import org.samesame.notes.sync.api.NoteUpdateUpload
+import org.samesame.notes.sync.api.SyncEngine
+import org.samesame.notes.sync.api.SyncStatus
+import org.samesame.notes.sync.api.SyncTransport
+import org.samesame.notes.sync.api.SyncTransportException
+import org.samesame.notes.sync.api.VaultEvent
+import org.samesame.notes.sync.core.crypto.CryptoPrimitives
+import org.samesame.notes.sync.core.crypto.Encoding
+import org.samesame.notes.sync.core.crypto.SyncCrypto
+import org.samesame.notes.sync.core.merge.TextThreeWayMerge
+import org.samesame.notes.sync.core.outbox.OutboxItem
+import org.samesame.notes.sync.core.outbox.RetryBackoff
+import org.samesame.notes.sync.core.outbox.SyncStateStore
+import org.samesame.notes.sync.records.Hlc
+import org.samesame.notes.sync.records.HlcClock
+import org.samesame.notes.sync.records.NoteRecords
+import org.samesame.notes.sync.records.RecordChanges
+import org.samesame.notes.sync.records.TextRecord
+
+/**
+ * Default save-sync engine (cloud-and-web.md 5.4).
+ *
+ * Responsibilities:
+ * - Diffs local note changes against `lastSyncedNotes`, encrypts with per-note keys (AAD = `noteId`), and queues them in
+ *   the persisted outbox with stable idempotency keys.
+ * - Pushes queued catalog and note updates with exponential backoff on transient failures, automatic token refresh on
+ *   `401 TOKEN_EXPIRED`, and pull-merge-retry on `409 SEQ_CONFLICT`.
+ * - Pulls remote catalog + note updates from persisted cursors, merges records through `sync:records` +
+ *   [TextThreeWayMerge] (keeping common ancestors in sync state and emitting [ConflictCopy] only on overlapping text
+ *   edits), and persists merged state into [LocalNoteStore].
+ * - Encrypts/decrypts blobs with per-note derived keys and keyed-hash blob IDs.
+ */
+class DefaultSyncEngine(
+    private val transport: SyncTransport,
+    private val keyStore: KeyStore,
+    private val localStore: LocalNoteStore,
+    private val stateStore: SyncStateStore,
+    private val clock: HlcClock,
+    private val nowMs: () -> Long,
+    private val backoff: RetryBackoff = RetryBackoff(),
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+) : SyncEngine {
+
+    private val json = Json {
+        encodeDefaults = true
+        ignoreUnknownKeys = true
+    }
+
+    private val syncMutex = Mutex()
+    private val _status = MutableStateFlow<SyncStatus>(SyncStatus.Off)
+    override val status: StateFlow<SyncStatus> = _status.asStateFlow()
+
+    private val _conflicts = MutableSharedFlow<ConflictCopy>(extraBufferCapacity = 32)
+    override val conflicts: Flow<ConflictCopy> = _conflicts.asSharedFlow()
+
+    private var eventJob: Job? = null
+    private var started = false
+
+    override suspend fun start() {
+        syncMutex.withLock {
+            if (started) return
+            started = true
+        }
+        val state = stateStore.load()
+        _status.value = SyncStatus.Syncing(pendingUpdates = state.outbox.size)
+        try {
+            transport.connect()
+        } catch (e: Exception) {
+            _status.value = SyncStatus.Offline(pendingUpdates = state.outbox.size)
+        }
+        eventJob = scope.launch {
+            transport.events.collect { event ->
+                handleVaultEvent(event)
+            }
+        }
+        syncNow()
+    }
+
+    override suspend fun stop() {
+        eventJob?.cancel()
+        eventJob = null
+        syncMutex.withLock {
+            started = false
+        }
+        runCatching { transport.disconnect() }
+        _status.value = SyncStatus.Off
+    }
+
+    override suspend fun syncNow() {
+        pullAll()
+        flushOutbox()
+    }
+
+    override suspend fun enqueueNoteChange(noteId: String, updated: NoteRecords) {
+        syncMutex.withLock {
+            val vaultKey = requireVaultKey()
+            val state = stateStore.load()
+            val base = state.lastSyncedNotes[noteId]
+            val delta = NoteRecords.diff(base, updated)
+            if (delta.isEmpty) {
+                localStore.saveNoteRecords(noteId, updated)
+                return
+            }
+
+            // Ensure per-note key exists and is wrapped in KeyStore.
+            val (noteKey, newlyCreated) = getOrCreateNoteKey(vaultKey, noteId)
+            localStore.saveNoteRecords(noteId, updated)
+
+            val newOutbox = state.outbox.toMutableList()
+            if (newlyCreated) {
+                val existingCatalog = localStore.loadCatalogEntry(noteId)
+                val wrapped = keyStore.loadWrappedNoteKey(noteId)!!
+                val catalogEntry = (existingCatalog ?: CatalogEntry(recordId = noteId)).copy(
+                    title = updated.header.title.value,
+                    wrappedNoteKey = wrapped,
+                    updatedAtMs = nowMs(),
+                )
+                localStore.saveCatalogEntry(catalogEntry)
+                newOutbox.add(createCatalogOutboxItem(vaultKey, catalogEntry))
+            }
+
+            val updateId = generateId("upd")
+            val encrypted = SyncCrypto.encryptJsonString(noteKey, delta.toJson(), aad = noteId)
+            val baseSeq = state.noteCursors[noteId]
+            newOutbox.add(
+                OutboxItem.NoteUpdatePush(
+                    idempotencyKey = updateId,
+                    noteId = noteId,
+                    updateId = updateId,
+                    payload = encrypted,
+                    expectedBaseSeq = baseSeq,
+                    attempts = 0,
+                    nextRetryAtMs = 0L,
+                    createdAtMs = nowMs(),
+                )
+            )
+            stateStore.save(state.copy(outbox = newOutbox))
+            if (_status.value is SyncStatus.UpToDate) {
+                _status.value = SyncStatus.Syncing(pendingUpdates = newOutbox.size)
+            }
+        }
+    }
+
+    override suspend fun enqueueCatalogChange(entry: CatalogEntry) {
+        syncMutex.withLock {
+            val vaultKey = requireVaultKey()
+            val wrapped = entry.wrappedNoteKey ?: keyStore.loadWrappedNoteKey(entry.recordId)
+            val enriched = if (wrapped != null && entry.wrappedNoteKey == null) {
+                entry.copy(wrappedNoteKey = wrapped)
+            } else {
+                entry
+            }
+            localStore.saveCatalogEntry(enriched)
+            val state = stateStore.load()
+            val item = createCatalogOutboxItem(vaultKey, enriched)
+            val newOutbox = state.outbox + item
+            stateStore.save(state.copy(outbox = newOutbox))
+            if (_status.value is SyncStatus.UpToDate) {
+                _status.value = SyncStatus.Syncing(pendingUpdates = newOutbox.size)
+            }
+        }
+    }
+
+    override suspend fun uploadBlob(noteId: String, plaintext: ByteArray): String {
+        val vaultKey = requireVaultKey()
+        val (noteKey, _) = getOrCreateNoteKey(vaultKey, noteId)
+        val blobKey = SyncCrypto.deriveBlobKey(noteKey)
+        val blobMacKey = SyncCrypto.deriveBlobMacKey(noteKey)
+        val blobId = SyncCrypto.computeKeyedBlobId(blobMacKey, plaintext)
+        val encrypted = SyncCrypto.encryptBytes(blobKey, plaintext)
+        withTokenRefresh {
+            transport.uploadBlob(noteId = noteId, blobId = blobId, encryptedBytes = encrypted)
+        }
+        localStore.saveBlob(blobId, plaintext)
+        return blobId
+    }
+
+    override suspend fun downloadBlob(noteId: String, blobId: String): ByteArray {
+        localStore.loadBlob(blobId)?.let { return it }
+        val vaultKey = requireVaultKey()
+        val wrapped = keyStore.loadWrappedNoteKey(noteId)
+            ?: throw IllegalStateException("Missing wrapped note key for note '$noteId'")
+        val noteKey = SyncCrypto.unwrapNoteKey(vaultKey, noteId, wrapped)
+        val blobKey = SyncCrypto.deriveBlobKey(noteKey)
+        val encrypted = withTokenRefresh {
+            transport.downloadBlob(blobId)
+        }
+        val plaintext = SyncCrypto.decryptBytes(blobKey, encrypted)
+        localStore.saveBlob(blobId, plaintext)
+        return plaintext
+    }
+
+    override suspend fun flushOutbox() {
+        syncMutex.withLock {
+            var state = stateStore.load()
+            if (state.outbox.isEmpty()) {
+                _status.value = SyncStatus.UpToDate(state.lastSyncedAtMs.takeIf { it > 0 } ?: nowMs())
+                return
+            }
+            _status.value = SyncStatus.Syncing(pendingUpdates = state.outbox.size)
+
+            val remaining = ArrayList<OutboxItem>(state.outbox.size)
+            var currentState = state
+            var encounteredTransient = false
+            var fatalError: SyncTransportException? = null
+
+            for (index in state.outbox.indices) {
+                val item = state.outbox[index]
+                val now = nowMs()
+                if (item.nextRetryAtMs > now) {
+                    // Preserve FIFO ordering so note updates never overtake a backed-off catalog/key push.
+                    encounteredTransient = true
+                    remaining.add(item)
+                    continue
+                }
+                if (encounteredTransient || fatalError != null) {
+                    remaining.add(item)
+                    continue
+                }
+
+                try {
+                    when (item) {
+                        is OutboxItem.CatalogPush -> {
+                            val res = withTokenRefresh {
+                                transport.pushCatalog(
+                                    records = listOf(
+                                        CatalogRecordUpload(
+                                            recordId = item.recordId,
+                                            expectedSeq = item.expectedSeq,
+                                            payload = item.payload,
+                                            hlc = item.hlc,
+                                            deleted = item.deleted,
+                                        )
+                                    ),
+                                )
+                            }
+                            currentState = currentState.copy(
+                                vaultCursor = maxOf(currentState.vaultCursor, res.vaultSeq),
+                                lastSyncedAtMs = nowMs(),
+                            )
+                        }
+                        is OutboxItem.NoteUpdatePush -> {
+                            currentState = pushNoteOutboxItem(item, currentState)
+                        }
+                    }
+                } catch (e: SyncTransportException) {
+                    val statusCode = e.httpStatus
+                    if (e.isTransient || statusCode == 429 || (statusCode != null && statusCode >= 500)) {
+                        encounteredTransient = true
+                        val nextAttempts = item.attempts + 1
+                        val delay = e.retryAfterSeconds?.let { it * 1000L } ?: backoff.delayForAttempt(nextAttempts)
+                        remaining.add(item.withRetry(nextAttempts, nowMs() + delay))
+                    } else if (e.httpStatus == 409 && item is OutboxItem.NoteUpdatePush) {
+                        // Sequence conflict: pull remote updates, merge locally, and re-enqueue fresh diff!
+                        currentState = pullNoteLocked(item.noteId, currentState)
+                        val vaultKey = requireVaultKey()
+                        val localMerged = localStore.loadNoteRecords(item.noteId)
+                        val newBase = currentState.lastSyncedNotes[item.noteId]
+                        if (localMerged != null) {
+                            val freshDelta = NoteRecords.diff(newBase, localMerged)
+                            if (!freshDelta.isEmpty) {
+                                val wrapped = keyStore.loadWrappedNoteKey(item.noteId)
+                                val noteKey = wrapped?.let { SyncCrypto.unwrapNoteKey(vaultKey, item.noteId, it) }
+                                if (noteKey != null) {
+                                    val reEncrypted = SyncCrypto.encryptJsonString(noteKey, freshDelta.toJson(), aad = item.noteId)
+                                    val retryItem = item.copy(
+                                        updateId = generateId("upd"),
+                                        payload = reEncrypted,
+                                        expectedBaseSeq = currentState.noteCursors[item.noteId],
+                                    )
+                                    currentState = pushNoteOutboxItem(retryItem, currentState)
+                                }
+                            }
+                        }
+                    } else {
+                        fatalError = e
+                        remaining.add(item)
+                    }
+                } catch (e: Exception) {
+                    encounteredTransient = true
+                    val nextAttempts = item.attempts + 1
+                    val delay = backoff.delayForAttempt(nextAttempts)
+                    remaining.add(item.withRetry(nextAttempts, nowMs() + delay))
+                }
+            }
+
+            currentState = currentState.copy(outbox = remaining)
+            stateStore.save(currentState)
+
+            _status.value = when {
+                fatalError != null -> SyncStatus.Error(
+                    message = fatalError.message,
+                    code = fatalError.errorCode,
+                    recoverable = fatalError.httpStatus != 403 && fatalError.errorCode != "DEVICE_REVOKED",
+                )
+                encounteredTransient -> SyncStatus.Offline(pendingUpdates = remaining.size)
+                remaining.isEmpty() -> SyncStatus.UpToDate(currentState.lastSyncedAtMs.takeIf { it > 0 } ?: nowMs())
+                else -> SyncStatus.Offline(pendingUpdates = remaining.size)
+            }
+        }
+    }
+
+    private suspend fun pushNoteOutboxItem(
+        item: OutboxItem.NoteUpdatePush,
+        state: org.samesame.notes.sync.core.outbox.SyncStateSnapshot,
+    ): org.samesame.notes.sync.core.outbox.SyncStateSnapshot {
+        val res = withTokenRefresh {
+            transport.pushNoteUpdate(
+                noteId = item.noteId,
+                update = NoteUpdateUpload(
+                    updateId = item.updateId,
+                    expectedBaseSeq = item.expectedBaseSeq,
+                    payload = item.payload,
+                ),
+            )
+        }
+        val updatedCursors = state.noteCursors + (item.noteId to maxOf(state.noteCursors[item.noteId] ?: 0L, res.seq))
+        val localCurrent = localStore.loadNoteRecords(item.noteId)
+        val updatedSynced = if (localCurrent != null) {
+            state.lastSyncedNotes + (item.noteId to localCurrent)
+        } else {
+            state.lastSyncedNotes
+        }
+        return state.copy(
+            noteCursors = updatedCursors,
+            lastSyncedNotes = updatedSynced,
+            lastSyncedAtMs = nowMs(),
+        )
+    }
+
+    override suspend fun pullAll() {
+        syncMutex.withLock {
+            var state = stateStore.load()
+            _status.value = SyncStatus.Syncing(pendingUpdates = state.outbox.size)
+            try {
+                state = pullCatalogLocked(state)
+                val entries = localStore.listCatalogEntries()
+                for (entry in entries) {
+                    if (entry.deleted) {
+                        localStore.deleteNoteRecords(entry.recordId)
+                        state = state.copy(lastSyncedNotes = state.lastSyncedNotes - entry.recordId)
+                        continue
+                    }
+                    if (keyStore.loadWrappedNoteKey(entry.recordId) != null) {
+                        state = pullNoteLocked(entry.recordId, state)
+                    }
+                }
+                state = state.copy(lastSyncedAtMs = nowMs())
+                stateStore.save(state)
+                _status.value = if (state.outbox.isEmpty()) {
+                    SyncStatus.UpToDate(state.lastSyncedAtMs)
+                } else {
+                    SyncStatus.Syncing(pendingUpdates = state.outbox.size)
+                }
+            } catch (e: SyncTransportException) {
+                val statusCode = e.httpStatus
+                if (e.isTransient || (statusCode != null && statusCode >= 500)) {
+                    _status.value = SyncStatus.Offline(pendingUpdates = state.outbox.size)
+                } else {
+                    _status.value = SyncStatus.Error(
+                        message = e.message,
+                        code = e.errorCode,
+                        recoverable = e.httpStatus != 403 && e.errorCode != "DEVICE_REVOKED",
+                    )
+                }
+            } catch (e: Exception) {
+                _status.value = SyncStatus.Offline(pendingUpdates = state.outbox.size)
+            }
+        }
+    }
+
+    private suspend fun handleVaultEvent(event: VaultEvent) {
+        when (event) {
+            is VaultEvent.CatalogChanged -> pullAll()
+            is VaultEvent.NoteChanged -> {
+                syncMutex.withLock {
+                    var state = stateStore.load()
+                    try {
+                        if (keyStore.loadWrappedNoteKey(event.noteId) == null) {
+                            state = pullCatalogLocked(state)
+                        }
+                        if (keyStore.loadWrappedNoteKey(event.noteId) != null) {
+                            state = pullNoteLocked(event.noteId, state)
+                            state = state.copy(lastSyncedAtMs = nowMs())
+                            stateStore.save(state)
+                            if (state.outbox.isEmpty()) {
+                                _status.value = SyncStatus.UpToDate(state.lastSyncedAtMs)
+                            }
+                        }
+                    } catch (_: Exception) {
+                        // Event-triggered pull failure will be retried on next syncNow().
+                    }
+                }
+            }
+            is VaultEvent.VaultEpochChanged -> {
+                // Refresh session to pick up new vaultEpoch or detect revocation.
+                runCatching {
+                    val refreshed = transport.refreshSession()
+                    keyStore.saveSession(refreshed)
+                }.onFailure { err ->
+                    if (err is SyncTransportException && (err.httpStatus == 401 || err.httpStatus == 403)) {
+                        _status.value = SyncStatus.Error(
+                            message = err.message,
+                            code = err.errorCode,
+                            recoverable = false,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun pullCatalogLocked(
+        initialState: org.samesame.notes.sync.core.outbox.SyncStateSnapshot,
+    ): org.samesame.notes.sync.core.outbox.SyncStateSnapshot {
+        val vaultKey = requireVaultKey()
+        val catalogKey = SyncCrypto.deriveCatalogKey(vaultKey)
+        var state = initialState
+        var cursor = state.vaultCursor
+
+        while (true) {
+            val page = withTokenRefresh { transport.pullCatalog(cursor = cursor) }
+            for (rec in page.records) {
+                val decryptedJson = SyncCrypto.decryptJsonString(catalogKey, rec.payload, aad = rec.recordId)
+                val remoteEntry = json.decodeFromString(CatalogEntry.serializer(), decryptedJson)
+                val mergedEntry = remoteEntry.copy(deleted = remoteEntry.deleted || rec.deleted)
+                mergedEntry.wrappedNoteKey?.let { wrapped ->
+                    keyStore.saveWrappedNoteKey(mergedEntry.recordId, wrapped)
+                }
+                val existing = localStore.loadCatalogEntry(mergedEntry.recordId)
+                if (existing == null || mergedEntry.updatedAtMs >= existing.updatedAtMs || mergedEntry.deleted) {
+                    localStore.saveCatalogEntry(mergedEntry)
+                }
+                if (mergedEntry.deleted) {
+                    localStore.deleteNoteRecords(mergedEntry.recordId)
+                    state = state.copy(lastSyncedNotes = state.lastSyncedNotes - mergedEntry.recordId)
+                }
+            }
+            cursor = maxOf(cursor, page.nextCursor)
+            state = state.copy(vaultCursor = cursor)
+            if (!page.hasMore) break
+        }
+        return state
+    }
+
+    private suspend fun pullNoteLocked(
+        noteId: String,
+        initialState: org.samesame.notes.sync.core.outbox.SyncStateSnapshot,
+    ): org.samesame.notes.sync.core.outbox.SyncStateSnapshot {
+        val vaultKey = requireVaultKey()
+        val wrapped = keyStore.loadWrappedNoteKey(noteId) ?: return initialState
+        val noteKey = SyncCrypto.unwrapNoteKey(vaultKey, noteId, wrapped)
+
+        var state = initialState
+        var cursor = state.noteCursors[noteId] ?: 0L
+        var remoteAccumulated: NoteRecords? = state.lastSyncedNotes[noteId]
+        var receivedAny = false
+
+        while (true) {
+            val page = withTokenRefresh { transport.pullNoteUpdates(noteId = noteId, cursor = cursor) }
+            val remoteSnapshot = page.snapshot
+            if (remoteSnapshot != null) {
+                val snapJson = SyncCrypto.decryptJsonString(noteKey, remoteSnapshot.payload, aad = noteId)
+                val snap = NoteRecords.fromJson(snapJson)
+                remoteAccumulated = remoteAccumulated?.merge(snap) ?: snap
+                receivedAny = true
+            }
+            for (u in page.updates) {
+                val deltaJson = SyncCrypto.decryptJsonString(noteKey, u.payload, aad = noteId)
+                val delta = RecordChanges.fromJson(deltaJson)
+                remoteAccumulated = applyDeltaToSnapshot(remoteAccumulated, delta)
+                cursor = maxOf(cursor, u.seq)
+                receivedAny = true
+            }
+            cursor = maxOf(cursor, page.latestSeq)
+            if (!page.hasMore) break
+        }
+
+        if (!receivedAny || remoteAccumulated == null) {
+            return state.copy(noteCursors = state.noteCursors + (noteId to cursor))
+        }
+
+        val ancestor = state.lastSyncedNotes[noteId]
+        val localCurrent = localStore.loadNoteRecords(noteId)
+
+        val merged = if (localCurrent == null) {
+            remoteAccumulated
+        } else {
+            mergeWithThreeWayText(
+                noteId = noteId,
+                ancestor = ancestor,
+                local = localCurrent,
+                remote = remoteAccumulated,
+            )
+        }
+
+        localStore.saveNoteRecords(noteId, merged)
+        return state.copy(
+            noteCursors = state.noteCursors + (noteId to cursor),
+            lastSyncedNotes = state.lastSyncedNotes + (noteId to remoteAccumulated),
+        )
+    }
+
+    private suspend fun mergeWithThreeWayText(
+        noteId: String,
+        ancestor: NoteRecords?,
+        local: NoteRecords,
+        remote: NoteRecords,
+    ): NoteRecords {
+        val baseMerged = local.merge(remote)
+        val mergedTexts = LinkedHashMap<String, TextRecord>(baseMerged.texts.size)
+        val allTextIds = (local.texts.keys + remote.texts.keys).sorted()
+        for (textId in allTextIds) {
+            val localText = local.texts[textId]
+            val remoteText = remote.texts[textId]
+            when {
+                localText != null && remoteText != null -> {
+                    val outcome = TextThreeWayMerge.merge(
+                        base = ancestor?.texts?.get(textId),
+                        local = localText,
+                        remote = remoteText,
+                        mergedHlc = clock.tick(),
+                    )
+                    mergedTexts[textId] = outcome.merged
+                    if (outcome.hasConflict) {
+                        val conflict = ConflictCopy(
+                            originalNoteId = noteId,
+                            textId = textId,
+                            localJson = localText.richTextJson.value,
+                            remoteJson = remoteText.richTextJson.value,
+                            baseJson = ancestor?.texts?.get(textId)?.richTextJson?.value,
+                            createdAtMs = nowMs(),
+                        )
+                        localStore.saveConflictCopy(conflict)
+                        _conflicts.tryEmit(conflict)
+                    }
+                }
+                localText != null -> mergedTexts[textId] = localText
+                remoteText != null -> mergedTexts[textId] = remoteText
+            }
+        }
+        return baseMerged.copy(texts = mergedTexts)
+    }
+
+    private fun applyDeltaToSnapshot(current: NoteRecords?, delta: RecordChanges): NoteRecords {
+        if (current != null) return current.apply(delta)
+        val header = delta.header
+            ?: throw IllegalStateException("Cannot materialize note '${delta.noteId}' from delta without header")
+        return NoteRecords(
+            noteId = delta.noteId,
+            header = header,
+            pages = delta.pages,
+            strokes = delta.strokes,
+            objects = delta.objects,
+            texts = delta.texts,
+            inlineObjects = delta.inlineObjects,
+            recordings = delta.recordings,
+            opaque = delta.opaque,
+        )
+    }
+
+    private suspend fun getOrCreateNoteKey(vaultKey: ByteArray, noteId: String): Pair<ByteArray, Boolean> {
+        val existing = keyStore.loadWrappedNoteKey(noteId)
+        if (existing != null) {
+            return SyncCrypto.unwrapNoteKey(vaultKey, noteId, existing) to false
+        }
+        val freshKey = SyncCrypto.generateRandomKey()
+        val wrapped = SyncCrypto.wrapNoteKey(vaultKey, noteId, freshKey)
+        keyStore.saveWrappedNoteKey(noteId, wrapped)
+        return freshKey to true
+    }
+
+    private suspend fun createCatalogOutboxItem(vaultKey: ByteArray, entry: CatalogEntry): OutboxItem.CatalogPush {
+        val catalogKey = SyncCrypto.deriveCatalogKey(vaultKey)
+        val encoded = json.encodeToString(CatalogEntry.serializer(), entry)
+        val encrypted = SyncCrypto.encryptJsonString(catalogKey, encoded, aad = entry.recordId)
+        val hlc = formatHlc(clock.tick())
+        return OutboxItem.CatalogPush(
+            idempotencyKey = generateId("cat"),
+            recordId = entry.recordId,
+            payload = encrypted,
+            hlc = hlc,
+            deleted = entry.deleted,
+            attempts = 0,
+            nextRetryAtMs = 0L,
+            createdAtMs = nowMs(),
+        )
+    }
+
+    private suspend fun <T> withTokenRefresh(block: suspend () -> T): T {
+        return try {
+            block()
+        } catch (e: SyncTransportException) {
+            if (e.httpStatus == 401 && e.errorCode == "TOKEN_EXPIRED") {
+                val refreshed = transport.refreshSession()
+                keyStore.saveSession(refreshed)
+                block()
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private suspend fun requireVaultKey(): ByteArray =
+        keyStore.loadVaultKey() ?: throw IllegalStateException("Vault key is not initialized in KeyStore")
+
+    private fun formatHlc(hlc: Hlc): String {
+        val wall = hlc.wallMs.toString().padStart(16, '0')
+        val logical = hlc.logical.toString().padStart(4, '0')
+        return "$wall-$logical-${hlc.nodeId}"
+    }
+
+    private fun generateId(prefix: String): String =
+        "$prefix-${Encoding.toHex(CryptoPrimitives.randomBytes(12))}"
+}

@@ -51,6 +51,8 @@ dependencies {
     implementation(projects.feature.shareAndroid)
     implementation(projects.feature.textdocAndroid)
     implementation(projects.feature.widgets)
+    // Save sync: binds the sync:api interfaces (composition root, see sync/android).
+    implementation(projects.sync.android)
 
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.biometric)

@@ -5,12 +5,14 @@ import dagger.hilt.android.HiltAndroidApp
 import org.samesame.notes.core.data.StartupMaintenance
 import org.samesame.notes.feature.composer.voice.VoiceRecordingHub
 import org.samesame.notes.feature.widgets.WidgetUpdater
+import org.samesame.notes.sync.android.SyncCoordinator
 import javax.inject.Inject
 
 @HiltAndroidApp
 class SameSameApplication : Application() {
     @Inject lateinit var startup: StartupMaintenance
     @Inject lateinit var widgetUpdater: WidgetUpdater
+    @Inject lateinit var sync: SyncCoordinator
 
     override fun onCreate() {
         super.onCreate()
@@ -20,6 +22,9 @@ class SameSameApplication : Application() {
         widgetUpdater.ensureStarted()
         // Leftovers of earlier runs (share exports, decrypted working copies, orphaned recordings); off the main thread.
         startup.run { VoiceRecordingHub.discardOrphans(this, started) }
+        // Save sync (does nothing until Settings > Sync is set up): pull on start and whenever the app comes back.
+        sync.start()
+        registerActivityLifecycleCallbacks(ForegroundWatcher { sync.onForeground() })
     }
 
     /**

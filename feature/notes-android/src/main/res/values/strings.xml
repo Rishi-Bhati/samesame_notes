@@ -166,4 +166,6 @@
     <string name="feature_notes_drawer_markdown">Markdown notes</string>
     <string name="feature_notes_markdown_default_title">Markdown note %1$s</string>
     <string name="feature_notes_new_markdown_note">New Markdown note</string>
+    <string name="feature_notes_syncing">Syncing notes</string>
+    <string name="feature_notes_sync_error">Sync error</string>
 </resources>

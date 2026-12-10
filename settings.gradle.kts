@@ -69,8 +69,12 @@ include(":core:render-api")
 include(":core:render-skia")
 include(":core:render-android")
 
-// Cloud sync record model (cloud-and-web.md 5.2).
+// Cloud sync record model and engine (cloud-and-web.md 3, 4.3, 5).
 include(":sync:records")
+include(":sync:api")
+include(":sync:core")
+include(":sync:cloud")
+include(":sync:android")
 
 include(":feature:notes")
 include(":feature:notes-android")

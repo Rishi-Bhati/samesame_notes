@@ -328,6 +328,27 @@ export default {
         minClientVersion
       );
     }
+    if (method === "POST" && path === "/api/pair/session") {
+      return withVersionHeaders(
+        await forwardToDO(getVaultStub(env, accountId), request, "/internal/pair/session", {
+          "X-Account-Id": accountId,
+        }),
+        serverVersion,
+        minClientVersion
+      );
+    }
+    if (
+      (method === "GET" && /^\/api\/pair\/session\/[^/]+$/.test(path)) ||
+      (method === "POST" && /^\/api\/pair\/session\/[^/]+\/approve$/.test(path))
+    ) {
+      return withVersionHeaders(
+        await forwardToDO(getVaultStub(env, accountId), request, path.replace(/^\/api/, "/internal"), {
+          "X-Account-Id": accountId,
+        }),
+        serverVersion,
+        minClientVersion
+      );
+    }
     if (path === "/api/devices" || path.startsWith("/api/devices/")) {
       const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
       return withVersionHeaders(

@@ -8,6 +8,8 @@ export type BlobStoreKind = "sqlite" | "r2";
 
 export type SharePermission = "view" | "edit";
 
+export type PairSessionStatus = "pending" | "approved" | "expired" | "claimed";
+
 export interface HealthResponse {
   ok: boolean;
   service: string;
@@ -57,6 +59,51 @@ export interface PairCompleteResponse {
   expiresAt: number;
   vaultEpoch: number;
   serverTime: number;
+}
+
+export interface PairSessionCreateRequest {
+  browserPublicKey: string;
+  deviceName: string;
+  platform: Platform;
+  ttlSeconds?: number;
+}
+
+export interface PairSessionCreateResponse {
+  sessionId: string;
+  pollToken: string;
+  expiresAt: number;
+  serverTime: number;
+}
+
+export interface PairSessionApproveRequest {
+  phonePublicKey: string;
+  encryptedVaultKey: string;
+  vaultKeyNonce: string;
+}
+
+export interface PairSessionApproveResponse {
+  ok: boolean;
+  sessionId: string;
+  deviceId: string;
+  deviceName: string;
+  platform: Platform;
+  approvedAt: number;
+}
+
+export interface PairSessionPollResponse {
+  sessionId: string;
+  status: PairSessionStatus;
+  expiresAt: number;
+  phonePublicKey?: string;
+  encryptedVaultKey?: string;
+  vaultKeyNonce?: string;
+  accountId?: string;
+  deviceId?: string;
+  deviceToken?: string;
+  refreshToken?: string;
+  tokenExpiresAt?: number;
+  vaultEpoch?: number;
+  serverTime?: number;
 }
 
 export interface AuthRefreshRequest {

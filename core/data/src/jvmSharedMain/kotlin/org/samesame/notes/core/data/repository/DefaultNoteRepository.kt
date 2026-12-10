@@ -76,6 +76,8 @@ class DefaultNoteRepository @Inject constructor(
     private val pdfPages: org.samesame.notes.core.data.pdf.PdfPageSourceFactory = PlatformDefaults.pdfPages,
     /** Reads PDF page text for search (Android: PdfBox); the platform's default unless the root binds another. */
     pdfText: org.samesame.notes.core.data.pdf.PdfPageTextReader = PlatformDefaults.pdfText,
+    /** Notes open in an editor (sync waits for them to close); a private registry unless the root shares one. */
+    internal val editorSessions: EditorSessions = EditorSessions(),
 ) : NoteRepository {
 
     /** PDF page text in `note_search.body` (0.5.0 phase 4.3), cached by media hash across saves. */
@@ -289,6 +291,7 @@ class DefaultNoteRepository @Inject constructor(
 
     override suspend fun openContent(id: NoteId): NoteDocument = lockFor(id.value).withLock {
         val row = noteDao.get(id.value)
+        editorSessions.opened(id.value)
         noteDao.markOpened(id.value, clock.now())
         val (doc, legacyViewState) = documents.readDocumentWithLegacyViewState(
             id.value, titleFromDb = row?.title.orEmpty(),
@@ -320,8 +323,12 @@ class DefaultNoteRepository @Inject constructor(
     override suspend fun flushToContainer(id: NoteId, close: Boolean) =
         lockFor(id.value).withLock {
             // A note deleted meanwhile (e.g. an empty composer that just closed) must not be packed again.
-            if (noteDao.get(id.value) == null) return@withLock
-            documents.flush(id.value, close)
+            try {
+                if (noteDao.get(id.value) == null) return@withLock
+                documents.flush(id.value, close)
+            } finally {
+                if (close) editorSessions.closed(id.value)
+            }
         }
 
     override suspend fun exportNote(id: NoteId, out: java.io.OutputStream) =

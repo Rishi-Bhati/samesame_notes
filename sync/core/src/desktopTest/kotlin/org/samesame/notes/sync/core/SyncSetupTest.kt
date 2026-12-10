@@ -1,0 +1,280 @@
+package org.samesame.notes.sync.core
+
+import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertThrows
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.samesame.notes.sync.api.AuthSession
+import org.samesame.notes.sync.api.BlobUploadResult
+import org.samesame.notes.sync.api.BrowserPairingApproval
+import org.samesame.notes.sync.api.CatalogPullResult
+import org.samesame.notes.sync.api.CatalogPushResult
+import org.samesame.notes.sync.api.CatalogRecordUpload
+import org.samesame.notes.sync.api.ConflictCopy
+import org.samesame.notes.sync.api.DeviceInfo
+import org.samesame.notes.sync.api.EncryptedPayload
+import org.samesame.notes.sync.api.KeyStore
+import org.samesame.notes.sync.api.NotePullResult
+import org.samesame.notes.sync.api.NoteUpdatePushResult
+import org.samesame.notes.sync.api.NoteUpdateUpload
+import org.samesame.notes.sync.api.PairingCode
+import org.samesame.notes.sync.api.SnapshotUploadResult
+import org.samesame.notes.sync.api.SyncEngine
+import org.samesame.notes.sync.api.SyncPlatform
+import org.samesame.notes.sync.api.SyncSetupError
+import org.samesame.notes.sync.api.SyncSetupException
+import org.samesame.notes.sync.api.SyncStatus
+import org.samesame.notes.sync.api.SyncTransport
+import org.samesame.notes.sync.api.SyncTransportFactory
+import org.samesame.notes.sync.api.VaultEvent
+import org.samesame.notes.sync.api.WrappedKey
+import org.samesame.notes.sync.core.crypto.CryptoPrimitives
+import org.samesame.notes.sync.core.crypto.Encoding
+import org.samesame.notes.sync.core.crypto.RecoveryCode
+import org.samesame.notes.sync.core.crypto.SyncCrypto
+import org.samesame.notes.sync.core.outbox.InMemorySyncStateStore
+import org.samesame.notes.sync.core.pairing.PairingCrypto
+import org.samesame.notes.sync.core.pairing.PairingQrPayload
+import org.samesame.notes.sync.core.setup.DefaultSyncController
+import org.samesame.notes.sync.core.setup.InMemorySyncSettingsStore
+import org.samesame.notes.sync.core.setup.PairingInvite
+import org.samesame.notes.sync.core.setup.SealedFileKeyStore
+import org.samesame.notes.sync.core.setup.SecretSealer
+import org.samesame.notes.sync.records.NoteRecords
+import java.io.File
+
+class SyncSetupTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private class FakeSealer(private val mask: Byte = 0x5A) : SecretSealer {
+        override fun seal(plain: ByteArray): ByteArray = ByteArray(plain.size + 4) { i ->
+            if (i < 4) MAGIC[i] else (plain[i - 4].toInt() xor mask.toInt()).toByte()
+        }
+
+        override fun open(sealed: ByteArray): ByteArray {
+            require(sealed.size >= 4 && sealed.copyOfRange(0, 4).contentEquals(MAGIC)) { "Invalid sealed blob" }
+            return ByteArray(sealed.size - 4) { i -> (sealed[i + 4].toInt() xor mask.toInt()).toByte() }
+        }
+
+        private companion object {
+            val MAGIC = byteArrayOf(0x53, 0x53, 0x4B, 0x31)
+        }
+    }
+
+    @Test
+    fun sealedFileKeyStoreRoundTripAndCorruptRecovery() = runBlocking {
+        val file = File(tmp.root, "keys.bin")
+        val sealer = FakeSealer()
+        val store = SealedFileKeyStore(file, sealer)
+
+        val vaultKey = SyncCrypto.generateRandomKey()
+        val session = AuthSession(
+            serverUrl = "https://sync.example.com",
+            accountId = "acct-1",
+            deviceId = "dev-1",
+            deviceToken = "tok-1",
+            refreshToken = "ref-1",
+            expiresAtMs = 999_999L,
+            vaultEpoch = 1L,
+        )
+        val wrapped = WrappedKey(ciphertext = "ct", nonce = "iv")
+
+        store.saveVaultKey(vaultKey)
+        store.saveSession(session)
+        store.saveWrappedNoteKey("note-1", wrapped)
+
+        // Raw file on disk must be sealed (not plaintext JSON containing the token).
+        assertThat(file.readBytes().decodeToString()).doesNotContain("tok-1")
+
+        // Reload in a fresh instance with the same sealer.
+        val reloaded = SealedFileKeyStore(file, sealer)
+        assertThat(reloaded.loadVaultKey()).isEqualTo(vaultKey)
+        assertThat(reloaded.loadSession()).isEqualTo(session)
+        assertThat(reloaded.loadWrappedNoteKey("note-1")).isEqualTo(wrapped)
+
+        // Different device key (e.g. after restore to another phone) reads cleanly as empty.
+        val wrongKeyStore = SealedFileKeyStore(file, FakeSealer(mask = 0x33))
+        assertThat(wrongKeyStore.loadVaultKey()).isNull()
+        assertThat(wrongKeyStore.loadSession()).isNull()
+
+        reloaded.clearAll()
+        assertThat(file.exists()).isFalse()
+    }
+
+    @Test
+    fun pairingInviteRoundTripAndValidation() {
+        val key = SyncCrypto.generateRandomKey()
+        val invite = PairingInvite(
+            serverUrl = "https://samesame-dev.rishibhati.in",
+            accountId = "v0123456789abcdef",
+            code = "ABCD-1234",
+            vaultKey = key,
+        )
+        val encoded = invite.encode()
+        assertThat(encoded).startsWith(PairingInvite.PREFIX)
+        assertThat(PairingInvite.decode(encoded)).isEqualTo(invite)
+        assertThat(PairingInvite.decode("not-a-pairing-uri")).isNull()
+        assertThat(PairingInvite.decode("samesame-pair:1?s=ftp://bad&a=v1&c=1234&k=short")).isNull()
+    }
+
+    private class FakeTransport(
+        private val serverUrl: String,
+        private val accountId: String,
+        private val keyStore: KeyStore,
+    ) : SyncTransport {
+        override val events: Flow<VaultEvent> = MutableSharedFlow()
+        override val isConnected: StateFlow<Boolean> = MutableStateFlow(true)
+
+        var lastApprovedSessionId: String? = null
+        var lastPhonePublicKey: String? = null
+        var lastEncryptedVaultKey: String? = null
+        var lastVaultKeyNonce: String? = null
+
+        override suspend fun connect() = Unit
+        override suspend fun disconnect() = Unit
+        override suspend fun bootstrap(setupCode: String, deviceName: String, platform: SyncPlatform): AuthSession {
+            val session = AuthSession(serverUrl, accountId, "dev-owner", "tok", "ref", 999_999L, 1L)
+            keyStore.saveSession(session)
+            return session
+        }
+
+        override suspend fun createPairingCode(ttlSeconds: Long): PairingCode = PairingCode("PAIR-9999", 999_999L)
+        override suspend fun pairWithCode(code: String, deviceName: String, platform: SyncPlatform): AuthSession = error("unused")
+        override suspend fun refreshSession(): AuthSession = error("unused")
+        override suspend fun listDevices(): List<DeviceInfo> = listOf(
+            DeviceInfo("dev-owner", "Phone", SyncPlatform.ANDROID, 100L, 200L),
+        )
+        override suspend fun revokeDevice(deviceId: String): Long = 1L
+        override suspend fun pushCatalog(records: List<CatalogRecordUpload>, expectedVaultSeq: Long?): CatalogPushResult = error("unused")
+        override suspend fun pullCatalog(cursor: Long, limit: Int): CatalogPullResult =
+            CatalogPullResult(cursor = cursor, nextCursor = cursor, hasMore = false, vaultSeq = 0L, records = emptyList())
+        override suspend fun pushNoteUpdate(noteId: String, update: NoteUpdateUpload): NoteUpdatePushResult = error("unused")
+        override suspend fun pullNoteUpdates(noteId: String, cursor: Long, limit: Int): NotePullResult =
+            NotePullResult(noteId = noteId, cursor = cursor, latestSeq = 0L, updates = emptyList(), hasMore = false)
+        override suspend fun uploadSnapshot(noteId: String, snapshotId: String, coversSeq: Long, payload: EncryptedPayload): SnapshotUploadResult = error("unused")
+        override suspend fun uploadBlob(noteId: String, blobId: String, encryptedBytes: ByteArray, chunkSize: Int): BlobUploadResult = error("unused")
+        override suspend fun downloadBlob(blobId: String): ByteArray = error("unused")
+
+        override suspend fun approvePairingSession(
+            sessionId: String,
+            phonePublicKey: String,
+            encryptedVaultKey: String,
+            vaultKeyNonce: String,
+        ): BrowserPairingApproval {
+            lastApprovedSessionId = sessionId
+            lastPhonePublicKey = phonePublicKey
+            lastEncryptedVaultKey = encryptedVaultKey
+            lastVaultKeyNonce = vaultKeyNonce
+            return BrowserPairingApproval(sessionId, "dev-web-1", "Chrome on Linux", SyncPlatform.WEB, 500L)
+        }
+    }
+
+    private class NoOpEngine : SyncEngine {
+        override val status: StateFlow<SyncStatus> = MutableStateFlow(SyncStatus.UpToDate(1_000L))
+        override val conflicts: Flow<ConflictCopy> = MutableSharedFlow()
+        override suspend fun start() = Unit
+        override suspend fun stop() = Unit
+        override suspend fun syncNow() = Unit
+        override suspend fun pullAll() = Unit
+        override suspend fun flushOutbox() = Unit
+        override suspend fun enqueueCatalogChange(entry: org.samesame.notes.sync.api.CatalogEntry) = Unit
+        override suspend fun enqueueNoteChange(noteId: String, updated: NoteRecords) = Unit
+        override suspend fun uploadBlob(noteId: String, plaintext: ByteArray): String = "b1"
+        override suspend fun downloadBlob(noteId: String, blobId: String): ByteArray = ByteArray(0)
+    }
+
+    @Test
+    fun defaultSyncControllerCreateVaultRecoveryAndBrowserPairing() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val keyStore = InMemoryKeyStore()
+            val settingsStore = InMemorySyncSettingsStore()
+            val stateStore = InMemorySyncStateStore()
+            var createdTransport: FakeTransport? = null
+            val factory = SyncTransportFactory { url, acct, ks ->
+                FakeTransport(url, acct, ks).also { createdTransport = it }
+            }
+            val controller = DefaultSyncController(
+                keyStore = keyStore,
+                settingsStore = settingsStore,
+                stateStore = stateStore,
+                transportFactory = factory,
+                engineFactory = { NoOpEngine() },
+                platform = SyncPlatform.ANDROID,
+                scope = scope,
+                defaultServerUrl = "https://samesame-dev.rishibhati.in",
+            )
+
+            val words = controller.createVault("https://samesame-dev.rishibhati.in", "SETUP-1", "Pixel")
+            assertThat(words).hasSize(24)
+            assertThat(controller.setup.value.enabled).isTrue()
+            assertThat(controller.setup.value.recoveryKitConfirmed).isFalse()
+            assertThat(controller.pendingRecoveryWords()).isEqualTo(words)
+
+            controller.confirmRecoveryKit()
+            assertThat(controller.setup.value.recoveryKitConfirmed).isTrue()
+            assertThat(controller.pendingRecoveryWords()).isNull()
+
+            // Browser pairing QR approval
+            val browserKp = CryptoPrimitives.generateEcdhP256KeyPair()
+            val accountId = controller.setup.value.accountId!!
+            val qrUri = PairingQrPayload(
+                serverUrl = "https://samesame-dev.rishibhati.in",
+                accountId = accountId,
+                sessionId = "ps_browser_42",
+                browserPublicKey = Encoding.toBase64Url(browserKp.publicKey),
+            ).toUri()
+
+            val approval = controller.approveBrowserPairing(qrUri)
+            assertThat(approval.deviceName).isEqualTo("Chrome on Linux")
+            val t = createdTransport!!
+            assertThat(t.lastApprovedSessionId).isEqualTo("ps_browser_42")
+
+            val recoveredVaultKey = PairingCrypto.decryptVaultKeyFromPhone(
+                sessionId = "ps_browser_42",
+                browserKeyPair = browserKp,
+                phonePublicKey = t.lastPhonePublicKey!!,
+                encryptedVaultKey = t.lastEncryptedVaultKey!!,
+                vaultKeyNonce = t.lastVaultKeyNonce!!,
+            )
+            assertThat(RecoveryCode.encode(recoveredVaultKey)).isEqualTo(words)
+
+            // Wrong vault QR is rejected
+            val wrongVaultUri = PairingQrPayload(
+                serverUrl = "https://samesame-dev.rishibhati.in",
+                accountId = "other-vault",
+                sessionId = "ps_wrong",
+                browserPublicKey = Encoding.toBase64Url(browserKp.publicKey),
+            ).toUri()
+            val wrongEx = assertThrows(SyncSetupException::class.java) {
+                runBlocking { controller.approveBrowserPairing(wrongVaultUri) }
+            }
+            assertThat(wrongEx.error).isEqualTo(SyncSetupError.WrongVault)
+
+            // Invalid QR is rejected
+            val badEx = assertThrows(SyncSetupException::class.java) {
+                runBlocking { controller.approveBrowserPairing("https://example.com") }
+            }
+            assertThat(badEx.error).isEqualTo(SyncSetupError.InvalidInvite)
+
+            // Turn off clears everything
+            controller.turnOff()
+            assertThat(controller.setup.value.enabled).isFalse()
+            assertThat(keyStore.loadVaultKey()).isNull()
+            assertThat(keyStore.loadSession()).isNull()
+        } finally {
+            scope.cancel()
+        }
+    }
+}

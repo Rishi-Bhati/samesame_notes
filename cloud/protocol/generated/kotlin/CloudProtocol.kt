@@ -28,6 +28,14 @@ enum class SharePermission {
 }
 
 @Serializable
+enum class PairSessionStatus {
+    @SerialName("pending") PENDING,
+    @SerialName("approved") APPROVED,
+    @SerialName("expired") EXPIRED,
+    @SerialName("claimed") CLAIMED,
+}
+
+@Serializable
 data class HealthResponse(
     val ok: Boolean,
     val service: String,
@@ -83,6 +91,56 @@ data class PairCompleteResponse(
     val expiresAt: Long,
     val vaultEpoch: Long,
     val serverTime: Long
+)
+
+@Serializable
+data class PairSessionCreateRequest(
+    val browserPublicKey: String,
+    val deviceName: String,
+    val platform: Platform,
+    val ttlSeconds: Long? = null
+)
+
+@Serializable
+data class PairSessionCreateResponse(
+    val sessionId: String,
+    val pollToken: String,
+    val expiresAt: Long,
+    val serverTime: Long
+)
+
+@Serializable
+data class PairSessionApproveRequest(
+    val phonePublicKey: String,
+    val encryptedVaultKey: String,
+    val vaultKeyNonce: String
+)
+
+@Serializable
+data class PairSessionApproveResponse(
+    val ok: Boolean,
+    val sessionId: String,
+    val deviceId: String,
+    val deviceName: String,
+    val platform: Platform,
+    val approvedAt: Long
+)
+
+@Serializable
+data class PairSessionPollResponse(
+    val sessionId: String,
+    val status: PairSessionStatus,
+    val expiresAt: Long,
+    val phonePublicKey: String? = null,
+    val encryptedVaultKey: String? = null,
+    val vaultKeyNonce: String? = null,
+    val accountId: String? = null,
+    val deviceId: String? = null,
+    val deviceToken: String? = null,
+    val refreshToken: String? = null,
+    val tokenExpiresAt: Long? = null,
+    val vaultEpoch: Long? = null,
+    val serverTime: Long? = null
 )
 
 @Serializable
