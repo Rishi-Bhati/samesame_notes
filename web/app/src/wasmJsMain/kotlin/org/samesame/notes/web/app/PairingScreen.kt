@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -25,6 +26,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +43,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.await
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.samesame.notes.sync.api.AuthSession
 import org.samesame.notes.sync.cloud.SameSameCloudTransport
@@ -50,10 +54,36 @@ import org.samesame.notes.sync.core.pairing.BrowserPasskeyPrfUnlock
 import org.samesame.notes.sync.core.pairing.PendingBrowserPairing
 import org.samesame.notes.sync.core.storage.BrowserIndexedDbKeyStore
 import kotlin.js.ExperimentalWasmJsInterop
+import kotlin.js.JsAny
+import kotlin.js.Promise
 
 private fun browserOrigin(): String = js("globalThis.location ? globalThis.location.origin : 'https://notes.rishibhati.in'")
 private fun browserHostname(): String = js("globalThis.location ? globalThis.location.hostname : 'notes.rishibhati.in'")
 private fun browserUserAgent(): String = js("globalThis.navigator ? globalThis.navigator.userAgent : 'Web Browser'")
+
+private fun jsSetWindowPairingLink(link: String): Unit = js(
+    """(() => {
+      if (typeof window !== 'undefined') window.samesamePairingLink = link;
+      else globalThis.samesamePairingLink = link;
+    })()""",
+)
+
+private fun jsClearWindowPairingLink(): Unit = js(
+    """(() => {
+      if (typeof window !== 'undefined') delete window.samesamePairingLink;
+      else delete globalThis.samesamePairingLink;
+    })()""",
+)
+
+private fun jsCopyToClipboard(text: String): Promise<JsAny?> = js(
+    """(async () => {
+      if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+      return false;
+    })()""",
+)
 
 private sealed interface PairingUiState {
     data object Idle : PairingUiState
@@ -83,6 +113,23 @@ fun PairingScreen(
     var hasPasskey by remember { mutableStateOf(false) }
     var uiState by remember { mutableStateOf<PairingUiState>(PairingUiState.Idle) }
     var pollJob by remember { mutableStateOf<Job?>(null) }
+    var linkCopied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uiState) {
+        val current = uiState
+        if (current is PairingUiState.ShowingQr) {
+            jsSetWindowPairingLink(current.pending.qrUri)
+        } else {
+            linkCopied = false
+            jsClearWindowPairingLink()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            jsClearWindowPairingLink()
+        }
+    }
 
     LaunchedEffect(Unit) {
         passkeySupported = passkeyUnlock.isSupported()
@@ -127,8 +174,8 @@ fun PairingScreen(
             }
 
             Text(
-                "On your phone, open Settings > Sync > Add device and scan this QR code. Your vault key is " +
-                    "encrypted end-to-end to this browser's ephemeral key.",
+                "On your phone, open Settings > Sync > Pair a browser and scan this QR code or paste the pairing link. " +
+                    "Your vault key is encrypted end-to-end to this browser's ephemeral key.",
                 fontSize = 13.sp,
                 color = Color(0xFF5A5A5A),
             )
@@ -249,16 +296,54 @@ fun PairingScreen(
                     ) {
                         QrCodeCanvas(state.matrix, Modifier.size(220.dp))
                         Text("Waiting for phone approval...", fontSize = 13.sp, color = Color(0xFF5A5A5A))
-                        Text(
-                            state.pending.qrUri,
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = Color(0xFF7A7A7A),
-                        )
-                        OutlinedButton(onClick = {
-                            pollJob?.cancel()
-                            uiState = PairingUiState.Idle
-                        }) { Text("Cancel", fontSize = 12.sp) }
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFFF6F6F6), RoundedCornerShape(8.dp))
+                                .border(1.dp, Color(0xFFE3E3E3), RoundedCornerShape(8.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                "No camera? Copy this pairing link on your phone:",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFF5A5A5A),
+                            )
+                            SelectionContainer {
+                                Text(
+                                    state.pending.qrUri,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = Color(0xFF1B1B1B),
+                                )
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        runCatching { jsCopyToClipboard(state.pending.qrUri).await<JsAny?>() }
+                                            .onSuccess {
+                                                linkCopied = true
+                                                delay(2_000L)
+                                                linkCopied = false
+                                            }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B1B1B)),
+                                shape = RoundedCornerShape(20.dp),
+                            ) {
+                                Text(if (linkCopied) "Copied!" else "Copy link", fontSize = 12.sp)
+                            }
+                            OutlinedButton(onClick = {
+                                pollJob?.cancel()
+                                uiState = PairingUiState.Idle
+                            }) { Text("Cancel", fontSize = 12.sp) }
+                        }
                     }
                 }
 
