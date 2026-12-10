@@ -1,0 +1,95 @@
+package org.samesame.notes.sync.api
+
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * What the Settings > Sync screen shows about this device's sync setup (not the live sync progress, see [SyncStatus]).
+ */
+data class SyncSetup(
+    /** True when this device holds a session and the vault key, so it syncs. */
+    val enabled: Boolean = false,
+    /** The cloud this device uses (or will use when set up). */
+    val serverUrl: String = "",
+    /** The vault (account) on that cloud; null before set up. */
+    val accountId: String? = null,
+    /** This device's id on the vault; null before set up. */
+    val deviceId: String? = null,
+    /** False right after a new vault was made, until the user confirmed that the recovery words are saved. */
+    val recoveryKitConfirmed: Boolean = true,
+)
+
+/** A one-time invitation for another device, shown as a QR code plus a code to type. */
+data class PairingInviteInfo(
+    /** The QR payload: server, vault, code and the vault key. Whoever has it can join the vault until it expires. */
+    val payload: String,
+    val serverUrl: String,
+    val accountId: String,
+    val code: String,
+    val expiresAtMs: Long,
+)
+
+/** Why setting up or joining failed, in terms the screen can explain. */
+enum class SyncSetupError {
+    /** The server can't be reached (offline, wrong address). */
+    Network,
+    /** Setup code wrong or already used. */
+    SetupCode,
+    /** Pairing code wrong, used or expired. */
+    PairingCode,
+    /** The recovery words are not a valid recovery code (typo, missing word). */
+    RecoveryWords,
+    /** The words are valid but don't open this vault. */
+    WrongVault,
+    /** Not a SameSame pairing QR. */
+    InvalidInvite,
+    /** Anything else (server error, bad response). */
+    Other,
+}
+
+class SyncSetupException(val error: SyncSetupError, message: String, cause: Throwable? = null) :
+    Exception(message, cause)
+
+/**
+ * UI-facing control of save sync on one device: set up a new vault, join one, recovery kit, devices, sync now, off.
+ * Screens depend on this interface only; the implementation and its transport are picked by the composition root.
+ * Failures of the set-up calls throw [SyncSetupException].
+ */
+interface SyncController {
+    val setup: StateFlow<SyncSetup>
+    val status: StateFlow<SyncStatus>
+
+    /** Starts syncing if this device is set up (app start). Safe to call more than once. */
+    suspend fun start()
+
+    /** Makes a new vault on [serverUrl] with the server's one-time [setupCode]; returns the 24 recovery words. */
+    suspend fun createVault(serverUrl: String, setupCode: String, deviceName: String): List<String>
+
+    /** The recovery words, only until [confirmRecoveryKit] (afterwards null: they are shown once). */
+    suspend fun pendingRecoveryWords(): List<String>?
+
+    suspend fun confirmRecoveryKit()
+
+    /** Joins the vault of a scanned pairing QR. */
+    suspend fun joinWithInvite(payload: String, deviceName: String)
+
+    /** Joins with a typed pairing code; the vault key comes from the 24 [recoveryWords]. */
+    suspend fun joinWithCode(serverUrl: String, accountId: String, code: String, recoveryWords: String, deviceName: String)
+
+    /** A new invitation for another device (valid a few minutes). */
+    suspend fun createInvite(): PairingInviteInfo
+
+    suspend fun listDevices(): List<DeviceInfo>
+
+    suspend fun removeDevice(deviceId: String)
+
+    /** Pull then push now. Never throws: problems end up in [status]. */
+    suspend fun syncNow()
+
+    /** Stops syncing and forgets the session and keys on this device. Local notes stay. */
+    suspend fun turnOff()
+}
+
+/** Makes a [SyncTransport] for a server address and vault; one implementation per backend (SameSame Cloud, ...). */
+fun interface SyncTransportFactory {
+    fun create(serverUrl: String, accountId: String, keyStore: KeyStore): SyncTransport
+}

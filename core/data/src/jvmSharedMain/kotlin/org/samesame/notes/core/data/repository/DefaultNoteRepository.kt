@@ -74,6 +74,8 @@ class DefaultNoteRepository @Inject constructor(
     private val previewRenderer: org.samesame.notes.core.export.NotePreviewRenderer = PlatformDefaults.previewRenderer,
     /** Opens PDFs for "Import PDF" (Android: `PdfRenderer`); the platform's default unless the root binds another. */
     private val pdfPages: org.samesame.notes.core.data.pdf.PdfPageSourceFactory = PlatformDefaults.pdfPages,
+    /** Notes open in an editor (sync waits for them to close); a private registry unless the root shares one. */
+    internal val editorSessions: EditorSessions = EditorSessions(),
 ) : NoteRepository {
 
     override fun isOnWidget(ids: List<NoteId>): Boolean = widgetPins != null && ids.any { widgetPins.isPinned(it) }
@@ -269,6 +271,7 @@ class DefaultNoteRepository @Inject constructor(
 
     override suspend fun openContent(id: NoteId): NoteDocument = lockFor(id.value).withLock {
         val row = noteDao.get(id.value)
+        editorSessions.opened(id.value)
         noteDao.markOpened(id.value, clock.now())
         val (doc, legacyViewState) = documents.readDocumentWithLegacyViewState(
             id.value, titleFromDb = row?.title.orEmpty(),
@@ -300,8 +303,12 @@ class DefaultNoteRepository @Inject constructor(
     override suspend fun flushToContainer(id: NoteId, close: Boolean) =
         lockFor(id.value).withLock {
             // A note deleted meanwhile (e.g. an empty composer that just closed) must not be packed again.
-            if (noteDao.get(id.value) == null) return@withLock
-            documents.flush(id.value, close)
+            try {
+                if (noteDao.get(id.value) == null) return@withLock
+                documents.flush(id.value, close)
+            } finally {
+                if (close) editorSessions.closed(id.value)
+            }
         }
 
     override suspend fun exportNote(id: NoteId, out: java.io.OutputStream) =
