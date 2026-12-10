@@ -63,6 +63,13 @@ fun SameSameNavDisplay(
                     onOpenNote = { note -> context.startActivity(ComposerActivity.intent(context, note.value)) },
                     onOpenSettings = { backStack.add(SettingsKey) },
                     onOpenFiles = { backStack.add(FilesKey) },
+                    filesPage = { close, onAtRootChange ->
+                        FilesRoute(
+                            onBack = close,
+                            onOpenNote = { id -> context.startActivity(ComposerActivity.intent(context, id.value)) },
+                            onAtRootChange = onAtRootChange,
+                        )
+                    },
                 )
             }
             entry<FilesKey> {

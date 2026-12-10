@@ -37,9 +37,11 @@ fun FilesRoute(
     onBack: () -> Unit,
     onOpenNote: (NoteId) -> Unit,
     initialTarget: FilesTarget? = null,
+    /** True while the main list shows with nothing selected, so a host may let a swipe close the screen. */
+    onAtRootChange: (Boolean) -> Unit = {},
     viewModel: FilesViewModel = hiltViewModel(),
 ) = org.samesame.notes.core.designsystem.theme.FontSectionScope(org.samesame.notes.core.model.FontSection.Files) {
-    FilesRouteContent(onBack, onOpenNote, initialTarget, viewModel)
+    FilesRouteContent(onBack, onOpenNote, initialTarget, onAtRootChange, viewModel)
 }
 
 @Composable
@@ -47,6 +49,7 @@ private fun FilesRouteContent(
     onBack: () -> Unit,
     onOpenNote: (NoteId) -> Unit,
     initialTarget: FilesTarget?,
+    onAtRootChange: (Boolean) -> Unit,
     viewModel: FilesViewModel,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -61,6 +64,8 @@ private fun FilesRouteContent(
             if (initialTarget is FilesTarget.File) viewModel.reveal(initialTarget.id)
         }
     }
+    val atRoot = page == FilesPage.Files && !state.selecting
+    LaunchedEffect(atRoot) { onAtRootChange(atRoot) }
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     val resources = androidx.compose.ui.platform.LocalResources.current
