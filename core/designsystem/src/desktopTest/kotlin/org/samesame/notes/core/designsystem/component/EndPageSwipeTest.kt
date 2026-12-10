@@ -54,10 +54,11 @@ class EndPageSwipeTest {
         assertThat(EndPageSwipe.settleOpen(0.9f, velocityX = 900f, cancelled = false, opening = false)).isFalse()
         assertThat(EndPageSwipe.settleOpen(0.49f, velocityX = 0f, cancelled = false, opening = true)).isFalse()
         assertThat(EndPageSwipe.settleOpen(0.51f, velocityX = 0f, cancelled = false, opening = true)).isTrue()
-        // Closing: past halfway (or flung to the end) closes, a fling back towards the start keeps it open.
-        assertThat(EndPageSwipe.settleOpen(0.51f, velocityX = 0f, cancelled = false, opening = false)).isFalse()
-        assertThat(EndPageSwipe.settleOpen(0.49f, velocityX = 0f, cancelled = false, opening = false)).isTrue()
+        // Closing: the same rule, so letting go past halfway (or flung back to the start) keeps it open.
+        assertThat(EndPageSwipe.settleOpen(0.51f, velocityX = 0f, cancelled = false, opening = false)).isTrue()
+        assertThat(EndPageSwipe.settleOpen(0.49f, velocityX = 0f, cancelled = false, opening = false)).isFalse()
         assertThat(EndPageSwipe.settleOpen(0.9f, velocityX = -900f, cancelled = false, opening = false)).isTrue()
+        assertThat(EndPageSwipe.settleOpen(0.1f, velocityX = 900f, cancelled = false, opening = false)).isFalse()
     }
 
     @Test fun aCancelledDragGoesBack() {

@@ -147,6 +147,7 @@ private suspend fun PointerInputScope.detectPageSwipe(
     val input = this
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
+        System.err.println("DBG-SWIPE down ${down.position} opening=$opening start=${input.canStart(down.position.x)}")
         if (!input.canStart(down.position.x)) return@awaitEachGesture
         // Distance is summed from per-event changes: the content under the finger moves while it is dragged.
         val velocity = VelocityTracker()
@@ -161,8 +162,12 @@ private suspend fun PointerInputScope.detectPageSwipe(
         // drawer's, so we leave it untouched. A child that consumed the movement (a vertical scroll) wins.
         while (true) {
             val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
-            if (!change.pressed || change.isConsumed || !allowed()) return@awaitEachGesture
+            if (!change.pressed || change.isConsumed || !allowed()) {
+                System.err.println("DBG-SWIPE bail wait pressed=${change.pressed} consumed=${change.isConsumed} allowed=${allowed()} travel=$travelled")
+                return@awaitEachGesture
+            }
             track(change)
+            System.err.println("DBG-SWIPE wait travel=$travelled slop=${viewConfiguration.touchSlop}")
             when (EndPageSwipe.claim(travelled, viewConfiguration.touchSlop, opening)) {
                 EndPageSwipe.Claim.Take -> {
                     change.consume()
@@ -181,6 +186,7 @@ private suspend fun PointerInputScope.detectPageSwipe(
             while (true) {
                 val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                 // Selection mode or a dialog can start mid-gesture (a long press): stop following the finger then.
+                System.err.println("DBG-SWIPE drag pos=${change.position} prev=${change.previousPosition} delta=${change.positionChange()} w=${width()} f=$fraction consumed=${change.isConsumed} pressed=${change.pressed} allowed=${allowed()}")
                 if (change.isConsumed || !allowed()) break
                 if (!change.pressed) {
                     cancelled = false
@@ -189,11 +195,13 @@ private suspend fun PointerInputScope.detectPageSwipe(
                 track(change)
                 change.consume()
                 fraction = EndPageSwipe.drag(fraction, change.positionChange().x, width())
+                System.err.println("DBG-SWIPE fraction now $fraction")
                 val target = fraction
                 scope.launch { state.fraction.snapTo(target) }
             }
         } finally {
             val open = EndPageSwipe.settleOpen(fraction, velocity.calculateVelocity().x, cancelled, opening)
+            System.err.println("DBG-SWIPE settle f=$fraction v=${velocity.calculateVelocity().x} cancelled=$cancelled opening=$opening open=$open")
             scope.launch { state.settle(if (open) 1f else 0f) }
         }
     }
