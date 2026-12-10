@@ -10,6 +10,18 @@ import java.io.File
 
 /** Loads the bundled Worker (`bundle.json` + `worker.mjs`) produced by `cloud/deployer/tools/bundle.mjs`. */
 object Bundles {
+    fun defaultDirectory(): File = File("cloud/deployer/bundle")
+
+    fun placeholder(): WorkerBundle = WorkerBundle(
+        moduleName = "worker.mjs",
+        moduleBytes = "export default { fetch() { return new Response('ok'); } };\n".encodeToByteArray(),
+        version = "0.0.0-placeholder",
+        compatibilityDate = "2026-01-01",
+        durableObjects = emptyList(),
+        migrations = emptyList(),
+        minClientVersion = "0.5.0",
+    )
+
     fun fromDirectory(dir: File): WorkerBundle {
         val manifestFile = File(dir, "bundle.json")
         require(manifestFile.isFile) { "No bundle.json in ${dir.absolutePath}. Run: node cloud/deployer/tools/bundle.mjs" }
