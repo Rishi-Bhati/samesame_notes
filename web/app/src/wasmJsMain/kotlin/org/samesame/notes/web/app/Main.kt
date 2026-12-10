@@ -43,13 +43,20 @@ fun App() {
     val library = remember(localLibrary, syncLocalStore) {
         WebSyncedNoteLibrary(local = localLibrary, syncStore = syncLocalStore, scope = scope)
     }
-    val keyStore = remember { BrowserIndexedDbKeyStore(rememberBrowser = false) }
+    val keyStore = remember { BrowserIndexedDbKeyStore(rememberBrowser = true) }
     val passkeyUnlock = remember(keyStore) { BrowserPasskeyPrfUnlock(keyStore) }
-    val syncController = remember(store, keyStore, syncLocalStore) {
-        WebSyncController(store = store, keyStore = keyStore, syncStore = syncLocalStore, clock = ::epochMs)
+    val syncController = remember(store, keyStore, passkeyUnlock, syncLocalStore) {
+        WebSyncController(
+            store = store,
+            keyStore = keyStore,
+            passkeyUnlock = passkeyUnlock,
+            syncStore = syncLocalStore,
+            clock = ::epochMs,
+        )
     }
 
     val syncConnected by syncController.connected.collectAsState()
+    val syncRevoked by syncController.revoked.collectAsState()
     val syncStatusLabel by syncController.statusLabel.collectAsState()
 
     var showPairing by remember { mutableStateOf(false) }
@@ -104,8 +111,10 @@ fun App() {
             },
             nowMs = ::nowMs,
             syncConnected = syncConnected,
+            syncRevoked = syncRevoked,
             syncStatusLabel = syncStatusLabel,
             onOpenSync = { showPairing = true },
+            onDismissSyncRevoked = { syncController.dismissRevoked() },
             onSyncNow = { scope.launch { syncController.syncNow() } },
         )
 

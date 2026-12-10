@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.await
 import kotlinx.coroutines.delay
@@ -107,7 +108,6 @@ fun PairingScreen(
 ) {
     val scope = rememberCoroutineScope()
     var serverUrl by remember { mutableStateOf(browserOrigin().ifBlank { "https://notes.rishibhati.in" }) }
-    var accountId by remember { mutableStateOf("default") }
     var rememberBrowser by remember { mutableStateOf(keyStore.rememberBrowser) }
     var passkeySupported by remember { mutableStateOf(false) }
     var hasPasskey by remember { mutableStateOf(false) }
@@ -188,11 +188,19 @@ fun PairingScreen(
                         scope.launch { keyStore.setRememberBrowser(checked) }
                     },
                 )
-                Text(
-                    "Remember this browser (wrapped in IndexedDB)",
-                    fontSize = 13.sp,
-                    color = Color(0xFF1B1B1B),
-                )
+                Column {
+                    Text(
+                        "Remember this browser",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFF1B1B1B),
+                    )
+                    Text(
+                        "Uncheck on a shared computer.",
+                        fontSize = 11.sp,
+                        color = Color(0xFF5A5A5A),
+                    )
+                }
             }
 
             if (passkeySupported && hasPasskey && uiState !is PairingUiState.Paired) {
@@ -235,13 +243,6 @@ fun PairingScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
-                        value = accountId,
-                        onValueChange = { accountId = it },
-                        label = { Text("Account ID") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                     Button(
                         onClick = {
                             pollJob?.cancel()
@@ -251,13 +252,13 @@ fun PairingScreen(
                                     val transport = SameSameCloudTransport(
                                         serverUrl = serverUrl.trim(),
                                         keyStore = keyStore,
-                                        defaultAccountId = accountId.trim().ifEmpty { "default" },
+                                        defaultAccountId = null,
                                     )
                                     val client = BrowserPairingClient(transport, keyStore)
                                     val deviceName = browserUserAgent().take(60).ifBlank { "SameSame Web" }
                                     val pending = client.startPairing(
                                         serverUrl = serverUrl.trim(),
-                                        accountId = accountId.trim().ifEmpty { "default" },
+                                        accountId = null,
                                         deviceName = deviceName,
                                     )
                                     val matrix = QrCodeEncoder.encode(pending.qrUri)
@@ -276,6 +277,8 @@ fun PairingScreen(
                                         }
                                         BrowserPairingOutcome.Pending -> Unit
                                     }
+                                } catch (e: CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
                                     uiState = PairingUiState.Error(friendlyPairingError(e))
                                 }

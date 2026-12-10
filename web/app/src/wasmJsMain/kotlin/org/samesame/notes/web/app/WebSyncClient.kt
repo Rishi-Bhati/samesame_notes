@@ -2,6 +2,7 @@ package org.samesame.notes.web.app
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,11 +45,13 @@ import org.samesame.notes.sync.api.AuthSession
 import org.samesame.notes.sync.api.ConflictCopy
 import org.samesame.notes.sync.api.LocalNoteStore
 import org.samesame.notes.sync.api.SyncStatus
+import org.samesame.notes.sync.api.SyncTransportException
 import org.samesame.notes.sync.cloud.SameSameCloudTransport
 import org.samesame.notes.sync.core.DefaultSyncEngine
 import org.samesame.notes.sync.core.crypto.Encoding
 import org.samesame.notes.sync.core.outbox.SyncStateSnapshot
 import org.samesame.notes.sync.core.outbox.SyncStateStore
+import org.samesame.notes.sync.core.pairing.BrowserPasskeyPrfUnlock
 import org.samesame.notes.sync.core.storage.BrowserIndexedDbKeyStore
 import org.samesame.notes.sync.records.HlcClock
 import org.samesame.notes.sync.records.InlineObjectRecord
@@ -129,6 +132,10 @@ internal class WebSyncLocalStore(private val store: BlobStore) : LocalNoteStore 
     }
 
     suspend fun clearAll() = mutex.withLock {
+        // Delete every persisted file under sync/ (catalog, note records, decrypted media blobs, sync state).
+        for (key in store.list("sync/")) {
+            store.delete(key)
+        }
         for (id in syncCatalogMap.keys) {
             store.delete(noteRecordsKey(id))
         }
@@ -521,15 +528,21 @@ internal class WebSyncedNoteLibrary(
 internal class WebSyncController(
     private val store: BlobStore,
     private val keyStore: BrowserIndexedDbKeyStore,
+    private val passkeyUnlock: BrowserPasskeyPrfUnlock,
     private val syncStore: WebSyncLocalStore,
     private val clock: () -> Long,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val stateStore = BlobSyncStateStore(store)
+    private val revokeMutex = Mutex()
     private var engine: DefaultSyncEngine? = null
+    private var statusJob: Job? = null
 
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
+
+    private val _revoked = MutableStateFlow(false)
+    val revoked: StateFlow<Boolean> = _revoked.asStateFlow()
 
     private val _statusLabel = MutableStateFlow<String?>(null)
     val statusLabel: StateFlow<String?> = _statusLabel.asStateFlow()
@@ -546,7 +559,13 @@ internal class WebSyncController(
     }
 
     suspend fun onPaired(session: AuthSession) {
+        _revoked.value = false
         attachAndSync(session)
+    }
+
+    fun dismissRevoked() {
+        _revoked.value = false
+        if (!_connected.value) _statusLabel.value = null
     }
 
     suspend fun syncNow() {
@@ -554,24 +573,59 @@ internal class WebSyncController(
         _statusLabel.value = "Syncing…"
         runCatching {
             eng.syncNow()
+            if (isRevokedStatus(eng.status.value)) {
+                handleRevoked()
+                return
+            }
             downloadMissingBlobs(eng)
         }.onSuccess {
-            _statusLabel.value = formatStatus(eng.status.value)
+            if (!_revoked.value) {
+                _statusLabel.value = formatStatus(eng.status.value)
+            }
         }.onFailure { err ->
-            _statusLabel.value = friendlyPairingError(err)
+            if (isRevokedError(err)) {
+                handleRevoked()
+            } else if (!_revoked.value) {
+                _statusLabel.value = friendlyPairingError(err)
+            }
         }
     }
 
     suspend fun onUnpaired() {
+        statusJob?.cancel()
+        statusJob = null
         engine?.stop()
         engine = null
         stateStore.clear()
         syncStore.clearAll()
         _connected.value = false
+        _revoked.value = false
         _statusLabel.value = null
     }
 
+    private suspend fun handleRevoked() = revokeMutex.withLock {
+        if (_revoked.value && engine == null) return
+        statusJob?.cancel()
+        statusJob = null
+        runCatching { engine?.stop() }
+        engine = null
+        runCatching { stateStore.clear() }
+        runCatching { syncStore.clearAll() }
+        runCatching { keyStore.clearAll() }
+        runCatching { passkeyUnlock.clear() }
+        _connected.value = false
+        _revoked.value = true
+        _statusLabel.value = REVOKED_MESSAGE
+    }
+
+    private fun isRevokedStatus(status: SyncStatus): Boolean =
+        status is SyncStatus.Error && !status.recoverable
+
+    private fun isRevokedError(err: Throwable): Boolean =
+        err is SyncTransportException && (err.errorCode == "DEVICE_REVOKED" || err.httpStatus == 403)
+
     private suspend fun attachAndSync(session: AuthSession) {
+        statusJob?.cancel()
         engine?.stop()
         val transport = SameSameCloudTransport(
             serverUrl = session.serverUrl,
@@ -589,18 +643,31 @@ internal class WebSyncController(
         )
         engine = eng
         _connected.value = true
+        _revoked.value = false
         _statusLabel.value = "Syncing…"
-        scope.launch {
+        statusJob = scope.launch {
             eng.status.collect { st ->
-                _statusLabel.value = formatStatus(st)
+                if (isRevokedStatus(st)) {
+                    handleRevoked()
+                } else if (!_revoked.value) {
+                    _statusLabel.value = formatStatus(st)
+                }
             }
         }
         runCatching {
             eng.start()
             eng.syncNow()
+            if (isRevokedStatus(eng.status.value)) {
+                handleRevoked()
+                return
+            }
             downloadMissingBlobs(eng)
         }.onFailure { err ->
-            _statusLabel.value = friendlyPairingError(err)
+            if (isRevokedError(err)) {
+                handleRevoked()
+            } else if (!_revoked.value) {
+                _statusLabel.value = friendlyPairingError(err)
+            }
         }
     }
 
@@ -616,6 +683,10 @@ internal class WebSyncController(
         is SyncStatus.Syncing -> "Syncing…"
         is SyncStatus.UpToDate -> "Synced"
         is SyncStatus.Offline -> "Offline"
-        is SyncStatus.Error -> "Sync paused"
+        is SyncStatus.Error -> if (!status.recoverable) REVOKED_MESSAGE else "Sync paused"
+    }
+
+    companion object {
+        const val REVOKED_MESSAGE = "This browser was removed from your notes"
     }
 }

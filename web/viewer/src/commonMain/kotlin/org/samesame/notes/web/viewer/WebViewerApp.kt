@@ -107,8 +107,10 @@ fun WebViewerApp(
     onNoteOpened: (name: String, elapsedMs: Double) -> Unit = { _, _ -> },
     nowMs: () -> Double = { 0.0 },
     syncConnected: Boolean = false,
+    syncRevoked: Boolean = false,
     syncStatusLabel: String? = null,
     onOpenSync: (() -> Unit)? = null,
+    onDismissSyncRevoked: (() -> Unit)? = null,
     onSyncNow: (() -> Unit)? = null,
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -194,6 +196,13 @@ fun WebViewerApp(
         }
     }
 
+    LaunchedEffect(catalog.notes, openBundle) {
+        val active = openBundle ?: return@LaunchedEffect
+        if (catalog.notes.none { it.id == active.first.id }) {
+            openBundle = null
+        }
+    }
+
     SameSameTheme(darkTheme = darkTheme) {
         val colors = SameSameTheme.colors
         val displayedNotes = remember(catalog, searchQuery, filter, sort) {
@@ -214,6 +223,7 @@ fun WebViewerApp(
                         pinned = sidebarPinned,
                         showPin = true,
                         syncConnected = syncConnected,
+                        syncRevoked = syncRevoked,
                         syncStatusLabel = syncStatusLabel,
                         onOpenSync = onOpenSync,
                         onSyncNow = onSyncNow,
@@ -256,6 +266,7 @@ fun WebViewerApp(
                                     pinned = sidebarPinned,
                                     showPin = wide,
                                     syncConnected = syncConnected,
+                                    syncRevoked = syncRevoked,
                                     syncStatusLabel = syncStatusLabel,
                                     onOpenSync = onOpenSync?.let { fn -> { scope.launch { drawerState.close() }; fn() } },
                                     onSyncNow = onSyncNow,
@@ -294,8 +305,10 @@ fun WebViewerApp(
                                 statusBanner = statusBanner,
                                 loadingNote = loadingNote,
                                 syncConnected = syncConnected,
+                                syncRevoked = syncRevoked,
                                 syncStatusLabel = syncStatusLabel,
                                 onOpenSync = onOpenSync,
+                                onDismissSyncRevoked = onDismissSyncRevoked,
                                 onSyncNow = onSyncNow,
                                 onDismissBanner = { statusBanner = null },
                                 onOpenMenu = {
@@ -367,6 +380,7 @@ private fun WebSidebar(
     pinned: Boolean,
     showPin: Boolean,
     syncConnected: Boolean,
+    syncRevoked: Boolean,
     syncStatusLabel: String?,
     onOpenSync: (() -> Unit)?,
     onSyncNow: (() -> Unit)?,
@@ -573,7 +587,10 @@ private fun WebSidebar(
                             color = colors.textPrimary,
                         )
                         Text(
-                            text = syncStatusLabel ?: if (syncConnected) "Paired" else "Not paired",
+                            text = syncStatusLabel
+                                ?: if (syncRevoked) "This browser was removed from your notes"
+                                else if (syncConnected) "Paired"
+                                else "Not paired",
                             fontSize = 11.sp,
                             color = colors.textSecondary,
                         )
@@ -583,7 +600,10 @@ private fun WebSidebar(
                                 shape = RoundedCornerShape(14.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             ) {
-                                Text(if (syncConnected) "Account" else "Pair phone", fontSize = 12.sp)
+                                Text(
+                                    if (syncConnected) "Account" else if (syncRevoked) "Pair again" else "Pair phone",
+                                    fontSize = 12.sp,
+                                )
                             }
                             if (syncConnected && onSyncNow != null) {
                                 Button(
@@ -678,8 +698,10 @@ private fun NotesListScreen(
     statusBanner: String?,
     loadingNote: Boolean,
     syncConnected: Boolean,
+    syncRevoked: Boolean,
     syncStatusLabel: String?,
     onOpenSync: (() -> Unit)?,
+    onDismissSyncRevoked: (() -> Unit)?,
     onSyncNow: (() -> Unit)?,
     onDismissBanner: () -> Unit,
     onOpenMenu: () -> Unit,
@@ -828,6 +850,49 @@ private fun NotesListScreen(
                         DropdownMenuItem(
                             text = { Text(option.label()) },
                             onClick = { onSortChange(option); sortMenuOpen = false },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (syncRevoked) {
+            Surface(
+                color = colors.elevated,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp)
+                    .border(1.dp, colors.divider, RoundedCornerShape(12.dp)),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "This browser was removed from your notes",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (onOpenSync != null) {
+                        Button(
+                            onClick = onOpenSync,
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
+                            Text("Pair again", fontSize = 12.sp)
+                        }
+                    }
+                    if (onDismissSyncRevoked != null) {
+                        Text(
+                            "Dismiss",
+                            fontSize = 12.sp,
+                            color = colors.textSecondary,
+                            modifier = Modifier.clickable(onClick = onDismissSyncRevoked).padding(start = 4.dp),
                         )
                     }
                 }
