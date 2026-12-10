@@ -1,7 +1,11 @@
+export type ServerMode = "selfhost" | "hosted";
+
 export interface Env {
   VAULT_DO: DurableObjectNamespace;
   NOTE_ROOM_DO: DurableObjectNamespace;
+  HOSTED_REGISTRY_DO?: DurableObjectNamespace;
   BLOBS_R2?: R2Bucket;
+  MODE?: string;
   SETUP_CODE?: string;
   TOKEN_SECRET?: string;
   DEFAULT_ACCOUNT_ID?: string;
@@ -14,6 +18,17 @@ export interface Env {
   RATE_LIMIT_WINDOW_MS?: string;
   RATE_LIMIT_MAX_BOOTSTRAP?: string;
   RATE_LIMIT_MAX_PAIR?: string;
+  // Hosted mode configuration (MODE=hosted)
+  GOOGLE_CLIENT_IDS?: string;
+  GOOGLE_WEB_CLIENT_ID?: string;
+  GOOGLE_WEB_CLIENT_SECRET?: string;
+  GOOGLE_JWKS_URL?: string;
+  GOOGLE_TOKEN_URL?: string;
+  GOOGLE_AUTH_URL?: string;
+  ALLOWED_REDIRECT_ORIGINS?: string;
+  PUBLIC_ORIGIN?: string;
+  MAX_ACCOUNTS?: string;
+  RATE_LIMIT_MAX_AUTH?: string;
 }
 
 export interface VerifiedDevice {
@@ -47,9 +62,37 @@ export const DEFAULT_NOTIFY_COALESCE_MS = 20_000; // 20 seconds
 export const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000; // 60 seconds
 export const DEFAULT_RATE_LIMIT_MAX_BOOTSTRAP = 5;
 export const DEFAULT_RATE_LIMIT_MAX_PAIR = 10;
+export const DEFAULT_RATE_LIMIT_MAX_AUTH = 20;
+export const DEFAULT_MAX_ACCOUNTS = 100;
+
+export const DEFAULT_GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
+export const DEFAULT_GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
+export const DEFAULT_GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
+
+export function getServerMode(env: Env): ServerMode {
+  return (env.MODE ?? "selfhost").trim().toLowerCase() === "hosted" ? "hosted" : "selfhost";
+}
+
+export function isHostedMode(env: Env): boolean {
+  return getServerMode(env) === "hosted";
+}
 
 export function parsePositiveInt(raw: string | undefined, fallback: number): number {
   if (!raw) return fallback;
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
+
+export function parseNonNegativeInt(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : fallback;
+}
+
+export function parseCsvList(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
 }

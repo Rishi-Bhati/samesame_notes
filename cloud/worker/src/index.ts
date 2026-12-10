@@ -1,5 +1,6 @@
 import type { HealthResponse } from "../../protocol/generated/ts/protocol.js";
 import { decodeShareToken, verifyDeviceToken } from "./crypto/token.js";
+import { HostedRegistryDO } from "./do/HostedRegistryDO.js";
 import { NoteRoomDO } from "./do/NoteRoomDO.js";
 import { VaultDO } from "./do/VaultDO.js";
 import type { Env, VerifiedDevice } from "./env.js";
@@ -17,7 +18,7 @@ import {
   versionHeaders,
 } from "./http.js";
 
-export { VaultDO, NoteRoomDO };
+export { VaultDO, NoteRoomDO, HostedRegistryDO };
 
 const PLACEHOLDER_HTML = `<!doctype html>
 <html lang="en">
