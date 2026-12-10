@@ -14,3 +14,11 @@
 -keepclasseswithmembers class org.samesame.notes.sync.** { kotlinx.serialization.KSerializer serializer(...); }
 -dontwarn io.ktor.**
 -dontwarn org.slf4j.**
+
+# Loro text-CRDT JNI bridge (native/ss_text_crdt binds Java_org_samesame_notes_sync_textcrdt_loro_LoroJniBridge_*)
+-keep class org.samesame.notes.sync.textcrdt.loro.LoroJniBridge {
+    native <methods>;
+}
+-keepclassmembers class org.samesame.notes.sync.textcrdt.loro.LoroJniBridge {
+    <methods>;
+}

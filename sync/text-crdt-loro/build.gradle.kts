@@ -1,7 +1,22 @@
+import com.android.build.api.variant.KotlinMultiplatformAndroidComponentsExtension
 import java.io.File
 import java.util.Locale
+import javax.inject.Inject
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.provider.MapProperty
+import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Copy
 import org.gradle.api.tasks.Exec
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+import org.gradle.process.ExecOperations
 
 plugins {
     alias(libs.plugins.samesame.kmp.library)
@@ -26,9 +41,16 @@ val cargoEnv: Map<String, String> = buildMap {
         put("TMPDIR", tmpDir.absolutePath)
         put("PATH", "${File(toolchainRoot, "cargo/bin").absolutePath}:${System.getenv("PATH").orEmpty()}")
     }
+    val dataDriveTargets = File("/mnt/data/Users/Open/tests/samesame-build/cargo-targets")
     val targetRoot = System.getenv("CARGO_TARGET_DIR")
-        ?: File("/mnt/data/Users/Open/tests/samesame-build/cargo-targets", rootProject.projectDir.name).absolutePath
-    put("CARGO_TARGET_DIR", targetRoot)
+        ?: if (dataDriveTargets.parentFile?.isDirectory == true) {
+            File(dataDriveTargets, rootProject.projectDir.name).absolutePath
+        } else {
+            null
+        }
+    if (targetRoot != null) {
+        put("CARGO_TARGET_DIR", targetRoot)
+    }
 }
 
 fun resolveHostLibSpec(): Triple<String, String, String> {
@@ -41,6 +63,46 @@ fun resolveHostLibSpec(): Triple<String, String, String> {
         os.contains("mac") && arm64 -> Triple("macos-aarch64", "libss_text_crdt.dylib", "release/libss_text_crdt.dylib")
         os.contains("mac") && x64 -> Triple("macos-x86_64", "libss_text_crdt.dylib", "release/libss_text_crdt.dylib")
         else -> Triple("linux-x86_64", "libss_text_crdt.so", "release/libss_text_crdt.so")
+    }
+}
+
+fun findAndroidNdkDir(): File? {
+    val envNdk = System.getenv("ANDROID_NDK_HOME") ?: System.getenv("ANDROID_NDK_ROOT")
+    if (!envNdk.isNullOrBlank() && File(envNdk).isDirectory) return File(envNdk)
+    val sdkRoot = System.getenv("ANDROID_HOME")
+        ?: System.getenv("ANDROID_SDK_ROOT")
+        ?: "/home/rishi/Android/Sdk"
+    val sdkNdkParent = File(sdkRoot, "ndk")
+    return sdkNdkParent.listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }
+}
+
+abstract class BuildTextCrdtAndroidNativeTask : DefaultTask() {
+    @get:Inject abstract val execOperations: ExecOperations
+    @get:Internal abstract val nativeWorkingDir: DirectoryProperty
+    @get:Input abstract val cargoBin: Property<String>
+    @get:Input abstract val envVars: MapProperty<String, String>
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val crateSrcDir: DirectoryProperty
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val crateCargoToml: Property<File>
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val workspaceCargoToml: Property<File>
+    @get:OutputDirectory abstract val outputJniLibsDir: DirectoryProperty
+
+    @TaskAction
+    fun build() {
+        val outDir = outputJniLibsDir.get().asFile
+        outDir.mkdirs()
+        execOperations.exec {
+            workingDir(nativeWorkingDir.get().asFile)
+            executable = cargoBin.get()
+            environment(envVars.get())
+            args(
+                "ndk",
+                "-t", "arm64-v8a",
+                "-t", "armeabi-v7a",
+                "-t", "x86_64",
+                "-o", outDir.absolutePath,
+                "build", "--release", "-p", "ss_text_crdt",
+            )
+        }
     }
 }
 
@@ -67,38 +129,31 @@ val copyTextCrdtJvmNative = tasks.register<Copy>("copyTextCrdtJvmNative") {
     into(generatedJvmNativeDir.map { it.dir("native/$hostPlatform") })
 }
 
-fun findAndroidNdkDir(): File? {
-    val envNdk = System.getenv("ANDROID_NDK_HOME") ?: System.getenv("ANDROID_NDK_ROOT")
-    if (!envNdk.isNullOrBlank() && File(envNdk).isDirectory) return File(envNdk)
-    val sdkNdkParent = File("/home/rishi/Android/Sdk/ndk")
-    return sdkNdkParent.listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }
-}
-
-val buildTextCrdtAndroidNative = tasks.register<Exec>("buildTextCrdtAndroidNative") {
+val buildTextCrdtAndroidNative = tasks.register<BuildTextCrdtAndroidNativeTask>("buildTextCrdtAndroidNative") {
     group = "build"
     description = "Cross-compiles libss_text_crdt.so for arm64-v8a, armeabi-v7a, and x86_64 via cargo-ndk."
-    workingDir(nativeDir.asFile)
-    executable = cargoExecutable
+    nativeWorkingDir.set(nativeDir)
+    cargoBin.set(cargoExecutable)
     val ndkDir = findAndroidNdkDir()
     val androidEnv = cargoEnv.toMutableMap().apply {
         if (ndkDir != null) {
             put("ANDROID_NDK_HOME", ndkDir.absolutePath)
         }
     }
-    environment(androidEnv)
-    val outDir = generatedAndroidJniLibsDir.get().asFile
-    args(
-        "ndk",
-        "-t", "arm64-v8a",
-        "-t", "armeabi-v7a",
-        "-t", "x86_64",
-        "-o", outDir.absolutePath,
-        "build", "--release", "-p", "ss_text_crdt",
-    )
-    inputs.dir(nativeDir.dir("ss_text_crdt/src"))
-    inputs.file(nativeDir.dir("ss_text_crdt").file("Cargo.toml"))
-    inputs.file(nativeDir.file("Cargo.toml"))
-    outputs.dir(generatedAndroidJniLibsDir)
+    envVars.set(androidEnv)
+    crateSrcDir.set(nativeDir.dir("ss_text_crdt/src"))
+    crateCargoToml.set(nativeDir.dir("ss_text_crdt").file("Cargo.toml").asFile)
+    workspaceCargoToml.set(nativeDir.file("Cargo.toml").asFile)
+    outputJniLibsDir.set(generatedAndroidJniLibsDir)
+}
+
+extensions.configure<KotlinMultiplatformAndroidComponentsExtension> {
+    onVariant { variant ->
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(
+            buildTextCrdtAndroidNative,
+            BuildTextCrdtAndroidNativeTask::outputJniLibsDir,
+        )
+    }
 }
 
 kotlin {
