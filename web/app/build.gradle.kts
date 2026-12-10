@@ -22,7 +22,6 @@ kotlin {
 
     sourceSets {
         val wasmJsMain by getting {
-            resources.srcDir(rootProject.layout.projectDirectory.dir("core/document/src/desktopTest/resources/fixtures/ssnote"))
             dependencies {
             implementation(projects.core.model)
             implementation(projects.core.ink)
