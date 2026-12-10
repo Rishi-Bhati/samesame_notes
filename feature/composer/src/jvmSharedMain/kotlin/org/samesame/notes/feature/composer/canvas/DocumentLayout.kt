@@ -31,6 +31,11 @@ class DocumentLayout(
     pageRatios: List<Float> = emptyList(),
     /** Rule spacing of each page's built-in line/grid/dot template (pu); null for unruled pages. */
     private val lineSpacings: List<Float?> = emptyList(),
+    /**
+     * Virtual rotation per page (`PageSpec.rotation`, 0.5.0 phase 4.3): degrees clockwise and the unrotated height over
+     * width of its content. Empty (or 0 degrees) for upright pages; [pageRatios] already hold the turned ratio.
+     */
+    private val turns: List<Pair<Int, Float>> = emptyList(),
 ) : TextPageGeometry {
     /** The layout of [pages] with their own sizes and template line spacings. */
     constructor(pages: List<PageSpec>, layout: PageLayout, gapPu: Float = PAGE_GAP_PU) :
@@ -40,6 +45,9 @@ class DocumentLayout(
             gapPu,
             pages.map { it.heightOverWidth(layout) },
             pages.map(::pageLineSpacing).let { spacings -> if (spacings.any { it != null }) spacings else emptyList() },
+            if (pages.none { it.normalizedRotation != 0 }) emptyList() else pages.map { spec ->
+                spec.normalizedRotation to (spec.size?.takeIf { it.isValid }?.heightOverWidth ?: layout.ratio.heightOverWidth)
+            },
         )
 
     val isInfinite: Boolean = layout.mode == PageMode.Infinite
@@ -106,9 +114,35 @@ class DocumentLayout(
 
     fun pageOrigin(index: Int): Offset = pageRects[index].topLeft
 
-    fun docToPage(index: Int, doc: Offset): Offset = doc - pageRects[index].topLeft
+    /**
+     * Document point to the page's content coordinates (what ink, objects and markup store). For a rotated page this
+     * undoes the turn (see [turn]); otherwise it is the offset from the page's top-left.
+     */
+    fun docToPage(index: Int, doc: Offset): Offset {
+        val local = doc - pageRects[index].topLeft
+        return turnOrNull(index)?.toContent(local) ?: local
+    }
 
-    fun pageToDoc(index: Int, page: Offset): Offset = page + pageRects[index].topLeft
+    /** Content coordinates of page [index] to a document point: the inverse of [docToPage]. */
+    fun pageToDoc(index: Int, page: Offset): Offset =
+        (turnOrNull(index)?.toPage(page) ?: page) + pageRects[index].topLeft
+
+    /** Clockwise virtual rotation of page [index] (0 for upright pages and pages past the end). */
+    fun rotationOf(index: Int): Int = turns.getOrNull(index)?.first ?: 0
+
+    /** Size of page [index] in its own (unrotated) content coordinates; [pageSize] for upright pages. */
+    fun contentSize(index: Int): Size {
+        val t = turns.getOrNull(index)
+        if (t == null || t.first == 0) return pageSize(index)
+        return Size(Limits.PAGE_WIDTH_PU, Limits.PAGE_WIDTH_PU * t.second)
+    }
+
+    /** The content-to-page map of page [index]; null when the page is upright (content space = page space). */
+    fun turnOrNull(index: Int): PageTurn? {
+        val deg = rotationOf(index)
+        if (deg == 0 || index !in 0 until pageCount) return null
+        return PageTurn(deg, contentSize(index), pageSize(index))
+    }
 
     // ---- TextPageGeometry (the text engine's view of the pages; answers for virtual pages past pageCount too)
 
@@ -137,10 +171,10 @@ class DocumentLayout(
     // Value equality so the text engine does not re-paginate when an equal layout is rebuilt.
     override fun equals(other: Any?): Boolean =
         other is DocumentLayout && other.pageCount == pageCount && other.layout == layout && other.geometry == geometry &&
-            other.lineSpacings == lineSpacings
+            other.lineSpacings == lineSpacings && other.turns == turns
 
     override fun hashCode(): Int =
-        ((pageCount * 31 + layout.hashCode()) * 31 + geometry.hashCode()) * 31 + lineSpacings.hashCode()
+        ((pageCount * 31 + layout.hashCode()) * 31 + geometry.hashCode()) * 31 + lineSpacings.hashCode() + turns.hashCode()
 
     companion object {
         /** Measured from #107 (1080 px wide): 26 px grey gap between pages (about 10 dp). */

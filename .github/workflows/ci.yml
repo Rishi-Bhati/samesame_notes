@@ -28,7 +28,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Unit tests, debug build and lint
-        run: ./gradlew testDebugUnitTest :core:model:test assembleDebug lint
+        run: ./gradlew testDebugUnitTest :core:model:testAndroidHostTest assembleDebug lint
 
       - name: Release build (R8, unsigned)
         run: ./gradlew assembleRelease
@@ -228,6 +228,8 @@ jobs:
 
   desktop-windows:
     name: Desktop (Windows x64)
+    # Compose Desktop app stopped 2026-12-09 (computer app = web PWA); packaging kept for reference.
+    if: ${{ false }}
     runs-on: windows-latest
     continue-on-error: true
     steps:
@@ -315,6 +317,8 @@ jobs:
 
   desktop-macos-arm64:
     name: Desktop (macOS Apple silicon)
+    # Compose Desktop app stopped 2026-12-09 (computer app = web PWA); packaging kept for reference.
+    if: ${{ false }}
     runs-on: macos-15
     continue-on-error: true
     env:
@@ -439,6 +443,8 @@ jobs:
 
   desktop-macos-x64:
     name: Desktop (macOS Intel)
+    # Compose Desktop app stopped 2026-12-09 (computer app = web PWA); packaging kept for reference.
+    if: ${{ false }}
     runs-on: macos-15-intel
     continue-on-error: true
     env:

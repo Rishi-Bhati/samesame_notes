@@ -382,6 +382,31 @@ class PdfTextExtractor(context: Context? = null) {
             }
         }
 
+        /**
+         * Plain text of each page (reading order) for note search, pages 0 until min(pageCount, [maxPages]); each page is
+         * capped at [Limits.PDF_TEXT_MAX_CHARS_PER_PAGE] and the whole file at [Limits.PDF_SEARCH_INDEX_MAX_CHARS] (later
+         * pages come back empty). A still-encrypted file yields an empty list (unlock it first). Throws for a damaged file.
+         */
+        fun extractPageTexts(file: File, maxPages: Int = Limits.PDF_MAX_PAGES): List<String> =
+            PDDocument.load(file, MemoryUsageSetting.setupMixed(Limits.PDF_SCRATCH_MEMORY_BYTES)).use { doc ->
+                if (doc.isEncrypted && !doc.currentAccessPermission.canExtractContent()) return@use emptyList()
+                val count = minOf(doc.numberOfPages, maxPages.coerceAtLeast(0))
+                val stripper = PDFTextStripper().apply { sortByPosition = true }
+                var total = 0
+                List(count) { i ->
+                    if (total >= Limits.PDF_SEARCH_INDEX_MAX_CHARS) return@List ""
+                    stripper.startPage = i + 1
+                    stripper.endPage = i + 1
+                    val text = stripper.getText(doc).orEmpty().trim().take(Limits.PDF_TEXT_MAX_CHARS_PER_PAGE)
+                    total += text.length
+                    text
+                }
+            }
+
+        /** All the text of [file] up to [maxPages] pages, pages separated by line breaks (see [extractPageTexts]). */
+        fun extractPlainText(file: File, maxPages: Int = Limits.PDF_MAX_PAGES): String =
+            extractPageTexts(file, maxPages).filter { it.isNotEmpty() }.joinToString("\n")
+
         /** Finds matches of [query] in [pageText] with their hit boxes ([PdfTextSearch], shared with the desktop). */
         fun search(pageText: PdfPageText, query: String, maxMatches: Int = Limits.PDF_SEARCH_MAX_MATCHES): List<PdfSearchMatch> =
             PdfTextSearch.search(pageText, query, maxMatches)

@@ -3,6 +3,7 @@ package org.samesame.notes.core.data.repository
 import org.samesame.notes.core.data.pdf.PdfImportError
 import org.samesame.notes.core.data.pdf.PdfImportException
 import org.samesame.notes.core.data.pdf.PdfPageSourceFactory
+import org.samesame.notes.core.data.pdf.PdfPageTextReader
 import org.samesame.notes.core.export.NotePreviewRenderer
 
 // The desktop has no page renderer or PDF engine yet (ink:render-skia and pdf:* jobs): cards keep their text preview
@@ -12,4 +13,5 @@ internal actual object PlatformDefaults {
     actual val pdfPages: PdfPageSourceFactory = PdfPageSourceFactory {
         throw PdfImportException(PdfImportError.Corrupt, UnsupportedOperationException("No PDF engine on this platform yet"))
     }
+    actual val pdfText: PdfPageTextReader = PdfPageTextReader.NONE
 }
