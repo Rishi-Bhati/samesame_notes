@@ -41,8 +41,8 @@ class StrokeMesh(
  * brush size and the behaviours' multipliers) is placed at every input, and the stroke is the union of the convex
  * hulls of each consecutive pair of tips. Behaviours: pressure to size (all pens with pressure), pressure to opacity
  * (pencil, averaged over the stroke since one outline has one colour), damped speed thinning (fountain pen), and
- * the brush's taper over three brush sizes at both ends. Not modelled: androidx.ink's input smoothing (raw inputs
- * are used, so very sparse input looks a little more angular) and per-vertex opacity.
+ * the brush's taper over three brush sizes at both ends. Corners of sparse input (points further apart than
+ * about a brush width) are rounded, standing in for androidx.ink's input model, which smooths such corners. Not modelled: per-vertex opacity (one outline has one colour).
  */
 object StrokeMesher {
     /** Default curve tolerance (page units): about the stored brush epsilon. */
@@ -54,12 +54,78 @@ object StrokeMesher {
      */
     fun mesh(stroke: StrokeElement, tolerancePu: Float = DEFAULT_TOLERANCE_PU, darkInk: Boolean = false): StrokeMesh {
         val tip = PenTips.forKey(stroke.familyKey)
-        val inputs = stroke.inputs
+        val inputs = smooth(stroke.inputs, max(stroke.size, 1e-3f))
         val baseArgb = if (darkInk) InkColors.darkMode(stroke.argb) else stroke.argb
         val argb = applyOpacity(baseArgb, tip, inputs)
         val outlines = outlines(tip, stroke.size, inputs, max(tolerancePu, 1e-3f), max(stroke.epsilon, 0f))
         return StrokeMesh(outlines, boundsOf(outlines), argb, tip.grain, tip.grainSizePu)
     }
+
+    /**
+     * [inputs] with the corners of sparse input rounded: where both segments at an input are longer than about a
+     * brush width, the corner is replaced by a quadratic curve that starts and ends [CORNER_SHARE] of the shorter
+     * segment away from it (time and pressure interpolated along the segments). Dense input comes back as it is.
+     */
+    internal fun smooth(inputs: StrokeInputs, size: Float): StrokeInputs {
+        val n = inputs.size
+        if (n < 3) return inputs
+        val step = max(size * 0.75f, 0.5f)
+        val x = ArrayList<Float>(n)
+        val y = ArrayList<Float>(n)
+        val t = ArrayList<Float>(n)
+        val pressure = inputs.pressure
+        val p = if (pressure != null) ArrayList<Float>(n) else null
+        var changed = false
+        fun along(i: Int, j: Int, f: Float) {
+            x += lerp(inputs.x[i], inputs.x[j], f)
+            y += lerp(inputs.y[i], inputs.y[j], f)
+            t += lerp(inputs.timeSeconds[i], inputs.timeSeconds[j], f)
+            if (p != null) p += lerp(pressure!![i], pressure[j], f)
+        }
+        along(0, 0, 0f)
+        for (i in 1 until n - 1) {
+            val lenIn = dist(inputs, i - 1, i)
+            val lenOut = dist(inputs, i, i + 1)
+            val d = CORNER_SHARE * min(lenIn, lenOut)
+            val turn = (inputs.x[i] - inputs.x[i - 1]) * (inputs.y[i + 1] - inputs.y[i]) -
+                (inputs.y[i] - inputs.y[i - 1]) * (inputs.x[i + 1] - inputs.x[i])
+            if (d < step * 0.5f || abs(turn) < 1e-3f * lenIn * lenOut) {
+                along(i, i, 0f)
+                continue
+            }
+            changed = true
+            val fIn = 1f - d / lenIn
+            val fOut = d / lenOut
+            val ax = lerp(inputs.x[i - 1], inputs.x[i], fIn)
+            val ay = lerp(inputs.y[i - 1], inputs.y[i], fIn)
+            val bx = lerp(inputs.x[i], inputs.x[i + 1], fOut)
+            val by = lerp(inputs.y[i], inputs.y[i + 1], fOut)
+            val k = subdivisions(2f * d, step * 0.5f).coerceAtLeast(2)
+            for (s in 0..k) {
+                val u = s.toFloat() / k
+                val w0 = (1 - u) * (1 - u)
+                val w1 = 2 * u * (1 - u)
+                val w2 = u * u
+                x += w0 * ax + w1 * inputs.x[i] + w2 * bx
+                y += w0 * ay + w1 * inputs.y[i] + w2 * by
+                // Time and pressure: first half along the incoming segment, second half along the outgoing one.
+                if (u <= 0.5f) {
+                    val f = lerp(fIn, 1f, u * 2f)
+                    t += lerp(inputs.timeSeconds[i - 1], inputs.timeSeconds[i], f)
+                    if (p != null) p += lerp(pressure!![i - 1], pressure[i], f)
+                } else {
+                    val f = lerp(0f, fOut, (u - 0.5f) * 2f)
+                    t += lerp(inputs.timeSeconds[i], inputs.timeSeconds[i + 1], f)
+                    if (p != null) p += lerp(pressure!![i], pressure[i + 1], f)
+                }
+            }
+        }
+        along(n - 1, n - 1, 0f)
+        if (!changed) return inputs
+        return StrokeInputs(x.toFloatArray(), y.toFloatArray(), t.toFloatArray(), p?.toFloatArray(), null, null, inputs.toolType)
+    }
+
+    private fun subdivisions(length: Float, step: Float): Int = ceil(length / step).toInt().coerceIn(1, MAX_SUBDIVISIONS)
 
     /** Size multiplier per input: pressure, damped speed and taper behaviours multiplied, as androidx.ink does. */
     internal fun sizeMultipliers(tip: PenTip, size: Float, inputs: StrokeInputs): FloatArray {
@@ -235,4 +301,8 @@ object StrokeMesher {
     private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
     private const val MAX_ARC_SEGMENTS = 16
+    private const val MAX_SUBDIVISIONS = 32
+
+    /** How far from a sparse corner its rounding starts, as a share of the shorter segment. */
+    private const val CORNER_SHARE = 0.35f
 }
