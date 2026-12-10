@@ -56,6 +56,8 @@ import org.samesame.notes.core.document.bundle.NoteBundleException
 import org.samesame.notes.core.ink.format.ObjectElement
 import org.samesame.notes.core.ink.format.StrokeElement
 import org.samesame.notes.core.model.Limits
+import org.samesame.notes.sync.core.pairing.BrowserPasskeyPrfUnlock
+import org.samesame.notes.sync.core.storage.BrowserIndexedDbKeyStore
 
 /**
  * SameSame notes for the web (Compose Multiplatform/Wasm), WEB-0 skeleton. It opens a `.ssnote` through the shared
@@ -72,6 +74,7 @@ fun main() {
 
 private sealed interface Screen {
     data object Empty : Screen
+    data object Pairing : Screen
     data class Loaded(val bundle: NoteBundle) : Screen
     data class Failed(val message: String) : Screen
 }
@@ -80,6 +83,8 @@ private sealed interface Screen {
 fun App() {
     var screen by remember { mutableStateOf<Screen>(Screen.Empty) }
     var pageIndex by remember { mutableIntStateOf(0) }
+    val keyStore = remember { BrowserIndexedDbKeyStore(rememberBrowser = false) }
+    val passkeyUnlock = remember { BrowserPasskeyPrfUnlock(keyStore) }
     val scope = rememberCoroutineScope()
 
     // Every path funnels through here, so a note opens the same way whether it came from the picker or the sample.
@@ -116,6 +121,7 @@ fun App() {
                         else -> "SameSame notes"
                     },
                     subtitle = (screen as? Screen.Loaded)?.let { "page ${pageIndex + 1} of ${it.bundle.document.pages.size}" }.orEmpty(),
+                    onPair = { screen = Screen.Pairing },
                     onOpen = {
                         scope.launch {
                             val bytes = openFileBytes()
@@ -141,6 +147,11 @@ fun App() {
                                 }
                             },
                         )
+                        is Screen.Pairing -> PairingScreen(
+                            keyStore = keyStore,
+                            passkeyUnlock = passkeyUnlock,
+                            onClose = { screen = Screen.Empty },
+                        )
                         is Screen.Failed -> Message("Cannot open the note", s.message)
                         is Screen.Loaded -> NoteView(s.bundle, pageIndex) { pageIndex = it }
                     }
@@ -151,14 +162,18 @@ fun App() {
 }
 
 @Composable
-private fun TopBar(title: String, subtitle: String, onOpen: () -> Unit) {
+private fun TopBar(title: String, subtitle: String, onPair: () -> Unit, onOpen: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF1B1B1B))
             if (subtitle.isNotEmpty()) Text(subtitle, fontSize = 12.sp, color = Color(0xFF6B6B6B))
+        }
+        OutlinedButton(onClick = onPair, shape = RoundedCornerShape(20.dp)) {
+            Text("Pair phone", fontSize = 13.sp)
         }
         Button(
             onClick = onOpen,
