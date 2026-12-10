@@ -128,6 +128,8 @@ class DefaultSyncController(
         }
         val vaultKey = SyncCrypto.generateRandomKey()
         keyStore.saveVaultKey(vaultKey)
+        // S13: register derived recovery-code verifier hash on server so destructive actions require recovery proof.
+        runCatching { t.registerRecoveryVerifier(SyncCrypto.deriveRecoveryVerifier(vaultKey)) }
         settingsStore.save(settingsStore.load().copy(serverUrl = url, accountId = accountId, recoveryKitConfirmed = false))
         transport = t
         refreshSetup()
@@ -186,7 +188,12 @@ class DefaultSyncController(
                 val page = t.pullCatalog(cursor = 0, limit = 1)
                 val rec = page.records.firstOrNull()
                 rec == null || runCatching {
-                    SyncCrypto.decryptJsonString(SyncCrypto.deriveCatalogKey(vaultKey), rec.payload, aad = rec.recordId)
+                    SyncCrypto.decryptJsonStringWithFallback(
+                        SyncCrypto.deriveCatalogKey(vaultKey),
+                        rec.payload,
+                        primaryAad = SyncCrypto.aadCatalogV2(rec.recordId),
+                        legacyAad = rec.recordId,
+                    )
                 }.isSuccess
             } catch (e: Exception) {
                 true // Can't check now (offline); the engine reports a key mismatch later.
@@ -275,7 +282,39 @@ class DefaultSyncController(
             // Revoking another device bumps vaultEpoch on the server; refresh our session token immediately
             // so the next listDevices() / sync call succeeds without a stale-epoch 401.
             runCatching { t.refreshSession() }
+            // K4: rotate vault key and re-wrap note keys so the removed device cannot decrypt future writes.
+            val engine = mutex.withLock { _engine.value }
+            if (engine != null) {
+                runCatching {
+                    engine.rotateVaultKey()
+                    engine.flushOutbox()
+                }
+            }
         }
+    }
+
+    override suspend fun deleteCloudAccount(recoveryWords: String) {
+        val key = try {
+            RecoveryCode.decode(recoveryWords)
+        } catch (e: IllegalArgumentException) {
+            throw SyncSetupException(SyncSetupError.RecoveryWords, e.message ?: "Invalid recovery words", e)
+        }
+        val proof = SyncCrypto.deriveRecoveryVerifier(key)
+        val t = mutex.withLock {
+            ensureLoaded()
+            transport
+        } ?: throw SyncSetupException(SyncSetupError.Other, "Sync is off")
+        try {
+            t.deleteAccount(recoveryProof = proof)
+        } catch (e: SyncTransportException) {
+            if (e.errorCode == "INVALID_RECOVERY_PROOF" || e.errorCode == "RECOVERY_PROOF_REQUIRED") {
+                throw SyncSetupException(SyncSetupError.WrongVault, "The recovery words don't match this vault", e)
+            }
+            throw mapError(e, SyncSetupError.Other)
+        } catch (e: Exception) {
+            throw mapError(e, SyncSetupError.Other)
+        }
+        turnOff()
     }
 
     override suspend fun syncNow() {
@@ -293,6 +332,7 @@ class DefaultSyncController(
     private suspend fun forgetLocked() {
         keyStore.clearSession()
         keyStore.clearVaultKey()
+        keyStore.clearRetiredVaultKeys()
         for (noteId in keyStore.listWrappedNoteKeys().keys) keyStore.removeWrappedNoteKey(noteId)
         stateStore.clear()
         val settings = settingsStore.load()
@@ -306,6 +346,7 @@ class DefaultSyncController(
         val status = t.httpStatus
         val error = when {
             t.isTransient || status == null -> SyncSetupError.Network
+            t.errorCode == "SETUP_CODE_USED" -> SyncSetupError.SetupCodeUsed
             t.errorCode in SETUP_CODE_ERRORS || t.errorCode in PAIR_CODE_ERRORS -> codeError
             status == 401 || status == 409 || status == 410 -> codeError
             else -> SyncSetupError.Other

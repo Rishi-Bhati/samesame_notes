@@ -11,6 +11,7 @@ import org.samesame.notes.sync.records.NoteRecords
 /** In-memory [KeyStore] for tests and ephemeral sessions. */
 class InMemoryKeyStore : KeyStore {
     private var vaultKey: ByteArray? = null
+    private val retiredVaultKeys = ArrayList<ByteArray>()
     private var session: AuthSession? = null
     private val wrappedKeys = LinkedHashMap<String, WrappedKey>()
 
@@ -21,6 +22,18 @@ class InMemoryKeyStore : KeyStore {
 
     override suspend fun clearVaultKey() {
         vaultKey = null
+    }
+
+    override suspend fun loadRetiredVaultKeys(): List<ByteArray> = retiredVaultKeys.map { it.copyOf() }
+
+    override suspend fun addRetiredVaultKey(key: ByteArray) {
+        if (retiredVaultKeys.none { it.contentEquals(key) }) {
+            retiredVaultKeys.add(key.copyOf())
+        }
+    }
+
+    override suspend fun clearRetiredVaultKeys() {
+        retiredVaultKeys.clear()
     }
 
     override suspend fun loadSession(): AuthSession? = session

@@ -49,6 +49,8 @@ class SecurityReviewTest {
     private class HostileServer : SyncTransport {
         val catalog = mutableListOf<CatalogRecordRemote>()
         val blobs = mutableMapOf<String, ByteArray>()
+        val notePullResponses = mutableMapOf<String, MutableList<NotePullResult>>()
+        val pushedCatalog = mutableListOf<CatalogRecordUpload>()
         val eventFlow = MutableSharedFlow<VaultEvent>(replay = 1)
 
         override val events = eventFlow
@@ -61,17 +63,40 @@ class SecurityReviewTest {
         override suspend fun refreshSession(): AuthSession = AuthSession("http://hostile", "acct", "devA", "t", "r", Long.MAX_VALUE, 2L)
         override suspend fun listDevices(): List<DeviceInfo> = emptyList()
         override suspend fun revokeDevice(deviceId: String): Long = 2L
-        override suspend fun pushCatalog(records: List<CatalogRecordUpload>, expectedVaultSeq: Long?): CatalogPushResult =
-            CatalogPushResult(0L, emptyList(), 0L)
+        override suspend fun pushCatalog(records: List<CatalogRecordUpload>, expectedVaultSeq: Long?): CatalogPushResult {
+            pushedCatalog.addAll(records)
+            val baseSeq = catalog.size.toLong()
+            val applied = records.mapIndexed { idx, r ->
+                val remote = CatalogRecordRemote(
+                    recordId = r.recordId,
+                    seq = baseSeq + idx + 1L,
+                    payload = r.payload,
+                    hlc = r.hlc,
+                    deleted = r.deleted,
+                    deviceId = "devA",
+                    updatedAtMs = 2_000L,
+                )
+                catalog += remote
+                remote
+            }
+            return CatalogPushResult(catalog.size.toLong(), applied, 2_000L)
+        }
 
         override suspend fun pullCatalog(cursor: Long, limit: Int): CatalogPullResult {
             val slice = catalog.filter { it.seq > cursor }
             return CatalogPullResult(cursor, slice.lastOrNull()?.seq ?: cursor, false, catalog.size.toLong(), slice)
         }
 
-        override suspend fun pushNoteUpdate(noteId: String, update: NoteUpdateUpload): NoteUpdatePushResult = error("unused")
-        override suspend fun pullNoteUpdates(noteId: String, cursor: Long, limit: Int): NotePullResult =
-            NotePullResult(noteId, cursor, 0L, null, emptyList(), false)
+        override suspend fun pushNoteUpdate(noteId: String, update: NoteUpdateUpload): NoteUpdatePushResult =
+            NoteUpdatePushResult(noteId, (update.expectedBaseSeq ?: 0L) + 1L, update.updateId, 2_000L)
+
+        override suspend fun pullNoteUpdates(noteId: String, cursor: Long, limit: Int): NotePullResult {
+            val queue = notePullResponses[noteId]
+            if (queue != null && queue.isNotEmpty()) {
+                return queue.removeAt(0)
+            }
+            return NotePullResult(noteId, cursor, cursor, null, emptyList(), false)
+        }
 
         override suspend fun uploadSnapshot(noteId: String, snapshotId: String, coversSeq: Long, payload: EncryptedPayload) =
             SnapshotUploadResult(noteId, snapshotId, coversSeq, 0, 0L)
@@ -310,30 +335,154 @@ class SecurityReviewTest {
         assertThat(SyncCrypto.constantTimeEquals(byteArrayOf(1), byteArrayOf(1, 2))).isFalse()
     }
 
-    // ---- Open findings ----
+    // ---- SEC-2 fixed findings (K3 & K4) ----
 
-    /** K3 (open): AAD is only the note id, so an update ciphertext also opens as a snapshot (no kind/update id). */
-    @Test(expected = AssertionError::class)
+    /** K3: v2 AEAD context binds kind + note/record id + update/coversSeq; update ciphertext cannot open as snapshot. */
+    @Test
     fun k3_updateCiphertextDoesNotOpenInTheSnapshotContext() = runTest {
         val noteKey = SyncCrypto.generateRandomKey()
-        val update = SyncCrypto.encryptJsonString(noteKey, """{"noteId":"n1"}""", aad = "n1")
-        val opensAsSnapshot = runCatching { SyncCrypto.decryptJsonString(noteKey, update, aad = "n1") }.isSuccess
+        val update = SyncCrypto.encryptJsonString(
+            noteKey,
+            """{"noteId":"n1"}""",
+            aad = SyncCrypto.aadNoteUpdateV2("n1", "upd-1"),
+        )
+        val opensAsSnapshot = runCatching {
+            SyncCrypto.decryptJsonStringWithFallback(
+                noteKey,
+                update,
+                primaryAad = SyncCrypto.aadNoteSnapshotV2("n1", coversSeq = 1L),
+                legacyAad = "n1",
+            )
+        }.isSuccess
         assertThat(opensAsSnapshot).isFalse()
+
+        val opensUnderWrongUpdateId = runCatching {
+            SyncCrypto.decryptJsonStringWithFallback(
+                noteKey,
+                update,
+                primaryAad = SyncCrypto.aadNoteUpdateV2("n1", "upd-2"),
+                legacyAad = "n1",
+            )
+        }.isSuccess
+        assertThat(opensUnderWrongUpdateId).isFalse()
+
+        // Legacy v1 payloads (bare noteId AAD) still decrypt cleanly for backwards compatibility.
+        val legacyV1 = SyncCrypto.encryptJsonString(noteKey, """{"noteId":"n1"}""", aad = "n1")
+        val legacyPlain = SyncCrypto.decryptJsonStringWithFallback(
+            noteKey,
+            legacyV1,
+            primaryAad = SyncCrypto.aadNoteUpdateV2("n1", "upd-legacy"),
+            legacyAad = "n1",
+        )
+        assertThat(legacyPlain).isEqualTo("""{"noteId":"n1"}""")
     }
 
-    /** K4 (open): removing a device should rotate the vault key (cloud-and-web.md 4.3); today only the token refreshes. */
-    @Test(expected = AssertionError::class)
-    fun k4_vaultKeyRotatesWhenADeviceIsRevoked() = runTest {
-        val vaultKey = SyncCrypto.generateRandomKey()
-        val keys = InMemoryKeyStore().apply { saveVaultKey(vaultKey) }
+    /** K3: client keeps highestSeenSeq per note and rejects a rollback snapshot with an older coversSeq. */
+    @Test
+    fun k3_olderSnapshotIsRejectedAsRollback() = runTest {
+        val (keys, local, vaultKey) = deviceWithNote("n1", updatedAtMs = 5_000L)
+        val noteKey = SyncCrypto.unwrapNoteKey(vaultKey, "n1", keys.loadWrappedNoteKey("n1")!!)
         val server = HostileServer()
-        val engine = DefaultSyncEngine(
-            server, keys, InMemoryLocalNoteStore(), InMemorySyncStateStore(), HlcClock("devA", { 1_000L }), { 1_000L },
+        val stateStore = InMemorySyncStateStore(
+            org.samesame.notes.sync.core.outbox.SyncStateSnapshot(
+                noteCursors = mapOf("n1" to 5L),
+                highestSeenSeq = mapOf("n1" to 5L),
+                lastSyncedNotes = mapOf("n1" to local.loadNoteRecords("n1")!!),
+            )
+        )
+        val olderNote = local.loadNoteRecords("n1")!!.copy(
+            header = local.loadNoteRecords("n1")!!.header.copy(
+                title = LwwField("Rolled Back Title", Hlc(2_000L, 0, "devA")),
+            )
+        )
+        val olderSnapPayload = SyncCrypto.encryptJsonString(
+            noteKey,
+            olderNote.toJson(),
+            aad = SyncCrypto.aadNoteSnapshotV2("n1", coversSeq = 2L),
+        )
+        server.notePullResponses["n1"] = mutableListOf(
+            NotePullResult(
+                noteId = "n1",
+                cursor = 5L,
+                latestSeq = 5L,
+                snapshot = org.samesame.notes.sync.api.NoteSnapshotRemote(
+                    snapshotId = "snap-old",
+                    coversSeq = 2L,
+                    deviceId = "devA",
+                    payload = olderSnapPayload,
+                    byteLength = olderSnapPayload.ciphertext.length.toLong(),
+                    createdAtMs = 2_000L,
+                ),
+                updates = emptyList(),
+                hasMore = false,
+            )
+        )
+
+        val eng = DefaultSyncEngine(server, keys, local, stateStore, HlcClock("devA", { 5_000L }), { 5_000L })
+        eng.pullAll()
+
+        val status = eng.status.value
+        assertThat(status).isInstanceOf(org.samesame.notes.sync.api.SyncStatus.Error::class.java)
+        assertThat((status as org.samesame.notes.sync.api.SyncStatus.Error).code).isEqualTo("ROLLBACK_DETECTED")
+        assertThat(local.loadNoteRecords("n1")!!.header.title.value).isEqualTo("Diary")
+    }
+
+    /** K4: removing a device rotates the vault key, re-wraps note keys, locks out the removed key, and remaining devices keep syncing. */
+    @Test
+    fun k4_vaultKeyRotatesWhenADeviceIsRevoked() = runTest {
+        val (keysA, localA, oldVaultKey) = deviceWithNote("n1", updatedAtMs = 1_000L)
+        val server = HostileServer()
+        // Plant an older catalog record written BEFORE device removal (encrypted with oldVaultKey).
+        val historicalEntry = CatalogEntry(recordId = "n-old", title = "Before Revoke", updatedAtMs = 900L)
+        server.catalog += sealedRecord(oldVaultKey, historicalEntry, seq = 1)
+
+        val engineA = DefaultSyncEngine(
+            server, keysA, localA, InMemorySyncStateStore(), HlcClock("devA", { 2_000L }), { 2_000L },
             scope = backgroundScope,
         )
-        engine.start()
-        server.eventFlow.emit(VaultEvent.VaultEpochChanged(vaultEpoch = 2, revokedDeviceId = "devB", serverTimeMs = 1L))
+        engineA.start()
+        server.eventFlow.emit(VaultEvent.VaultEpochChanged(vaultEpoch = 2, revokedDeviceId = "devB", serverTimeMs = 2_000L))
         testScheduler.advanceUntilIdle()
-        assertThat(keys.loadVaultKey()).isNotEqualTo(vaultKey)
+
+        val rotatedVaultKey = keysA.loadVaultKey()!!
+        assertThat(rotatedVaultKey).isNotEqualTo(oldVaultKey)
+        // Old vault key is kept read-only so historical records still decrypt.
+        assertThat(keysA.loadRetiredVaultKeys().any { it.contentEquals(oldVaultKey) }).isTrue()
+
+        // Flush re-wrapped catalog records pushed after rotation.
+        engineA.flushOutbox()
+        assertThat(server.pushedCatalog).isNotEmpty()
+        val postRevokeRecord = server.pushedCatalog.last()
+
+        // Removed device (still holding only oldVaultKey) CANNOT decrypt catalog records written after removal.
+        val removedCanDecrypt = runCatching {
+            SyncCrypto.decryptJsonStringWithFallback(
+                SyncCrypto.deriveCatalogKey(oldVaultKey),
+                postRevokeRecord.payload,
+                primaryAad = SyncCrypto.aadCatalogV2(postRevokeRecord.recordId),
+                legacyAad = postRevokeRecord.recordId,
+            )
+        }.isSuccess
+        assertThat(removedCanDecrypt).isFalse()
+
+        // Removed device CANNOT unwrap the re-wrapped note key written after removal.
+        val reWrappedKey = keysA.loadWrappedNoteKey("n1")!!
+        val removedCanUnwrap = runCatching {
+            SyncCrypto.unwrapNoteKey(oldVaultKey, "n1", reWrappedKey)
+        }.isSuccess
+        assertThat(removedCanUnwrap).isFalse()
+
+        // Remaining device C adopts the rotated vault key (retiring oldVaultKey) and keeps syncing both old and new records.
+        val keysC = InMemoryKeyStore().apply { saveVaultKey(oldVaultKey) }
+        val localC = InMemoryLocalNoteStore()
+        val engineC = DefaultSyncEngine(
+            server, keysC, localC, InMemorySyncStateStore(), HlcClock("devC", { 3_000L }), { 3_000L },
+        )
+        engineC.adoptRotatedVaultKey(rotatedVaultKey)
+        engineC.pullAll()
+
+        assertThat(localC.loadCatalogEntry("n-old")?.title).isEqualTo("Before Revoke")
+        assertThat(localC.loadCatalogEntry("n1")?.title).isEqualTo("Diary")
+        assertThat(keysC.loadWrappedNoteKey("n1")).isEqualTo(reWrappedKey)
     }
 }

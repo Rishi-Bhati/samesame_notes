@@ -84,6 +84,10 @@ class RetryBackoff(
 data class SyncStateSnapshot(
     val vaultCursor: Long = 0L,
     val noteCursors: Map<String, Long> = emptyMap(),
+    /** Highest server sequence number seen per note, used to reject rollback/replay snapshots (K3). */
+    val highestSeenSeq: Map<String, Long> = emptyMap(),
+    /** Last vault epoch for which key rotation was applied (K4). */
+    val lastRotatedEpoch: Long = 0L,
     val lastSyncedNotes: Map<String, NoteRecords> = emptyMap(),
     val outbox: List<OutboxItem> = emptyList(),
     val lastSyncedAtMs: Long = 0L,

@@ -24,6 +24,14 @@ object SyncCrypto {
     const val INFO_NOTE_KEY_WRAP: String = "note-key-wrap"
     const val INFO_BLOB_ENC: String = "blob-enc"
     const val INFO_BLOB_MAC: String = "blob-mac"
+    const val INFO_RECOVERY_VERIFIER: String = "recovery-verifier"
+
+    /** Versioned AEAD associated-data prefix (SEC-2 K3). */
+    const val AAD_VERSION_V2: String = "ssn2"
+
+    fun aadCatalogV2(recordId: String): String = "$AAD_VERSION_V2|catalog|$recordId"
+    fun aadNoteUpdateV2(noteId: String, updateId: String): String = "$AAD_VERSION_V2|update|$noteId|$updateId"
+    fun aadNoteSnapshotV2(noteId: String, coversSeq: Long): String = "$AAD_VERSION_V2|snapshot|$noteId|$coversSeq"
 
     private val SALT_BYTES: ByteArray = HKDF_SALT.encodeToByteArray()
 
@@ -45,6 +53,13 @@ object SyncCrypto {
     suspend fun deriveNoteKeyWrapKey(vaultKey: ByteArray): ByteArray = deriveSubkey(vaultKey, INFO_NOTE_KEY_WRAP)
     suspend fun deriveBlobKey(noteKey: ByteArray): ByteArray = deriveSubkey(noteKey, INFO_BLOB_ENC)
     suspend fun deriveBlobMacKey(noteKey: ByteArray): ByteArray = deriveSubkey(noteKey, INFO_BLOB_MAC)
+
+    /**
+     * Derives the hex-encoded recovery-code verifier from [vaultKey] (S13).
+     * The server stores only `SHA-256(verifier)` and never sees the vault key.
+     */
+    suspend fun deriveRecoveryVerifier(vaultKey: ByteArray): String =
+        Encoding.toHex(deriveSubkey(vaultKey, INFO_RECOVERY_VERIFIER))
 
     suspend fun wrapNoteKey(
         vaultKey: ByteArray,
@@ -68,6 +83,25 @@ object SyncCrypto {
         val raw = CryptoPrimitives.aesGcmDecrypt(wrapKey, iv, ct, noteId.encodeToByteArray())
         require(raw.size == KEY_BYTES) { "Unwrapped note key has invalid length: ${raw.size}" }
         return raw
+    }
+
+    /**
+     * Attempts to unwrap [wrapped] using [vaultKeys] in order (current vault key first, then retired read-only keys).
+     */
+    suspend fun unwrapNoteKeyWithFallback(
+        vaultKeys: List<ByteArray>,
+        noteId: String,
+        wrapped: WrappedKey,
+    ): ByteArray {
+        var lastError: Exception? = null
+        for (vk in vaultKeys) {
+            try {
+                return unwrapNoteKey(vk, noteId, wrapped)
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IllegalStateException("No vault keys available to unwrap note key for '$noteId'")
     }
 
     /**
@@ -97,6 +131,47 @@ object SyncCrypto {
         val aadBytes = if (!aad.isNullOrEmpty()) aad.encodeToByteArray() else null
         val plain = CryptoPrimitives.aesGcmDecrypt(key, iv, ct, aadBytes)
         return plain.decodeToString()
+    }
+
+    /**
+     * Decrypts a v2 AEAD payload using [primaryAad], falling back to [legacyAad] (v1 bare id) for pre-SEC-2 data (K3).
+     */
+    suspend fun decryptJsonStringWithFallback(
+        key: ByteArray,
+        payload: EncryptedPayload,
+        primaryAad: String,
+        legacyAad: String? = null,
+    ): String {
+        return try {
+            decryptJsonString(key, payload, aad = primaryAad)
+        } catch (primaryErr: Exception) {
+            if (legacyAad != null && legacyAad != primaryAad) {
+                decryptJsonString(key, payload, aad = legacyAad)
+            } else {
+                throw primaryErr
+            }
+        }
+    }
+
+    /**
+     * Decrypts a payload trying [keys] in order (active key first, then retired read-only keys for K4),
+     * accepting v2 [primaryAad] and legacy v1 [legacyAad] (K3).
+     */
+    suspend fun decryptJsonStringWithKeys(
+        keys: List<ByteArray>,
+        payload: EncryptedPayload,
+        primaryAad: String,
+        legacyAad: String? = null,
+    ): String {
+        var lastError: Exception? = null
+        for (key in keys) {
+            try {
+                return decryptJsonStringWithFallback(key, payload, primaryAad = primaryAad, legacyAad = legacyAad)
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IllegalStateException("No keys available to decrypt payload")
     }
 
     /**

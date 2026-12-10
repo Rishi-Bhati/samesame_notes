@@ -32,6 +32,7 @@ class SealedFileKeyStore(
     @Serializable
     private data class Contents(
         val vaultKey: String? = null,
+        val retiredVaultKeys: List<String> = emptyList(),
         val session: AuthSession? = null,
         val noteKeys: Map<String, WrappedKey> = emptyMap(),
     )
@@ -68,6 +69,16 @@ class SealedFileKeyStore(
     override suspend fun loadVaultKey(): ByteArray? = mutex.withLock { read().vaultKey?.let(Encoding::fromBase64Url) }
     override suspend fun saveVaultKey(key: ByteArray) = update { it.copy(vaultKey = Encoding.toBase64Url(key)) }
     override suspend fun clearVaultKey() = update { it.copy(vaultKey = null) }
+
+    override suspend fun loadRetiredVaultKeys(): List<ByteArray> =
+        mutex.withLock { read().retiredVaultKeys.map(Encoding::fromBase64Url) }
+
+    override suspend fun addRetiredVaultKey(key: ByteArray) {
+        val encoded = Encoding.toBase64Url(key)
+        update { c -> if (encoded in c.retiredVaultKeys) c else c.copy(retiredVaultKeys = c.retiredVaultKeys + encoded) }
+    }
+
+    override suspend fun clearRetiredVaultKeys() = update { it.copy(retiredVaultKeys = emptyList()) }
 
     override suspend fun loadSession(): AuthSession? = mutex.withLock { read().session }
     override suspend fun saveSession(session: AuthSession) = update { it.copy(session = session) }

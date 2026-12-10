@@ -143,7 +143,11 @@ class DefaultSyncEngine(
             }
 
             val updateId = generateId("upd")
-            val encrypted = SyncCrypto.encryptJsonString(noteKey, delta.toJson(), aad = noteId)
+            val encrypted = SyncCrypto.encryptJsonString(
+                noteKey,
+                delta.toJson(),
+                aad = SyncCrypto.aadNoteUpdateV2(noteId, updateId),
+            )
             val baseSeq = state.noteCursors[noteId]
             newOutbox.add(
                 OutboxItem.NoteUpdatePush(
@@ -200,10 +204,10 @@ class DefaultSyncEngine(
 
     override suspend fun downloadBlob(noteId: String, blobId: String): ByteArray {
         localStore.loadBlob(blobId)?.let { return it }
-        val vaultKey = requireVaultKey()
+        val vaultKeys = allVaultKeys()
         val wrapped = keyStore.loadWrappedNoteKey(noteId)
             ?: throw IllegalStateException("Missing wrapped note key for note '$noteId'")
-        val noteKey = SyncCrypto.unwrapNoteKey(vaultKey, noteId, wrapped)
+        val noteKey = SyncCrypto.unwrapNoteKeyWithFallback(vaultKeys, noteId, wrapped)
         val blobKey = SyncCrypto.deriveBlobKey(noteKey)
         val encrypted = withTokenRefresh {
             transport.downloadBlob(blobId)
@@ -281,18 +285,23 @@ class DefaultSyncEngine(
                     } else if (e.httpStatus == 409 && item is OutboxItem.NoteUpdatePush) {
                         // Sequence conflict: pull remote updates, merge locally, and re-enqueue fresh diff!
                         currentState = pullNoteLocked(item.noteId, currentState)
-                        val vaultKey = requireVaultKey()
+                        val vaultKeys = allVaultKeys()
                         val localMerged = localStore.loadNoteRecords(item.noteId)
                         val newBase = currentState.lastSyncedNotes[item.noteId]
                         if (localMerged != null) {
                             val freshDelta = NoteRecords.diff(newBase, localMerged)
                             if (!freshDelta.isEmpty) {
                                 val wrapped = keyStore.loadWrappedNoteKey(item.noteId)
-                                val noteKey = wrapped?.let { SyncCrypto.unwrapNoteKey(vaultKey, item.noteId, it) }
+                                val noteKey = wrapped?.let { SyncCrypto.unwrapNoteKeyWithFallback(vaultKeys, item.noteId, it) }
                                 if (noteKey != null) {
-                                    val reEncrypted = SyncCrypto.encryptJsonString(noteKey, freshDelta.toJson(), aad = item.noteId)
+                                    val retryUpdateId = generateId("upd")
+                                    val reEncrypted = SyncCrypto.encryptJsonString(
+                                        noteKey,
+                                        freshDelta.toJson(),
+                                        aad = SyncCrypto.aadNoteUpdateV2(item.noteId, retryUpdateId),
+                                    )
                                     val retryItem = item.copy(
-                                        updateId = generateId("upd"),
+                                        updateId = retryUpdateId,
                                         payload = reEncrypted,
                                         expectedBaseSeq = currentState.noteCursors[item.noteId],
                                     )
@@ -342,7 +351,9 @@ class DefaultSyncEngine(
                 ),
             )
         }
-        val updatedCursors = state.noteCursors + (item.noteId to maxOf(state.noteCursors[item.noteId] ?: 0L, res.seq))
+        val nextSeq = maxOf(state.noteCursors[item.noteId] ?: 0L, res.seq)
+        val updatedCursors = state.noteCursors + (item.noteId to nextSeq)
+        val updatedHighest = state.highestSeenSeq + (item.noteId to maxOf(state.highestSeenSeq[item.noteId] ?: 0L, nextSeq))
         val localCurrent = localStore.loadNoteRecords(item.noteId)
         val updatedSynced = if (localCurrent != null) {
             state.lastSyncedNotes + (item.noteId to localCurrent)
@@ -351,6 +362,7 @@ class DefaultSyncEngine(
         }
         return state.copy(
             noteCursors = updatedCursors,
+            highestSeenSeq = updatedHighest,
             lastSyncedNotes = updatedSynced,
             lastSyncedAtMs = nowMs(),
         )
@@ -395,6 +407,12 @@ class DefaultSyncEngine(
                         runCatching { transport.disconnect() }
                     }
                 }
+            } catch (e: SyncRollbackException) {
+                _status.value = SyncStatus.Error(
+                    message = e.message ?: "Server rollback detected",
+                    code = "ROLLBACK_DETECTED",
+                    recoverable = false,
+                )
             } catch (e: Exception) {
                 _status.value = SyncStatus.Offline(pendingUpdates = state.outbox.size)
             }
@@ -436,7 +454,7 @@ class DefaultSyncEngine(
                     return
                 }
                 // Refresh session to pick up new vaultEpoch or detect revocation.
-                runCatching {
+                val refreshedOk = runCatching {
                     val refreshed = transport.refreshSession()
                     keyStore.saveSession(refreshed)
                 }.onFailure { err ->
@@ -448,23 +466,93 @@ class DefaultSyncEngine(
                         )
                         runCatching { transport.disconnect() }
                     }
+                }.isSuccess
+                // K4: another device was revoked -> rotate the vault key (keeping the old key read-only)
+                // and re-wrap note keys so the removed device cannot decrypt anything written after removal.
+                if (refreshedOk) {
+                    runCatching { rotateVaultKeyForEpoch(event.vaultEpoch) }
                 }
             }
         }
     }
 
+    override suspend fun rotateVaultKey(): ByteArray? = syncMutex.withLock {
+        rotateVaultKeyLocked(forEpoch = null)
+    }
+
+    private suspend fun rotateVaultKeyForEpoch(vaultEpoch: Long): ByteArray? = syncMutex.withLock {
+        val state = stateStore.load()
+        if (vaultEpoch > 0L && state.lastRotatedEpoch >= vaultEpoch) {
+            return keyStore.loadVaultKey()
+        }
+        rotateVaultKeyLocked(forEpoch = vaultEpoch)
+    }
+
+    private suspend fun rotateVaultKeyLocked(forEpoch: Long?): ByteArray? {
+        val currentKey = keyStore.loadVaultKey() ?: return null
+        val allPreviousKeys = allVaultKeys()
+        val newVaultKey = SyncCrypto.generateRandomKey()
+
+        // Keep the old vault key read-only for decrypting historical records (K4).
+        keyStore.addRetiredVaultKey(currentKey)
+        keyStore.saveVaultKey(newVaultKey)
+
+        var state = stateStore.load()
+        val newOutbox = state.outbox.toMutableList()
+
+        // Re-wrap every known per-note key under the new vault key and queue updated catalog records.
+        val wrappedMap = keyStore.listWrappedNoteKeys()
+        for ((noteId, oldWrapped) in wrappedMap) {
+            val noteKey = runCatching {
+                SyncCrypto.unwrapNoteKeyWithFallback(allPreviousKeys, noteId, oldWrapped)
+            }.getOrNull() ?: continue
+            val reWrapped = SyncCrypto.wrapNoteKey(newVaultKey, noteId, noteKey)
+            keyStore.saveWrappedNoteKey(noteId, reWrapped)
+
+            val existingCatalog = localStore.loadCatalogEntry(noteId)
+            if (existingCatalog != null && !existingCatalog.deleted) {
+                val updatedEntry = existingCatalog.copy(
+                    wrappedNoteKey = reWrapped,
+                    updatedAtMs = maxOf(existingCatalog.updatedAtMs + 1L, nowMs()),
+                )
+                localStore.saveCatalogEntry(updatedEntry)
+                newOutbox.add(createCatalogOutboxItem(newVaultKey, updatedEntry))
+            }
+        }
+
+        state = state.copy(
+            outbox = newOutbox,
+            lastRotatedEpoch = maxOf(state.lastRotatedEpoch, forEpoch ?: state.lastRotatedEpoch),
+        )
+        stateStore.save(state)
+        return newVaultKey
+    }
+
+    override suspend fun adoptRotatedVaultKey(newVaultKey: ByteArray) = syncMutex.withLock {
+        val currentKey = keyStore.loadVaultKey()
+        if (currentKey != null && !currentKey.contentEquals(newVaultKey)) {
+            keyStore.addRetiredVaultKey(currentKey)
+        }
+        keyStore.saveVaultKey(newVaultKey)
+    }
+
     private suspend fun pullCatalogLocked(
         initialState: org.samesame.notes.sync.core.outbox.SyncStateSnapshot,
     ): org.samesame.notes.sync.core.outbox.SyncStateSnapshot {
-        val vaultKey = requireVaultKey()
-        val catalogKey = SyncCrypto.deriveCatalogKey(vaultKey)
+        val vaultKeys = allVaultKeys()
+        val catalogKeys = vaultKeys.map { SyncCrypto.deriveCatalogKey(it) }
         var state = initialState
         var cursor = state.vaultCursor
 
         while (true) {
             val page = withTokenRefresh { transport.pullCatalog(cursor = cursor) }
             for (rec in page.records) {
-                val decryptedJson = SyncCrypto.decryptJsonString(catalogKey, rec.payload, aad = rec.recordId)
+                val decryptedJson = SyncCrypto.decryptJsonStringWithKeys(
+                    keys = catalogKeys,
+                    payload = rec.payload,
+                    primaryAad = SyncCrypto.aadCatalogV2(rec.recordId),
+                    legacyAad = rec.recordId,
+                )
                 val remoteEntry = json.decodeFromString(CatalogEntry.serializer(), decryptedJson)
                 // SEC-1 K1: trust only the encrypted entry. The envelope's `deleted` flag is plaintext the server
                 // controls, and a tombstone wins by updatedAtMs like any other change, so a replayed old record
@@ -495,12 +583,13 @@ class DefaultSyncEngine(
         noteId: String,
         initialState: org.samesame.notes.sync.core.outbox.SyncStateSnapshot,
     ): org.samesame.notes.sync.core.outbox.SyncStateSnapshot {
-        val vaultKey = requireVaultKey()
+        val vaultKeys = allVaultKeys()
         val wrapped = keyStore.loadWrappedNoteKey(noteId) ?: return initialState
-        val noteKey = SyncCrypto.unwrapNoteKey(vaultKey, noteId, wrapped)
+        val noteKey = SyncCrypto.unwrapNoteKeyWithFallback(vaultKeys, noteId, wrapped)
 
         var state = initialState
         var cursor = state.noteCursors[noteId] ?: 0L
+        var highestSeen = maxOf(state.highestSeenSeq[noteId] ?: 0L, cursor)
         var remoteAccumulated: NoteRecords? = state.lastSyncedNotes[noteId]
         var receivedAny = false
 
@@ -508,24 +597,49 @@ class DefaultSyncEngine(
             val page = withTokenRefresh { transport.pullNoteUpdates(noteId = noteId, cursor = cursor) }
             val remoteSnapshot = page.snapshot
             if (remoteSnapshot != null) {
-                val snapJson = SyncCrypto.decryptJsonString(noteKey, remoteSnapshot.payload, aad = noteId)
+                // SEC-2 K3: reject rollback/replay snapshots older than our highest seen sequence for this note.
+                if (remoteSnapshot.coversSeq < highestSeen) {
+                    throw SyncRollbackException(
+                        "Rollback detected for note '$noteId': snapshot coversSeq ${remoteSnapshot.coversSeq} < highestSeenSeq $highestSeen"
+                    )
+                }
+                val snapJson = SyncCrypto.decryptJsonStringWithFallback(
+                    key = noteKey,
+                    payload = remoteSnapshot.payload,
+                    primaryAad = SyncCrypto.aadNoteSnapshotV2(noteId, remoteSnapshot.coversSeq),
+                    legacyAad = noteId,
+                )
                 val snap = NoteRecords.fromJson(snapJson)
                 remoteAccumulated = remoteAccumulated?.merge(snap) ?: snap
+                highestSeen = maxOf(highestSeen, remoteSnapshot.coversSeq)
+                cursor = maxOf(cursor, remoteSnapshot.coversSeq)
                 receivedAny = true
             }
             for (u in page.updates) {
-                val deltaJson = SyncCrypto.decryptJsonString(noteKey, u.payload, aad = noteId)
+                // SEC-2 K3: skip replayed updates at or below our highest seen sequence.
+                if (u.seq <= highestSeen) continue
+                val deltaJson = SyncCrypto.decryptJsonStringWithFallback(
+                    key = noteKey,
+                    payload = u.payload,
+                    primaryAad = SyncCrypto.aadNoteUpdateV2(noteId, u.updateId),
+                    legacyAad = noteId,
+                )
                 val delta = RecordChanges.fromJson(deltaJson)
                 remoteAccumulated = applyDeltaToSnapshot(remoteAccumulated, delta)
+                highestSeen = maxOf(highestSeen, u.seq)
                 cursor = maxOf(cursor, u.seq)
                 receivedAny = true
             }
             cursor = maxOf(cursor, page.latestSeq)
+            highestSeen = maxOf(highestSeen, page.latestSeq)
             if (!page.hasMore) break
         }
 
         if (!receivedAny || remoteAccumulated == null) {
-            return state.copy(noteCursors = state.noteCursors + (noteId to cursor))
+            return state.copy(
+                noteCursors = state.noteCursors + (noteId to cursor),
+                highestSeenSeq = state.highestSeenSeq + (noteId to highestSeen),
+            )
         }
 
         val ancestor = state.lastSyncedNotes[noteId]
@@ -545,6 +659,7 @@ class DefaultSyncEngine(
         localStore.saveNoteRecords(noteId, merged)
         return state.copy(
             noteCursors = state.noteCursors + (noteId to cursor),
+            highestSeenSeq = state.highestSeenSeq + (noteId to highestSeen),
             lastSyncedNotes = state.lastSyncedNotes + (noteId to remoteAccumulated),
         )
     }
@@ -610,7 +725,7 @@ class DefaultSyncEngine(
     private suspend fun getOrCreateNoteKey(vaultKey: ByteArray, noteId: String): Pair<ByteArray, Boolean> {
         val existing = keyStore.loadWrappedNoteKey(noteId)
         if (existing != null) {
-            return SyncCrypto.unwrapNoteKey(vaultKey, noteId, existing) to false
+            return SyncCrypto.unwrapNoteKeyWithFallback(allVaultKeys(), noteId, existing) to false
         }
         val freshKey = SyncCrypto.generateRandomKey()
         val wrapped = SyncCrypto.wrapNoteKey(vaultKey, noteId, freshKey)
@@ -621,7 +736,7 @@ class DefaultSyncEngine(
     private suspend fun createCatalogOutboxItem(vaultKey: ByteArray, entry: CatalogEntry): OutboxItem.CatalogPush {
         val catalogKey = SyncCrypto.deriveCatalogKey(vaultKey)
         val encoded = json.encodeToString(CatalogEntry.serializer(), entry)
-        val encrypted = SyncCrypto.encryptJsonString(catalogKey, encoded, aad = entry.recordId)
+        val encrypted = SyncCrypto.encryptJsonString(catalogKey, encoded, aad = SyncCrypto.aadCatalogV2(entry.recordId))
         val hlc = formatHlc(clock.tick())
         return OutboxItem.CatalogPush(
             idempotencyKey = generateId("cat"),
@@ -652,6 +767,16 @@ class DefaultSyncEngine(
     private suspend fun requireVaultKey(): ByteArray =
         keyStore.loadVaultKey() ?: throw IllegalStateException("Vault key is not initialized in KeyStore")
 
+    /** Returns the active vault key followed by any read-only retired keys (K4). */
+    private suspend fun allVaultKeys(): List<ByteArray> {
+        val active = requireVaultKey()
+        val retired = keyStore.loadRetiredVaultKeys()
+        return if (retired.isEmpty()) listOf(active) else buildList(1 + retired.size) {
+            add(active)
+            addAll(retired)
+        }
+    }
+
     private fun formatHlc(hlc: Hlc): String {
         val wall = hlc.wallMs.toString().padStart(16, '0')
         val logical = hlc.logical.toString().padStart(4, '0')
@@ -661,3 +786,6 @@ class DefaultSyncEngine(
     private fun generateId(prefix: String): String =
         "$prefix-${Encoding.toHex(CryptoPrimitives.randomBytes(12))}"
 }
+
+/** Raised when the server returns a snapshot older than the highest sequence number previously observed (K3). */
+class SyncRollbackException(message: String) : IllegalStateException(message)

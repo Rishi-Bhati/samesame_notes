@@ -34,6 +34,8 @@ enum class SyncSetupError {
     Network,
     /** Setup code wrong or already used. */
     SetupCode,
+    /** This self-hosted cloud already has an owner (S2 SETUP_CODE_USED). */
+    SetupCodeUsed,
     /** Pairing code wrong, used or expired. */
     PairingCode,
     /** The recovery words are not a valid recovery code (typo, missing word). */
@@ -90,6 +92,11 @@ interface SyncController {
 
     /** Stops syncing and forgets the session and keys on this device. Local notes stay. */
     suspend fun turnOff()
+
+    /** Permanently deletes the cloud account after verifying the 24 recovery words (S13). Local notes stay. */
+    suspend fun deleteCloudAccount(recoveryWords: String) {
+        throw UnsupportedOperationException("Cloud account deletion is not supported")
+    }
 }
 
 /** Makes a [SyncTransport] for a server address and vault; one implementation per backend (SameSame Cloud, ...). */

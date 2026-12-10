@@ -27,4 +27,9 @@ interface KeyStore {
     suspend fun saveWrappedNoteKey(noteId: String, wrapped: WrappedKey)
     suspend fun removeWrappedNoteKey(noteId: String)
     suspend fun listWrappedNoteKeys(): Map<String, WrappedKey>
+
+    /** Read-only retired vault keys kept after key rotation (K4) to decrypt historical records. */
+    suspend fun loadRetiredVaultKeys(): List<ByteArray> = emptyList()
+    suspend fun addRetiredVaultKey(key: ByteArray) {}
+    suspend fun clearRetiredVaultKeys() {}
 }
