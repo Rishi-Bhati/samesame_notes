@@ -207,6 +207,9 @@ class DefaultSyncEngine(
             transport.downloadBlob(blobId)
         }
         val plaintext = SyncCrypto.decryptBytes(blobKey, encrypted)
+        check(SyncCrypto.verifyKeyedBlobId(SyncCrypto.deriveBlobMacKey(noteKey), plaintext, blobId)) {
+            "Downloaded blob does not match its id '$blobId'"
+        }
         localStore.saveBlob(blobId, plaintext)
         return plaintext
     }
@@ -444,17 +447,22 @@ class DefaultSyncEngine(
             for (rec in page.records) {
                 val decryptedJson = SyncCrypto.decryptJsonString(catalogKey, rec.payload, aad = rec.recordId)
                 val remoteEntry = json.decodeFromString(CatalogEntry.serializer(), decryptedJson)
-                val mergedEntry = remoteEntry.copy(deleted = remoteEntry.deleted || rec.deleted)
-                mergedEntry.wrappedNoteKey?.let { wrapped ->
-                    keyStore.saveWrappedNoteKey(mergedEntry.recordId, wrapped)
+                // SEC-1 K1: trust only the encrypted entry. The envelope's `deleted` flag is plaintext the server
+                // controls, and a tombstone wins by updatedAtMs like any other change, so a replayed old record
+                // can neither delete a newer note nor bring back an older wrapped note key.
+                if (remoteEntry.recordId != rec.recordId) continue
+                val existing = localStore.loadCatalogEntry(remoteEntry.recordId)
+                val isNewer = existing == null || remoteEntry.updatedAtMs >= existing.updatedAtMs
+                val wrapped = remoteEntry.wrappedNoteKey
+                if (wrapped != null && (isNewer || keyStore.loadWrappedNoteKey(remoteEntry.recordId) == null)) {
+                    keyStore.saveWrappedNoteKey(remoteEntry.recordId, wrapped)
                 }
-                val existing = localStore.loadCatalogEntry(mergedEntry.recordId)
-                if (existing == null || mergedEntry.updatedAtMs >= existing.updatedAtMs || mergedEntry.deleted) {
-                    localStore.saveCatalogEntry(mergedEntry)
-                }
-                if (mergedEntry.deleted) {
-                    localStore.deleteNoteRecords(mergedEntry.recordId)
-                    state = state.copy(lastSyncedNotes = state.lastSyncedNotes - mergedEntry.recordId)
+                if (isNewer) {
+                    localStore.saveCatalogEntry(remoteEntry)
+                    if (remoteEntry.deleted) {
+                        localStore.deleteNoteRecords(remoteEntry.recordId)
+                        state = state.copy(lastSyncedNotes = state.lastSyncedNotes - remoteEntry.recordId)
+                    }
                 }
             }
             cursor = maxOf(cursor, page.nextCursor)
