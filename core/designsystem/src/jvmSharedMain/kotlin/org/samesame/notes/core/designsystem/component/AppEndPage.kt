@@ -65,9 +65,8 @@ internal object EndPageSwipe {
  * settle motion. Back and a swipe towards the end close it. [page] is composed only while visible, so its own Back
  * handlers take priority over closing.
  *
- * [content] puts the given modifier on the area where a swipe towards the start opens the page; inside a drawer, put it
- * on the drawer's content so this swipe sees the drag before the drawer does and the drawer keeps the other direction.
- * The edge exclusions keep both swipes out of the system gesture zones and edge controls.
+ * The open swipe sits on the outer stationary container so [content]'s translation never shifts pointer coordinates;
+ * edge exclusions keep both swipes out of the system gesture zones and edge controls.
  */
 @Composable
 fun AppEndPage(
@@ -78,7 +77,7 @@ fun AppEndPage(
     startExclusion: Dp = 0.dp,
     endExclusion: Dp = 0.dp,
     page: @Composable (close: () -> Unit) -> Unit,
-    content: @Composable (openSwipe: Modifier) -> Unit,
+    content: @Composable () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val width = remember { mutableIntStateOf(0) }
@@ -91,26 +90,38 @@ fun AppEndPage(
     val open by remember { derivedStateOf { state.fraction.targetValue > 0f } }
     val close: () -> Unit = remember(state, scope) { { scope.launch { state.close() } } }
 
-    fun swipe(opening: Boolean) = Modifier.pointerInput(state, opening) {
-        detectPageSwipe(
-            state = state,
-            scope = scope,
-            opening = opening,
+    fun swipe(opening: Boolean): Modifier = Modifier.pointerInput(state, opening) {
+        var fraction = 0f
+        detectDirectionalSwipe(
+            towardsRight = !opening,
             allowed = { if (opening) openAllowed.value else closeAllowed.value },
-            width = { width.intValue.toFloat() },
             canStart = { x ->
                 // Opening only from a page that is fully closed (not mid-close or open).
                 val ready = if (opening) openAllowed.value && state.fraction.value == 0f else closeAllowed.value
                 ready && EndPageSwipe.mayStartAt(x, size.width.toFloat(), startPx.value, endPx.value)
+            },
+            onStart = {
+                fraction = state.fraction.value
+                scope.launch { state.fraction.snapTo(fraction) }
+            },
+            onDrag = { deltaX ->
+                fraction = EndPageSwipe.drag(fraction, deltaX, width.intValue.toFloat())
+                val target = fraction
+                scope.launch { state.fraction.snapTo(target) }
+            },
+            onSettle = { velocityX, cancelled ->
+                val targetOpen = EndPageSwipe.settleOpen(fraction, velocityX, cancelled, opening)
+                scope.launch { state.settle(if (targetOpen) 1f else 0f) }
             },
         )
     }
     val openSwipe = remember(state) { swipe(opening = true) }
     val closeSwipe = remember(state) { swipe(opening = false) }
 
-    Box(modifier.fillMaxSize().onSizeChanged { width.intValue = it.width }) {
+    // Both swipes sit outside the moving layers so neither moves under its own pointer measurements.
+    Box(modifier.fillMaxSize().onSizeChanged { width.intValue = it.width }.then(openSwipe)) {
         Box(Modifier.fillMaxSize().graphicsLayer { translationX = -state.fraction.value * size.width }) {
-            content(openSwipe)
+            content()
             if (shown) {
                 Box(
                     Modifier.fillMaxSize()
@@ -122,7 +133,6 @@ fun AppEndPage(
         // After the content and before the page: closing wins over the screen's handlers, the page's win over closing.
         PlatformBackHandler(enabled = open) { close() }
         if (shown) {
-            // The swipe sits outside the moving layer so the page does not move under its own measurements.
             Box(Modifier.fillMaxSize().then(closeSwipe)) {
                 Box(Modifier.fillMaxSize().graphicsLayer { translationX = (1f - state.fraction.value) * size.width }) {
                     page(close)
@@ -133,42 +143,35 @@ fun AppEndPage(
 }
 
 /**
- * One finger's horizontal drag. It runs on the Main pass, so scrolling children claim their own drags first, and it
- * claims only after the horizontal touch slop in the wanted direction, so taps and vertical scrolling are untouched.
+ * One finger's horizontal drag in a single direction. It runs on the Main pass, so scrolling children claim their own
+ * drags first, and it claims only after horizontal touch slop in the wanted direction; the opposite direction is left
+ * unconsumed for another swipe layer.
  */
-private suspend fun PointerInputScope.detectPageSwipe(
-    state: PushDrawerState,
-    scope: CoroutineScope,
-    opening: Boolean,
+internal suspend fun PointerInputScope.detectDirectionalSwipe(
+    towardsRight: Boolean,
     allowed: () -> Boolean,
-    width: () -> Float,
     canStart: PointerInputScope.(Float) -> Boolean,
+    onStart: () -> Unit,
+    onDrag: (deltaX: Float) -> Unit,
+    onSettle: (velocityX: Float, cancelled: Boolean) -> Unit,
 ) {
     val input = this
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
-        System.err.println("DBG-SWIPE down ${down.position} opening=$opening start=${input.canStart(down.position.x)}")
         if (!input.canStart(down.position.x)) return@awaitEachGesture
-        // Distance is summed from per-event changes: the content under the finger moves while it is dragged.
         val velocity = VelocityTracker()
         var travelled = 0f
         velocity.addPosition(down.uptimeMillis, Offset.Zero)
-        fun track(change: PointerInputChange) {
-            travelled += change.positionChange().x
+        fun track(change: PointerInputChange, deltaX: Float) {
+            travelled += deltaX
             velocity.addPosition(change.uptimeMillis, Offset(travelled, 0f))
         }
 
-        // Decide once the finger is clearly horizontal: left opens the page (it is our direction), right is the
-        // drawer's, so we leave it untouched. A child that consumed the movement (a vertical scroll) wins.
         while (true) {
             val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
-            if (!change.pressed || change.isConsumed || !allowed()) {
-                System.err.println("DBG-SWIPE bail wait pressed=${change.pressed} consumed=${change.isConsumed} allowed=${allowed()} travel=$travelled")
-                return@awaitEachGesture
-            }
-            track(change)
-            System.err.println("DBG-SWIPE wait travel=$travelled slop=${viewConfiguration.touchSlop}")
-            when (EndPageSwipe.claim(travelled, viewConfiguration.touchSlop, opening)) {
+            if (!change.pressed || change.isConsumed || !allowed()) return@awaitEachGesture
+            track(change, change.positionChange().x)
+            when (EndPageSwipe.claim(travelled, viewConfiguration.touchSlop, opening = !towardsRight)) {
                 EndPageSwipe.Claim.Take -> {
                     change.consume()
                     break
@@ -178,31 +181,24 @@ private suspend fun PointerInputScope.detectPageSwipe(
             }
         }
 
-        // The slop itself is not applied, like the drawer's drag: the page starts from where it is.
-        var fraction = state.fraction.value
-        scope.launch { state.fraction.snapTo(fraction) }
+        onStart()
         var cancelled = true
         try {
             while (true) {
                 val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                 // Selection mode or a dialog can start mid-gesture (a long press): stop following the finger then.
-                System.err.println("DBG-SWIPE drag pos=${change.position} prev=${change.previousPosition} delta=${change.positionChange()} w=${width()} f=$fraction consumed=${change.isConsumed} pressed=${change.pressed} allowed=${allowed()}")
                 if (change.isConsumed || !allowed()) break
                 if (!change.pressed) {
                     cancelled = false
                     break
                 }
-                track(change)
+                val deltaX = change.positionChange().x
+                track(change, deltaX)
                 change.consume()
-                fraction = EndPageSwipe.drag(fraction, change.positionChange().x, width())
-                System.err.println("DBG-SWIPE fraction now $fraction")
-                val target = fraction
-                scope.launch { state.fraction.snapTo(target) }
+                onDrag(deltaX)
             }
         } finally {
-            val open = EndPageSwipe.settleOpen(fraction, velocity.calculateVelocity().x, cancelled, opening)
-            System.err.println("DBG-SWIPE settle f=$fraction v=${velocity.calculateVelocity().x} cancelled=$cancelled opening=$opening open=$open")
-            scope.launch { state.settle(if (open) 1f else 0f) }
+            onSettle(velocity.calculateVelocity().x, cancelled)
         }
     }
 }

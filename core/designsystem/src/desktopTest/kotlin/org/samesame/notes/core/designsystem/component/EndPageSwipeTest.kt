@@ -78,9 +78,9 @@ class EndPageSceneTest {
 
     @Composable
     private fun Screen(openEnabled: Boolean, closeEnabled: Boolean) {
-        AppEndPage(pageState, openEnabled = openEnabled, closeEnabled = closeEnabled, startExclusion = 30.dp, endExclusion = 24.dp, page = { Box(Modifier.fillMaxSize()) }) { openSwipe ->
+        AppEndPage(pageState, openEnabled = openEnabled, closeEnabled = closeEnabled, startExclusion = 30.dp, endExclusion = 24.dp, page = { Box(Modifier.fillMaxSize()) }) {
             AppPushDrawer(drawer, drawerWidth = 300.dp, drawerContent = { Box(Modifier.fillMaxSize()) }) {
-                LazyColumn(Modifier.fillMaxSize().then(openSwipe), state = list) {
+                LazyColumn(Modifier.fillMaxSize(), state = list) {
                     items(50) { Box(Modifier.height(80.dp)) }
                 }
             }

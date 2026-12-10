@@ -411,13 +411,15 @@ internal fun NotesScreen(
         AppEndPage(
             state = filesState,
             // Notes list only: Search and the other pages replace this screen, dialogs and menus are their own windows.
-            openEnabled = filesPage != null && !state.selecting && lockAction == null && drawerState.isClosed,
+            openEnabled = filesPage != null && !state.selecting && lockAction == null && drawerState.isClosed &&
+                !confirmEmpty && !importingPdf && pickedPdfs.size <= 1 && transfer == null &&
+                menu == MenuState.None && !sortMenu,
             closeEnabled = filesAtRoot,
             // Both swipes stay out of the system Back zones; the end edge also keeps the scroll bar's strip.
             startExclusion = with(density) { systemGestures.getLeft(this, layoutDirection).toDp() },
             endExclusion = with(density) { systemGestures.getRight(this, layoutDirection).toDp() }.coerceAtLeast(ScrollBarExclusion),
             page = { close -> filesPage?.invoke(close) { filesAtRoot = it } },
-        ) { openFilesSwipe ->
+        ) {
             AppPushDrawer(
                 state = drawerState,
                 drawerWidth = DrawerWidth,
@@ -579,8 +581,7 @@ internal fun NotesScreen(
                     }
                 }
 
-                // The swipe to Files sits on the drawer's content, so it sees a leftward drag before the drawer does.
-                Box(Modifier.fillMaxSize().then(openFilesSwipe)) {
+                Box(Modifier.fillMaxSize()) {
                     if (isTrash) {
                         TrashLayout(
                             title = title, subtitle = subtitle, state = state, drawerButton = drawerButton,
