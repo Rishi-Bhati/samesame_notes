@@ -18,6 +18,7 @@ import org.samesame.notes.sync.core.storage.BrowserIndexedDbKeyStore
 import org.samesame.notes.sync.records.HlcClock
 import org.samesame.notes.web.library.sync.BlobSyncStateStore
 import org.samesame.notes.web.library.sync.RevocableKeyStore
+import org.samesame.notes.web.library.sync.isRevocationStatus
 import org.samesame.notes.web.library.sync.WebSyncLocalStore
 import org.samesame.notes.web.library.sync.wipeBrowserSyncData
 import org.samesame.notes.web.storage.BlobStore
@@ -26,7 +27,7 @@ import org.samesame.notes.web.storage.BlobStore
  * Owns the browser's read-only [DefaultSyncEngine] lifecycle: connects when paired, pulls encrypted notes & media
  * blobs, and exposes connection state and a human-readable status label to the web viewer.
  *
- * On revocation (`DEVICE_REVOKED` over the WS, close code 4001, HTTP 403 or a non-recoverable engine error) the
+ * On revocation (`DEVICE_REVOKED` over the WS, close code 4001, HTTP 403 or a non-recoverable engine error other than a rollback alarm) the
  * browser stops syncing, wipes every synced note, blob and key, and shows the revoked banner. The wipe runs on its
  * own job (see [wipeBrowserSyncData]), and the revoked state is persisted in `localStorage`, so the banner survives a
  * reload until the user pairs again or dismisses it (E2E-2, WEB-2 item 9/14).
@@ -96,7 +97,7 @@ internal class WebSyncController(
         _statusLabel.value = "Syncing…"
         runCatching {
             eng.syncNow()
-            if (isRevokedStatus(eng.status.value)) {
+            if (isRevocationStatus(eng.status.value)) {
                 handleRevoked(eng)
                 return
             }
@@ -163,9 +164,6 @@ internal class WebSyncController(
         }.also { wipeJob = it }
     }
 
-    private fun isRevokedStatus(status: SyncStatus): Boolean =
-        status is SyncStatus.Error && !status.recoverable
-
     private fun isRevokedError(err: Throwable): Boolean =
         err is SyncTransportException && (err.errorCode == "DEVICE_REVOKED" || err.httpStatus == 403)
 
@@ -197,7 +195,7 @@ internal class WebSyncController(
         _statusLabel.value = "Syncing…"
         statusJob = scope.launch {
             eng.status.collect { st ->
-                if (isRevokedStatus(st)) {
+                if (isRevocationStatus(st)) {
                     handleRevoked(eng)
                 } else if (!_revoked.value) {
                     _statusLabel.value = formatStatus(st)
@@ -207,7 +205,7 @@ internal class WebSyncController(
         runCatching {
             eng.start()
             eng.syncNow()
-            if (isRevokedStatus(eng.status.value)) {
+            if (isRevocationStatus(eng.status.value)) {
                 handleRevoked(eng)
                 return
             }
@@ -233,7 +231,7 @@ internal class WebSyncController(
         is SyncStatus.Syncing -> "Syncing…"
         is SyncStatus.UpToDate -> "Synced"
         is SyncStatus.Offline -> "Offline"
-        is SyncStatus.Error -> if (!status.recoverable) REVOKED_MESSAGE else "Sync paused"
+        is SyncStatus.Error -> if (isRevocationStatus(status)) REVOKED_MESSAGE else "Sync paused"
     }
 
     companion object {

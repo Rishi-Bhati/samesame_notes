@@ -392,6 +392,7 @@ class BrowserIndexedDbKeyStore(
      */
     suspend fun wipe() {
         memoryVaultKey = null
+        memoryRetiredVaultKeys.clear()
         memorySession = null
         memoryWrappedNoteKeys.clear()
         // Do not hydrate note keys again from a database that is about to be deleted

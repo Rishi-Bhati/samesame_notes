@@ -14,6 +14,7 @@ class RevocableKeyStoreTest {
         override suspend fun loadVaultKey(): ByteArray? = null
         override suspend fun saveVaultKey(key: ByteArray) { writes += "vaultKey" }
         override suspend fun clearVaultKey() = Unit
+        override suspend fun addRetiredVaultKey(key: ByteArray) { writes += "retiredKey" }
         override suspend fun loadSession(): AuthSession? = null
         override suspend fun saveSession(session: AuthSession) { writes += "session" }
         override suspend fun clearSession() = Unit
@@ -28,6 +29,7 @@ class RevocableKeyStoreTest {
         saveSession(AuthSession("https://s", "a", "d", "t", "r", 1L, 1L))
         saveWrappedNoteKey("note-1", WrappedKey(ciphertext = "c", nonce = "n"))
         removeWrappedNoteKey("note-1")
+        addRetiredVaultKey(ByteArray(32))
     }
 
     @Test
@@ -35,7 +37,7 @@ class RevocableKeyStoreTest {
         val inner = RecordingKeyStore()
         val view = RevocableKeyStore(inner)
         view.writeEverything()
-        assertEquals(listOf("vaultKey", "session", "noteKey", "removeNoteKey"), inner.writes)
+        assertEquals(listOf("vaultKey", "session", "noteKey", "removeNoteKey", "retiredKey"), inner.writes)
 
         view.revoke()
         inner.writes.clear()

@@ -45,6 +45,7 @@ class BrowserIndexedDbKeyStoreWipeTest {
         val idb = FakeIndexedDb()
         val keyStore = BrowserIndexedDbKeyStore(rememberBrowser = true, dbName = "samesame-sync-keys", indexedDb = idb)
         keyStore.saveVaultKey(ByteArray(32) { it.toByte() })
+        keyStore.addRetiredVaultKey(ByteArray(32) { 1 })
         keyStore.saveSession(session())
         keyStore.saveWrappedNoteKey("note-1", WrappedKey(ciphertext = "c", nonce = "n"))
         assertNotNull(keyStore.loadVaultKey())
@@ -54,6 +55,7 @@ class BrowserIndexedDbKeyStoreWipeTest {
         keyStore.wipe()
 
         assertNull(keyStore.loadVaultKey())
+        assertTrue(keyStore.loadRetiredVaultKeys().isEmpty())
         assertNull(keyStore.loadSession())
         assertTrue(keyStore.listWrappedNoteKeys().isEmpty())
         assertEquals(listOf("kv", "wrapping_keys"), idb.cleared.map { it.second })

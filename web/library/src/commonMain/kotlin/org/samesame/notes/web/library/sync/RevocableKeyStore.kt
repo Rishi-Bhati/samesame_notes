@@ -23,6 +23,7 @@ class RevocableKeyStore(private val delegate: KeyStore) : KeyStore by delegate {
     }
 
     override suspend fun saveVaultKey(key: ByteArray) = write { delegate.saveVaultKey(key) }
+    override suspend fun addRetiredVaultKey(key: ByteArray) = write { delegate.addRetiredVaultKey(key) }
     override suspend fun saveSession(session: AuthSession) = write { delegate.saveSession(session) }
     override suspend fun saveWrappedNoteKey(noteId: String, wrapped: WrappedKey) =
         write { delegate.saveWrappedNoteKey(noteId, wrapped) }
