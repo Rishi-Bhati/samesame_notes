@@ -1005,11 +1005,13 @@ internal fun ComposerEditor(
             val c = e.state.engine.caret(e.body.selection.min)
             val v = viewport.visibleDoc
             val margin = 48f
-            val top = place.toDoc(0f, c.top).y; val bottom = place.toDoc(0f, c.bottom).y
-            val x = place.toDoc(c.x, 0f).x
+            val pTop = place.toDoc(c.x, c.top)
+            val pBot = place.toDoc(c.x, c.bottom)
+            val left = minOf(pTop.x, pBot.x); val right = maxOf(pTop.x, pBot.x)
+            val top = minOf(pTop.y, pBot.y); val bottom = maxOf(pTop.y, pBot.y)
             if (latestLayout.horizontal) {
-                if (x > v.right - margin) viewport.scrollTo(Offset(x - v.width + margin, viewport.scroll.y))
-                else if (x < v.left + margin) viewport.scrollTo(Offset(x - margin, viewport.scroll.y))
+                if (right > v.right - margin) viewport.scrollTo(Offset(right - v.width + margin, viewport.scroll.y))
+                else if (left < v.left + margin) viewport.scrollTo(Offset(left - margin, viewport.scroll.y))
             } else {
                 if (bottom > v.bottom - margin) viewport.scrollTo(Offset(viewport.scroll.x, bottom - v.height + margin))
                 else if (top < v.top + margin) viewport.scrollTo(Offset(viewport.scroll.x, top - margin))
