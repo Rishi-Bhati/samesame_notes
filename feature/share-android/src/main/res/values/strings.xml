@@ -61,4 +61,6 @@
     <string name="feature_share_pdf_password_wrong">Wrong password. Try again.</string>
     <string name="feature_share_pdf_password_too_long">Use %d characters or fewer.</string>
     <string name="feature_share_pdf_password_show">Show password</string>
+    <string name="feature_share_pdf_password_skip">Skip</string>
+    <string name="feature_share_pdf_password_skip_all">Skip all</string>
 </resources>

@@ -45,6 +45,19 @@ class BulkTransferTest {
         assertThat(BulkSummary.of(ImportSummary(emptyList(), emptyMap()))).containsExactly(SummaryLine(Kind.Imported, 0))
     }
 
+    @Test fun skippedProtectedPdfsCountUnderProtectedInBulkSummary() {
+        val lines = BulkSummary.of(
+            ImportSummary(
+                listOf(a),
+                mapOf(ImportFailure.CANCELLED to 2, ImportFailure.PROTECTED to 1),
+            ),
+        )
+        assertThat(lines).containsExactly(
+            SummaryLine(Kind.Imported, 1),
+            SummaryLine(Kind.Protected, 3),
+        ).inOrder()
+    }
+
     @Test fun exportSummary() {
         assertThat(BulkSummary.of(BulkExportResult(exported = 4, skippedLocked = 1, failed = 0)))
             .containsExactly(SummaryLine(Kind.Exported, 4), SummaryLine(Kind.SkippedLocked, 1)).inOrder()

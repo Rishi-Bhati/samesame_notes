@@ -156,7 +156,7 @@ class NoteImportService internal constructor(
                 when (kind) {
                     ImportKind.SDOCX -> notes.importSdocx(it, folderId)
                     ImportKind.SSNOTE -> notes.importNote(it, folderId)
-                    ImportKind.PDF -> importPdf(it, pdfTitle(source.label), folderId, pdfPasswords)
+                    ImportKind.PDF -> importPdf(it, pdfTitle(source.label), source.label, folderId, pdfPasswords)
                     ImportKind.TEXT -> importText(input, source.label, folderId)
                 }
             }
@@ -176,13 +176,14 @@ class NoteImportService internal constructor(
     suspend fun importAll(
         sources: List<ImportSource>,
         folderId: FolderId? = null,
+        pdfPasswords: PdfPasswordSource? = null,
         onProgress: (done: Int, total: Int, name: String) -> Unit = { _, _, _ -> },
     ): ImportSummary {
         val imported = ArrayList<NoteId>()
         val failures = LinkedHashMap<ImportFailure, Int>()
         sources.forEachIndexed { index, source ->
             onProgress(index, sources.size, source.label)
-            when (val r = import(source, folderId)) {
+            when (val r = import(source, folderId, pdfPasswords)) {
                 is ImportResult.Imported -> imported += r.id
                 is ImportResult.Failed -> failures.merge(r.reason, 1, Int::plus)
             }
@@ -198,13 +199,19 @@ class NoteImportService internal constructor(
     }
 
     /** `importPdf` renders from a file (PdfRenderer needs a seekable descriptor), so the stream is copied first. */
-    private suspend fun importPdf(input: InputStream, title: String, folderId: FolderId?, passwords: PdfPasswordSource?): NoteId {
+    private suspend fun importPdf(
+        input: InputStream,
+        title: String,
+        displayName: String,
+        folderId: FolderId?,
+        passwords: PdfPasswordSource?,
+    ): NoteId {
         scratch.mkdirs()
         val temp = File.createTempFile("import", ".pdf", scratch)
         var ready: File? = null
         try {
             temp.outputStream().use { LimitedInputStream(input, maxPdfBytes, "PDF", closeInput = false).copyTo(it) }
-            ready = if (passwords == null) temp else passwords.unlock(temp) ?: throw PdfUnlockCancelled()
+            ready = if (passwords == null) temp else passwords.unlock(temp, displayName.ifBlank { null }) ?: throw PdfUnlockCancelled()
             return notes.importPdf(listOf(ready), title, folderId)
         } finally {
             temp.delete()

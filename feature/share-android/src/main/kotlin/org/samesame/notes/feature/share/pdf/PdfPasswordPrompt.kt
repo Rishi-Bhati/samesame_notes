@@ -37,6 +37,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -61,25 +62,38 @@ import java.util.UUID
  * deletes it with the source after the import. Works on every API level (PdfBox, not the Android 15 renderer API).
  */
 @Stable
-class PdfPasswordPrompt(context: Context) : PdfPasswordSource {
+class PdfPasswordPrompt(context: Context, internal val allowSkipAll: Boolean = false) : PdfPasswordSource {
     private val app = context.applicationContext
 
-    internal class Request(val source: File, val result: CompletableDeferred<File?>)
+    internal class Request(val source: File, val displayName: String?, val result: CompletableDeferred<File?>)
 
     internal var request by mutableStateOf<Request?>(null)
         private set
 
+    /** True while a password dialog is currently open waiting for user input. */
+    val isPrompting: Boolean get() = request != null
+
+    @Volatile private var skipAllActive = false
+
+    /** Clears any previous "Skip all" choice at the start of a new bulk import batch. */
+    fun resetBulk() {
+        skipAllActive = false
+    }
+
     /**
      * [file] when it opens without a password; otherwise asks for it and returns the unlocked copy, or null when the user
-     * cancels. A file PdfBox can't read at all is returned as it is (the import reports it as damaged).
+     * cancels/skips. A file PdfBox can't read at all is returned as it is (the import reports it as damaged).
      */
-    override suspend fun unlock(file: File): File? {
+    override suspend fun unlock(file: File): File? = unlock(file, null)
+
+    override suspend fun unlock(file: File, displayName: String?): File? {
         val locked = withContext(Dispatchers.IO) {
             PdfTextExtractor.init(app)
             runCatching { PdfPasswordManager.needsPassword(file) }.getOrDefault(false)
         }
         if (!locked) return file
-        val r = Request(file, CompletableDeferred())
+        if (allowSkipAll && skipAllActive) return null
+        val r = Request(file, displayName, CompletableDeferred())
         request = r
         return try {
             r.result.await()
@@ -109,6 +123,11 @@ class PdfPasswordPrompt(context: Context) : PdfPasswordSource {
         r.result.complete(null)
     }
 
+    internal fun skipAll(r: Request) {
+        skipAllActive = true
+        r.result.complete(null)
+    }
+
     /** Gives up a prompt that is still open (its screen is going away): [unlock] returns null. */
     fun cancelPending() {
         request?.let { cancel(it) }
@@ -127,7 +146,9 @@ fun PdfPasswordPromptHost(prompt: PdfPasswordPrompt) {
     var wrong by remember(r) { mutableStateOf(false) }
     PdfPasswordDialog(
         wrong = wrong,
+        fileName = r.displayName,
         onCancel = { prompt.cancel(r) },
+        onSkipAll = if (prompt.allowSkipAll) ({ prompt.skipAll(r) }) else null,
         onDone = { password ->
             if (!busy) {
                 busy = true
@@ -145,7 +166,8 @@ fun PdfPasswordPromptHost(prompt: PdfPasswordPrompt) {
  * The reference's PDF password dialog: title "Enter Password", one masked field (hint "password", at most
  * [Limits.PDF_PASSWORD_MAX_LENGTH] characters, IME Done submits), an error under the field after a
  * wrong try, a "Show password" check box, Cancel / Done (Done disabled while the field is empty). Not cancelable by an
- * outside tap; there is no limit on tries.
+ * outside tap; there is no limit on tries. In bulk import ([onSkipAll] non-null), the dismiss action is "Skip" and
+ * "Skip all" skips every remaining protected PDF in the batch.
  */
 @Composable
 internal fun PdfPasswordDialog(
@@ -153,6 +175,8 @@ internal fun PdfPasswordDialog(
     onCancel: () -> Unit,
     onDone: (String) -> Unit,
     onEdited: () -> Unit,
+    fileName: String? = null,
+    onSkipAll: (() -> Unit)? = null,
 ) {
     val colors = SameSameTheme.colors
     var password by remember { mutableStateOf("") }
@@ -163,13 +187,23 @@ internal fun PdfPasswordDialog(
     AppDialog(
         onDismissRequest = {}, // the reference's dialog is not cancelable by Back or an outside tap
         onDismissClick = onCancel,
-        dismissLabel = stringResource(R.string.feature_share_cancel),
+        dismissLabel = stringResource(if (onSkipAll != null) R.string.feature_share_pdf_password_skip else R.string.feature_share_cancel),
         confirmLabel = stringResource(R.string.feature_share_done),
         onConfirm = { if (password.isNotEmpty()) onDone(password) },
         confirmEnabled = password.isNotEmpty(),
         title = stringResource(R.string.feature_share_pdf_password_title),
     ) {
         Column(Modifier.fillMaxWidth()) {
+            if (!fileName.isNullOrBlank()) {
+                Text(
+                    fileName,
+                    style = SameSameText.DialogMessage.capped(),
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+            }
             Box(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                 if (password.isEmpty()) {
                     Text(stringResource(R.string.feature_share_pdf_password_hint), style = SameSameText.DialogMessage.capped(), color = colors.textTertiary)
@@ -214,6 +248,21 @@ internal fun PdfPasswordDialog(
                 )
                 Spacer(Modifier.width(4.dp))
                 Text(stringResource(R.string.feature_share_pdf_password_show), style = SameSameText.DialogMessage.capped(), color = colors.textPrimary)
+            }
+            if (onSkipAll != null) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button, onClick = onSkipAll)
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Text(
+                        stringResource(R.string.feature_share_pdf_password_skip_all),
+                        style = SameSameText.Button.capped(),
+                        color = colors.accent,
+                    )
+                }
             }
         }
     }
