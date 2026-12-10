@@ -11,6 +11,8 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.samesame.notes.feature.settings.selfhost.SelfHostWizardPage
+import org.samesame.notes.feature.settings.selfhost.SyncSettingsPage
 import org.samesame.notes.feature.settings.update.LatestRelease
 import org.samesame.notes.feature.settings.update.UpdateChecker
 import org.samesame.notes.feature.settings.update.UpdateResult
@@ -96,14 +98,18 @@ import org.samesame.notes.core.designsystem.theme.fixedSp
 @Serializable
 data object SettingsKey : NavKey
 
-internal enum class Page { Main, Style, Toolbar, About, Privacy, Licences, Unlock, Export, Font, Backup }
+internal enum class Page { Main, Style, Toolbar, About, Privacy, Licences, Unlock, Export, Font, Backup, Sync, SelfHostWizard }
 
 @Composable
 fun SettingsRoute(onBack: () -> Unit, viewModel: SettingsViewModel = hiltViewModel()) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val update = viewModel::update
     var page by rememberSaveable { mutableStateOf(Page.Main) }
-    val parent = if (page == Page.Licences) Page.About else Page.Main
+    val parent = when (page) {
+        Page.Licences -> Page.About
+        Page.SelfHostWizard -> Page.Sync
+        else -> Page.Main
+    }
     BackHandler(enabled = page != Page.Main) { page = parent }
     val bulk = hiltViewModel<BulkTransferViewModel>()
     val importNotes = rememberImportLauncher(bulk)
@@ -111,6 +117,8 @@ fun SettingsRoute(onBack: () -> Unit, viewModel: SettingsViewModel = hiltViewMod
         Page.Main -> MainPage(settings, update, onBack = onBack, onOpen = { page = it }, onImport = importNotes)
         Page.Export -> ExportNotesPage(bulk, onBack = { page = parent })
         Page.Backup -> BackupPage(onBack = { page = parent })
+        Page.Sync -> SyncSettingsPage(onBack = { page = parent }, onOpenWizard = { page = Page.SelfHostWizard })
+        Page.SelfHostWizard -> SelfHostWizardPage(onFinish = { page = Page.Sync })
         Page.Unlock -> UnlockMethodsPage(onBack = { page = parent })
         Page.Style -> StylePage(settings, update, onBack = { page = parent })
         Page.Toolbar -> ToolbarPage(settings, update, onBack = { page = parent })
@@ -276,6 +284,12 @@ private fun MainPage(
                 SettingsRow(stringResource(R.string.feature_settings_export_notes), onClick = { onOpen(Page.Export) })
                 RowDivider()
                 SettingsRow(stringResource(R.string.feature_settings_backup), onClick = { onOpen(Page.Backup) })
+                RowDivider()
+                SettingsRow(
+                    stringResource(R.string.feature_settings_sync_title),
+                    summary = stringResource(R.string.feature_settings_sync_row_summary),
+                    onClick = { onOpen(Page.Sync) },
+                )
                 RowDivider()
                 SettingsRow(stringResource(R.string.feature_settings_auto_save), checked = settings.autoSaveNotes, onChecked = { v -> update { it.copy(autoSaveNotes = v) } })
             }

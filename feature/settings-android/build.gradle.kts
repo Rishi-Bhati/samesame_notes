@@ -1,13 +1,35 @@
 plugins {
     alias(libs.plugins.samesame.android.feature)
+    alias(libs.plugins.kotlin.serialization)
+}
+
+val generatedCloudBundleAssetsDir = layout.buildDirectory.dir("generated/cloud-deployer-assets")
+
+val copyCloudWorkerBundle = tasks.register<Copy>("copyCloudWorkerBundle") {
+    group = "build"
+    description = "Packages the bundled SameSame Cloud Worker (cloud/deployer/bundle/) into Android assets."
+    from(rootProject.file("cloud/deployer/bundle")) {
+        include("bundle.json", "worker.mjs")
+    }
+    into(generatedCloudBundleAssetsDir.map { it.dir("cloud-deployer") })
 }
 
 android {
     namespace = "org.samesame.notes.feature.settings"
+    sourceSets["main"].assets.srcDir(generatedCloudBundleAssetsDir)
+}
+
+tasks.named("preBuild") {
+    dependsOn(copyCloudWorkerBundle)
 }
 
 dependencies {
     api(projects.feature.settings)
+    implementation(projects.cloud.deployer.deployerApi)
+    implementation(projects.cloud.deployer.deployerCloudflare)
+    implementation(projects.sync.api)
+    implementation(projects.sync.cloud)
+    implementation(projects.platform.api)
     implementation(projects.feature.lockAndroid)
     implementation(projects.feature.shareAndroid)
     implementation(libs.androidx.activity.compose)

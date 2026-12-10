@@ -188,4 +188,29 @@
     </plurals>
     <string name="feature_settings_backup_restore_result_detail">Restored %1$d notes, skipped %2$d.</string>
     <string name="feature_settings_backup_choose_folder">Choose folder</string>
+
+    <!-- Sync & Self-host cloud wizard -->
+    <string name="feature_settings_sync_title">Sync</string>
+    <string name="feature_settings_sync_row_summary">Use my own free cloud</string>
+    <string name="feature_settings_sync_selfhost_section">Self-hosted cloud</string>
+    <string name="feature_settings_sync_use_own_cloud">Use my own free cloud</string>
+    <string name="feature_settings_sync_use_own_cloud_summary">Keep your notes in your own Cloudflare account. About 5 minutes, no card.</string>
+    <string name="feature_settings_sync_your_cloud_section">Your cloud</string>
+    <string name="feature_settings_sync_update_cloud">Update my cloud</string>
+    <string name="feature_settings_sync_checking_update">Checking for updates…</string>
+    <string name="feature_settings_sync_update_available_summary">Update available (server %1$s)</string>
+    <string name="feature_settings_sync_up_to_date_summary">Up to date (server %1$s)</string>
+    <string name="feature_settings_sync_open_cloud">Open my cloud</string>
+    <string name="feature_settings_sync_remove_key">Remove my key</string>
+    <string name="feature_settings_sync_remove_key_summary">Deletes the Cloudflare key from this device\'s keystore.</string>
+    <string name="feature_settings_sync_key_removed_toast">Cloudflare key removed from keystore</string>
+    <string name="feature_settings_wizard_intro_title">Your own cloud, in 3 steps</string>
+    <string name="feature_settings_wizard_signup_title">Create a Cloudflare account</string>
+    <string name="feature_settings_wizard_token_title">Give SameSame permission</string>
+    <string name="feature_settings_wizard_paste_title">Paste your key</string>
+    <string name="feature_settings_wizard_account_title">Which Cloudflare account?</string>
+    <string name="feature_settings_wizard_address_title">What should your cloud be called?</string>
+    <string name="feature_settings_wizard_deploying_title">Setting up your cloud</string>
+    <string name="feature_settings_wizard_done_title">Your cloud is ready</string>
+    <string name="feature_settings_wizard_error_title">Could not finish setup</string>
 </resources>
