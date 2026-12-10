@@ -149,7 +149,7 @@ val buildTextCrdtAndroidNative = tasks.register<BuildTextCrdtAndroidNativeTask>(
 }
 
 extensions.configure<KotlinMultiplatformAndroidComponentsExtension> {
-    onVariant { variant ->
+    onVariants(selector().all()) { variant ->
         variant.sources.jniLibs?.addGeneratedSourceDirectory(
             buildTextCrdtAndroidNative,
             BuildTextCrdtAndroidNativeTask::outputJniLibsDir,
