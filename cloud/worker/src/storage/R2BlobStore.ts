@@ -163,6 +163,10 @@ export class R2BlobStore implements BlobStore {
       };
     }
 
+    if (manifest.complete === 1) {
+      // Write-once: a finished blob is never overwritten (SEC-1 S6). Retries see init.alreadyExists instead.
+      return { ok: false, status: 409, code: "BLOB_ALREADY_COMPLETE", message: "Blob is complete and write-once" };
+    }
     await this.bucket.put(this.chunkKey(accountId, blobId, chunkIndex), buf, {
       httpMetadata: { contentType: "application/octet-stream" },
     });

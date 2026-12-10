@@ -55,6 +55,8 @@ import {
   DEFAULT_TOKEN_TTL_SECONDS,
   type Env,
   getServerMode,
+  isDevMultiBootstrap,
+  isTrustedProxy,
   PAIRING_RELAY_ACCOUNT_ID,
   parsePositiveInt,
   type VaultSocketAttachment,
@@ -75,6 +77,40 @@ import { R2BlobStore } from "../storage/R2BlobStore.js";
 import { SqliteBlobStore } from "../storage/SqliteBlobStore.js";
 
 const VALID_PLATFORMS = new Set<Platform>(["android", "desktop", "web", "jvm-test", "ts-test"]);
+
+// Catalog record field limits (SEC-1 S3). recordId and hlc are not counted in the quota, so they must stay short;
+// the ciphertext cap keeps one row well under the Durable Object SQLite row limit (~2 MB).
+export const MAX_CATALOG_RECORD_ID_CHARS = 256;
+export const MAX_CATALOG_NONCE_CHARS = 64;
+export const MAX_CATALOG_HLC_CHARS = 128;
+export const MAX_CATALOG_CIPHERTEXT_CHARS = 1024 * 1024;
+
+function catalogRecordProblem(
+  rec: Record<string, unknown> | null
+): { status: number; code: string; message: string } | null {
+  if (!rec || typeof rec !== "object") {
+    return { status: 400, code: "INVALID_RECORD", message: "record must be an object" };
+  }
+  const fields: Array<[string, number]> = [
+    ["recordId", MAX_CATALOG_RECORD_ID_CHARS],
+    ["nonce", MAX_CATALOG_NONCE_CHARS],
+    ["hlc", MAX_CATALOG_HLC_CHARS],
+    ["ciphertext", MAX_CATALOG_CIPHERTEXT_CHARS],
+  ];
+  for (const [name, max] of fields) {
+    const value = rec[name];
+    if (typeof value !== "string" || value.length === 0) {
+      return { status: 400, code: "INVALID_RECORD", message: "recordId, ciphertext, nonce, and hlc must be non-empty strings" };
+    }
+    if (value.length > max) {
+      return { status: 400, code: "INVALID_RECORD", message: `${name} is longer than ${max} characters` };
+    }
+  }
+  if (rec.expectedSeq !== undefined && !Number.isInteger(rec.expectedSeq)) {
+    return { status: 400, code: "INVALID_RECORD", message: "expectedSeq must be an integer" };
+  }
+  return null;
+}
 
 export class VaultDO extends DurableObject<Env> {
   private sql: SqlStorage;
@@ -104,6 +140,7 @@ export class VaultDO extends DurableObject<Env> {
         platform TEXT NOT NULL,
         public_key TEXT,
         refresh_token_hash TEXT NOT NULL UNIQUE,
+        prev_refresh_token_hash TEXT,
         created_at INTEGER NOT NULL,
         last_seen_at INTEGER NOT NULL,
         revoked_at INTEGER
@@ -188,6 +225,11 @@ export class VaultDO extends DurableObject<Env> {
         count INTEGER NOT NULL
       );
     `);
+    try {
+      this.sql.exec("ALTER TABLE devices ADD COLUMN prev_refresh_token_hash TEXT");
+    } catch {
+      // Column already exists on fresh or migrated DOs.
+    }
   }
 
   private getMeta(key: string): string | null {
@@ -384,10 +426,20 @@ export class VaultDO extends DurableObject<Env> {
 
   private fanOutToOthers(originDeviceId: string | null, event: VaultServerMessage): number {
     const payload = JSON.stringify(event);
+    const now = Date.now();
     let delivered = 0;
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as VaultSocketAttachment | null;
       if (!att || att.authenticated === false) continue;
+      if (att.exp !== undefined && now >= att.exp) {
+        try {
+          this.sendWsError(ws, "TOKEN_EXPIRED", "Device token expired; refresh required");
+          ws.close(4002, "Token expired");
+        } catch {
+          // ignore
+        }
+        continue;
+      }
       if (originDeviceId && att.deviceId === originDeviceId) continue;
       try {
         ws.send(payload);
@@ -404,6 +456,15 @@ export class VaultDO extends DurableObject<Env> {
     const path = url.pathname;
     const method = request.method;
 
+    if (method === "POST" && path === "/internal/bootstrap-guard/preflight") {
+      return this.handleBootstrapGuardPreflight(request);
+    }
+    if (method === "POST" && path === "/internal/bootstrap-guard/claim") {
+      return this.handleBootstrapGuardClaim(request);
+    }
+    if (method === "POST" && path === "/internal/room-preflight") {
+      return this.handleRoomPreflight(request);
+    }
     if (method === "POST" && path === "/internal/pair/bootstrap") {
       return this.handlePairBootstrap(request);
     }
@@ -465,7 +526,10 @@ export class VaultDO extends DurableObject<Env> {
     }
     const revokeMatch = path.match(/^\/internal\/devices\/([^/]+)$/);
     if (method === "DELETE" && revokeMatch) {
-      return this.handleRevokeDevice(decodeURIComponent(revokeMatch[1]));
+      return this.handleRevokeDevice(request, auth, decodeURIComponent(revokeMatch[1]));
+    }
+    if (method === "POST" && path === "/internal/recovery-verifier") {
+      return this.handleSetRecoveryVerifier(request, auth);
     }
     if (method === "POST" && path === "/internal/catalog/push") {
       return this.handleCatalogPushHttp(request, auth);
@@ -516,9 +580,165 @@ export class VaultDO extends DurableObject<Env> {
     return errorResponse(404, "NOT_FOUND", `Unknown VaultDO route: ${method} ${path}`);
   }
 
+  private async handleBootstrapGuardPreflight(request: Request): Promise<Response> {
+    const maxAttempts = parsePositiveInt(this.env.RATE_LIMIT_MAX_BOOTSTRAP, DEFAULT_RATE_LIMIT_MAX_BOOTSTRAP);
+    const rateLimited = this.checkRateLimit(
+      `global_bootstrap:${extractClientIp(request, isTrustedProxy(this.env))}`,
+      maxAttempts
+    );
+    if (rateLimited) return rateLimited;
+
+    if (!isDevMultiBootstrap(this.env)) {
+      const claimedAccountId = this.getMeta("claimed_account_id");
+      if (claimedAccountId !== null) {
+        return errorResponse(
+          403,
+          "SETUP_CODE_USED",
+          "This cloud already has an owner. Pair this device from one of your other devices."
+        );
+      }
+    }
+    return jsonResponse({ ok: true });
+  }
+
+  private async handleBootstrapGuardClaim(request: Request): Promise<Response> {
+    if (isDevMultiBootstrap(this.env)) {
+      return jsonResponse({ ok: true, multi: true });
+    }
+    let body: { accountId?: string };
+    try {
+      body = (await request.json()) as { accountId?: string };
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+    const accountId = body.accountId?.trim();
+    if (!accountId) {
+      return errorResponse(400, "INVALID_REQUEST", "accountId is required");
+    }
+    let conflict = false;
+    this.ctx.storage.transactionSync(() => {
+      const existing = this.getMeta("claimed_account_id");
+      if (existing !== null && existing !== accountId) {
+        conflict = true;
+        return;
+      }
+      this.setMeta("claimed_account_id", accountId);
+      this.setMeta("claimed_at", String(Date.now()));
+    });
+    if (conflict) {
+      return errorResponse(
+        403,
+        "SETUP_CODE_USED",
+        "This cloud already has an owner. Pair this device from one of your other devices."
+      );
+    }
+    return jsonResponse({ ok: true, claimedAccountId: accountId });
+  }
+
+  private async handleRoomPreflight(request: Request): Promise<Response> {
+    let body: { accountId?: string; deviceId?: string; includeQuota?: boolean };
+    try {
+      body = (await request.json()) as { accountId?: string; deviceId?: string; includeQuota?: boolean };
+    } catch {
+      body = {};
+    }
+    const activeDevices = this.sql
+      .exec<{ c: number }>("SELECT COUNT(*) AS c FROM devices WHERE revoked_at IS NULL")
+      .toArray()[0].c;
+    const deletedAt = this.getMeta("deleted_at");
+    const exists = activeDevices > 0 && deletedAt === null;
+    const vaultEpoch = this.getVaultEpoch();
+    const deviceActive =
+      exists && typeof body.deviceId === "string" && body.deviceId.length > 0
+        ? this.isDeviceActive(body.deviceId)
+        : false;
+    const revokedDeviceIds = this.sql
+      .exec<{ device_id: string }>("SELECT device_id FROM devices WHERE revoked_at IS NOT NULL")
+      .toArray()
+      .map((r) => r.device_id);
+
+    let usedBytes: number | undefined;
+    let maxAccountBytes: number | undefined;
+    if (body.includeQuota) {
+      const acct = this.getMeta("account_id") ?? body.accountId ?? "default";
+      const blobBytes = await this.blobStore.getTotalBlobBytes(acct);
+      usedBytes = blobBytes + this.getCatalogBytes() + this.getNoteBytes();
+      maxAccountBytes = this.getMaxAccountBytes();
+    }
+
+    return jsonResponse({
+      exists,
+      vaultEpoch,
+      deviceActive,
+      revokedDeviceIds,
+      ...(usedBytes !== undefined ? { usedBytes } : {}),
+      ...(maxAccountBytes !== undefined ? { maxAccountBytes } : {}),
+    });
+  }
+
+  private async handleSetRecoveryVerifier(request: Request, auth: VerifiedDevice): Promise<Response> {
+    let body: { recoveryVerifier?: string; currentRecoveryProof?: string };
+    try {
+      body = (await request.json()) as { recoveryVerifier?: string; currentRecoveryProof?: string };
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+    const verifier = typeof body.recoveryVerifier === "string" ? body.recoveryVerifier.trim() : "";
+    if (verifier.length < 16 || verifier.length > 256) {
+      return errorResponse(400, "INVALID_REQUEST", "recoveryVerifier must be 16-256 characters");
+    }
+    const existingHash = this.getMeta("recovery_verifier_hash");
+    if (existingHash !== null) {
+      const proof = typeof body.currentRecoveryProof === "string" ? body.currentRecoveryProof.trim() : "";
+      if (!proof || !timingSafeEqual(await sha256Hex(proof), existingHash)) {
+        return errorResponse(403, "RECOVERY_PROOF_REQUIRED", "Valid currentRecoveryProof is required to update recovery verifier");
+      }
+    } else {
+      const firstDeviceId = this.getMeta("first_device_id");
+      if (firstDeviceId && auth.deviceId !== firstDeviceId) {
+        return errorResponse(403, "FORBIDDEN", "Only the first device may register the initial recovery verifier");
+      }
+    }
+    const hash = await sha256Hex(verifier);
+    this.setMeta("recovery_verifier_hash", hash);
+    return jsonResponse({ ok: true });
+  }
+
+  private async verifyRecoveryProof(
+    request: Request,
+    auth: VerifiedDevice,
+    bodyProof?: string
+  ): Promise<Response | null> {
+    const storedHash = this.getMeta("recovery_verifier_hash");
+    const proof = (bodyProof ?? request.headers.get("X-Recovery-Proof") ?? "").trim();
+    if (storedHash !== null) {
+      if (!proof) {
+        return errorResponse(
+          403,
+          "RECOVERY_PROOF_REQUIRED",
+          "Recovery code proof is required for this destructive action"
+        );
+      }
+      const providedHash = await sha256Hex(proof);
+      if (!timingSafeEqual(providedHash, storedHash)) {
+        return errorResponse(403, "INVALID_RECOVERY_PROOF", "Recovery code proof does not match this vault");
+      }
+      return null;
+    }
+    const firstDeviceId = this.getMeta("first_device_id");
+    if (firstDeviceId && auth.deviceId !== firstDeviceId) {
+      return errorResponse(
+        403,
+        "RECOVERY_PROOF_REQUIRED",
+        "Recovery code proof is required for a secondary device to perform this destructive action"
+      );
+    }
+    return null;
+  }
+
   private async handlePairBootstrap(request: Request): Promise<Response> {
     const maxAttempts = parsePositiveInt(this.env.RATE_LIMIT_MAX_BOOTSTRAP, DEFAULT_RATE_LIMIT_MAX_BOOTSTRAP);
-    const rateLimited = this.checkRateLimit(`bootstrap:${extractClientIp(request)}`, maxAttempts);
+    const rateLimited = this.checkRateLimit(`bootstrap:${extractClientIp(request, isTrustedProxy(this.env))}`, maxAttempts);
     if (rateLimited) return rateLimited;
 
     const expectedSetupCode = this.env.SETUP_CODE?.trim();
@@ -529,9 +749,9 @@ export class VaultDO extends DurableObject<Env> {
       return errorResponse(503, "SERVER_MISCONFIGURED", "Server TOKEN_SECRET is not configured");
     }
 
-    let body: PairBootstrapRequest;
+    let body: PairBootstrapRequest & { recoveryVerifier?: string };
     try {
-      body = (await request.json()) as PairBootstrapRequest;
+      body = (await request.json()) as PairBootstrapRequest & { recoveryVerifier?: string };
     } catch {
       return errorResponse(400, "BAD_JSON", "Invalid JSON body");
     }
@@ -558,11 +778,18 @@ export class VaultDO extends DurableObject<Env> {
     const deviceId = randomId("dev");
     const refreshToken = randomToken(32);
     const refreshTokenHash = await sha256Hex(refreshToken);
+    const recoveryVerifier = typeof body.recoveryVerifier === "string" ? body.recoveryVerifier.trim() : "";
+    const recoveryVerifierHash = recoveryVerifier.length >= 16 ? await sha256Hex(recoveryVerifier) : null;
     const now = Date.now();
     const vaultEpoch = this.getVaultEpoch();
 
     this.ctx.storage.transactionSync(() => {
       this.setMeta("account_id", accountId);
+      this.setMeta("first_device_id", deviceId);
+      this.sql.exec("DELETE FROM meta WHERE key = 'deleted_at'");
+      if (recoveryVerifierHash !== null) {
+        this.setMeta("recovery_verifier_hash", recoveryVerifierHash);
+      }
       if (this.getMeta("vault_seq") === null) this.setMeta("vault_seq", "0");
       if (this.getMeta("vault_epoch") === null) this.setMeta("vault_epoch", String(vaultEpoch));
       this.setMeta("setup_code_consumed_at", String(now));
@@ -625,7 +852,7 @@ export class VaultDO extends DurableObject<Env> {
 
   private async handlePairComplete(request: Request): Promise<Response> {
     const maxAttempts = parsePositiveInt(this.env.RATE_LIMIT_MAX_PAIR, DEFAULT_RATE_LIMIT_MAX_PAIR);
-    const rateLimited = this.checkRateLimit(`pair_complete:${extractClientIp(request)}`, maxAttempts);
+    const rateLimited = this.checkRateLimit(`pair_complete:${extractClientIp(request, isTrustedProxy(this.env))}`, maxAttempts);
     if (rateLimited) return rateLimited;
 
     if (!this.env.TOKEN_SECRET?.trim()) {
@@ -701,7 +928,7 @@ export class VaultDO extends DurableObject<Env> {
 
   private async handlePairSessionCreate(request: Request): Promise<Response> {
     const maxAttempts = parsePositiveInt(this.env.RATE_LIMIT_MAX_PAIR, DEFAULT_RATE_LIMIT_MAX_PAIR);
-    const rateLimited = this.checkRateLimit(`pair_session_create:${extractClientIp(request)}`, maxAttempts);
+    const rateLimited = this.checkRateLimit(`pair_session_create:${extractClientIp(request, isTrustedProxy(this.env))}`, maxAttempts);
     if (rateLimited) return rateLimited;
 
     let body: PairSessionCreateRequest;
@@ -1161,7 +1388,7 @@ export class VaultDO extends DurableObject<Env> {
   }
 
   private async handleAuthRefresh(request: Request): Promise<Response> {
-    const rateLimited = this.checkRateLimit(`auth_refresh:${extractClientIp(request)}`, 30);
+    const rateLimited = this.checkRateLimit(`auth_refresh:${extractClientIp(request, isTrustedProxy(this.env))}`, 30);
     if (rateLimited) return rateLimited;
 
     if (!this.env.TOKEN_SECRET?.trim()) {
@@ -1185,6 +1412,7 @@ export class VaultDO extends DurableObject<Env> {
 
     let foundDeviceId: string | null = null;
     let revoked = false;
+    let reusedDeviceId: string | null = null;
     this.ctx.storage.transactionSync(() => {
       const rows = this.sql
         .exec<{ device_id: string; revoked_at: number | null }>(
@@ -1192,20 +1420,36 @@ export class VaultDO extends DurableObject<Env> {
           oldHash
         )
         .toArray();
-      if (rows.length === 0) return;
-      if (rows[0].revoked_at !== null) {
-        revoked = true;
+      if (rows.length > 0) {
+        if (rows[0].revoked_at !== null) {
+          revoked = true;
+          return;
+        }
+        foundDeviceId = rows[0].device_id;
+        this.sql.exec(
+          "UPDATE devices SET prev_refresh_token_hash = refresh_token_hash, refresh_token_hash = ?, last_seen_at = ? WHERE device_id = ?",
+          newRefreshHash,
+          now,
+          foundDeviceId
+        );
         return;
       }
-      foundDeviceId = rows[0].device_id;
-      this.sql.exec(
-        "UPDATE devices SET refresh_token_hash = ?, last_seen_at = ? WHERE device_id = ?",
-        newRefreshHash,
-        now,
-        foundDeviceId
-      );
+      // S10: detect replay of an already-rotated refresh token and revoke the compromised device.
+      const prevRows = this.sql
+        .exec<{ device_id: string; revoked_at: number | null }>(
+          "SELECT device_id, revoked_at FROM devices WHERE prev_refresh_token_hash = ?",
+          oldHash
+        )
+        .toArray();
+      if (prevRows.length > 0) {
+        reusedDeviceId = prevRows[0].device_id;
+      }
     });
 
+    if (reusedDeviceId) {
+      this.revokeDeviceInternal(reusedDeviceId, now);
+      return errorResponse(401, "REFRESH_TOKEN_REUSE", "Refresh token reuse detected; device revoked");
+    }
     if (revoked) {
       return errorResponse(401, "DEVICE_REVOKED", "Device has been revoked");
     }
@@ -1252,8 +1496,7 @@ export class VaultDO extends DurableObject<Env> {
     return jsonResponse(resp);
   }
 
-  private handleRevokeDevice(deviceId: string): Response {
-    const now = Date.now();
+  private revokeDeviceInternal(deviceId: string, now: number): { status: "ok" | "not_found" | "already_revoked"; nextEpoch: number } {
     let status = "ok" as "ok" | "not_found" | "already_revoked";
     let nextEpoch = this.getVaultEpoch();
 
@@ -1269,16 +1512,13 @@ export class VaultDO extends DurableObject<Env> {
         status = "already_revoked";
         return;
       }
-      this.sql.exec("UPDATE devices SET revoked_at = ? WHERE device_id = ?", now, deviceId);
+      this.sql.exec("UPDATE devices SET revoked_at = ?, prev_refresh_token_hash = NULL WHERE device_id = ?", now, deviceId);
       nextEpoch = this.getVaultEpoch() + 1;
       this.setMeta("vault_epoch", String(nextEpoch));
     });
 
-    if (status === "not_found") {
-      return errorResponse(404, "DEVICE_NOT_FOUND", `Device ${deviceId} not found`);
-    }
-    if (status === "already_revoked") {
-      return errorResponse(409, "ALREADY_REVOKED", `Device ${deviceId} is already revoked`);
+    if (status !== "ok") {
+      return { status, nextEpoch };
     }
 
     for (const ws of this.ctx.getWebSockets()) {
@@ -1317,6 +1557,39 @@ export class VaultDO extends DurableObject<Env> {
       );
     }
 
+    return { status: "ok", nextEpoch };
+  }
+
+  private async handleRevokeDevice(request: Request, auth: VerifiedDevice, deviceId: string): Promise<Response> {
+    const firstDeviceId = this.getMeta("first_device_id");
+    // S13: removing the vault's first device needs a recovery-code proof, because that is how a stolen secondary
+    // device would lock the owner out. A device removing *itself* is not escalation, so "leave this vault" keeps
+    // working on the first device without asking for the 24 words.
+    if (firstDeviceId && deviceId === firstDeviceId && auth.deviceId !== firstDeviceId) {
+      let bodyProof: string | undefined;
+      try {
+        const text = await request.text();
+        if (text.trim().length > 0) {
+          const parsed = JSON.parse(text) as { recoveryProof?: string };
+          if (typeof parsed.recoveryProof === "string") bodyProof = parsed.recoveryProof;
+        }
+      } catch {
+        // Optional body on DELETE; header X-Recovery-Proof may be used instead.
+      }
+      const proofErr = await this.verifyRecoveryProof(request, auth, bodyProof);
+      if (proofErr) return proofErr;
+    }
+
+    const now = Date.now();
+    const { status, nextEpoch } = this.revokeDeviceInternal(deviceId, now);
+
+    if (status === "not_found") {
+      return errorResponse(404, "DEVICE_NOT_FOUND", `Device ${deviceId} not found`);
+    }
+    if (status === "already_revoked") {
+      return errorResponse(409, "ALREADY_REVOKED", `Device ${deviceId} is already revoked`);
+    }
+
     const resp: DeviceRevokeResponse = { ok: true, deviceId, vaultEpoch: nextEpoch, revokedAt: now };
     return jsonResponse(resp);
   }
@@ -1330,6 +1603,13 @@ export class VaultDO extends DurableObject<Env> {
   > {
     if (!Array.isArray(body.records)) {
       return { ok: false, status: 400, code: "INVALID_REQUEST", message: "records array is required" };
+    }
+    // SEC-1 S3: only short strings outside the quota-counted ciphertext; non-strings used to reach SQLite.
+    for (const rec of body.records as unknown as Array<Record<string, unknown>>) {
+      const bad = catalogRecordProblem(rec);
+      if (bad) {
+        return { ok: false, status: bad.status, code: bad.code, message: bad.message };
+      }
     }
 
     const incomingBytes = body.records.reduce(
@@ -1904,15 +2184,17 @@ export class VaultDO extends DurableObject<Env> {
   }
 
   private async handleDeleteAccount(request: Request, auth: VerifiedDevice): Promise<Response> {
-    let body: AccountDeleteRequest;
+    let body: AccountDeleteRequest & { recoveryProof?: string };
     try {
-      body = (await request.json()) as AccountDeleteRequest;
+      body = (await request.json()) as AccountDeleteRequest & { recoveryProof?: string };
     } catch {
       return errorResponse(400, "BAD_JSON", "Invalid JSON body");
     }
     if (body.confirm !== "DELETE_ACCOUNT") {
       return errorResponse(400, "CONFIRMATION_REQUIRED", 'Body must include {"confirm":"DELETE_ACCOUNT"}');
     }
+    const proofErr = await this.verifyRecoveryProof(request, auth, body.recoveryProof);
+    if (proofErr) return proofErr;
 
     const noteIds = new Set<string>();
     for (const r of this.sql.exec<{ note_id: string }>("SELECT note_id FROM known_notes").toArray()) {
@@ -1959,6 +2241,8 @@ export class VaultDO extends DurableObject<Env> {
     const catalogBytes = this.getCatalogBytes();
     const { deletedBlobs, deletedBytes: deletedBlobBytes } = await this.blobStore.deleteAllForAccount(auth.accountId);
 
+    const nextEpochAfterDelete = this.getVaultEpoch() + 1;
+    const deletedAt = Date.now();
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM devices");
       this.sql.exec("DELETE FROM pairing_codes");
@@ -1969,6 +2253,10 @@ export class VaultDO extends DurableObject<Env> {
       this.sql.exec("DELETE FROM known_notes");
       this.sql.exec("DELETE FROM rate_limits");
       this.sql.exec("DELETE FROM meta");
+      // S5: keep vault_epoch monotonic across account deletion and record deleted_at
+      // so old tokens cannot recreate rooms or reuse stale epochs.
+      this.setMeta("vault_epoch", String(nextEpochAfterDelete));
+      this.setMeta("deleted_at", String(deletedAt));
     });
 
     const resp: AccountDeleteResponse = {
@@ -1994,6 +2282,7 @@ export class VaultDO extends DurableObject<Env> {
       deviceId: auth.deviceId,
       vaultEpoch: auth.vaultEpoch,
       authenticated: true,
+      exp: auth.exp,
     };
     server.serializeAttachment(attachment);
     return new Response(null, { status: 101, webSocket: client });
@@ -2093,6 +2382,7 @@ export class VaultDO extends DurableObject<Env> {
         deviceId: verified.payload.deviceId,
         vaultEpoch: verified.payload.vaultEpoch,
         authenticated: true,
+        exp: verified.payload.exp,
       };
       ws.serializeAttachment(nextAtt);
       ws.send(
@@ -2105,6 +2395,12 @@ export class VaultDO extends DurableObject<Env> {
           ...(authMsg.reqId !== undefined ? { reqId: authMsg.reqId } : {}),
         })
       );
+      return;
+    }
+
+    if (att.exp !== undefined && Date.now() >= att.exp) {
+      this.sendWsError(ws, "TOKEN_EXPIRED", "Device token expired; refresh required");
+      ws.close(4002, "Token expired");
       return;
     }
 

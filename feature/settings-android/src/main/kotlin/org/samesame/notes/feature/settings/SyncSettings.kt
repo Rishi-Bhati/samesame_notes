@@ -209,6 +209,13 @@ internal class SyncViewModel @Inject constructor(
         }
     }
 
+    fun deleteCloudAccount(recoveryWords: String) {
+        runAction {
+            controller.deleteCloudAccount(recoveryWords)
+            _ui.update { it.copy(devices = emptyList(), recoveryWords = null, activeInvite = null) }
+        }
+    }
+
     fun clearError() {
         _ui.update { it.copy(error = null, errorDetail = null) }
     }
@@ -272,6 +279,7 @@ internal fun SyncPage(
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var showJoinManualDialog by rememberSaveable { mutableStateOf(false) }
     var showTurnOffDialog by rememberSaveable { mutableStateOf(false) }
+    var showDeleteAccountDialog by rememberSaveable { mutableStateOf(false) }
     var showPairBrowserChoiceDialog by rememberSaveable { mutableStateOf(false) }
     var showPastePairingLinkDialog by rememberSaveable { mutableStateOf(false) }
     var pendingConfirmPairingUri by rememberSaveable { mutableStateOf<String?>(null) }
@@ -494,6 +502,13 @@ internal fun SyncPage(
                         summary = stringResource(R.string.feature_settings_sync_turn_off_summary),
                         enabled = !ui.busy,
                         onClick = { showTurnOffDialog = true },
+                    )
+                    RowDivider()
+                    SettingsRow(
+                        title = stringResource(R.string.feature_settings_sync_delete_account),
+                        summary = stringResource(R.string.feature_settings_sync_delete_account_summary),
+                        enabled = !ui.busy,
+                        onClick = { showDeleteAccountDialog = true },
                     )
                 }
             }
@@ -721,6 +736,42 @@ internal fun SyncPage(
                 viewModel.approveBrowserPairing(confirmUri)
             },
             onDismiss = { pendingConfirmPairingUri = null },
+        )
+    }
+
+    if (showDeleteAccountDialog) {
+        var recoveryWordsInput by rememberSaveable { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showDeleteAccountDialog = false },
+            title = { Text(stringResource(R.string.feature_settings_sync_delete_account_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(stringResource(R.string.feature_settings_sync_delete_account_message))
+                    OutlinedTextField(
+                        value = recoveryWordsInput,
+                        onValueChange = { recoveryWordsInput = it },
+                        label = { Text(stringResource(R.string.feature_settings_sync_recovery_words_label)) },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = recoveryWordsInput.trim().isNotEmpty() && !ui.busy,
+                    onClick = {
+                        showDeleteAccountDialog = false
+                        viewModel.deleteCloudAccount(recoveryWordsInput)
+                    },
+                ) {
+                    Text(stringResource(R.string.feature_settings_sync_delete_account_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteAccountDialog = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
         )
     }
 
@@ -1165,6 +1216,7 @@ private fun platformLabel(platform: SyncPlatform): String = when (platform) {
 private fun errorMessage(error: SyncSetupError, detail: String?): String = when (error) {
     SyncSetupError.Network -> stringResource(R.string.feature_settings_sync_err_network)
     SyncSetupError.SetupCode -> stringResource(R.string.feature_settings_sync_err_setup_code)
+    SyncSetupError.SetupCodeUsed -> stringResource(R.string.feature_settings_sync_err_setup_code_used)
     SyncSetupError.PairingCode -> stringResource(R.string.feature_settings_sync_err_pairing_code)
     SyncSetupError.RecoveryWords -> stringResource(R.string.feature_settings_sync_err_recovery_words)
     SyncSetupError.WrongVault -> stringResource(R.string.feature_settings_sync_err_wrong_vault)

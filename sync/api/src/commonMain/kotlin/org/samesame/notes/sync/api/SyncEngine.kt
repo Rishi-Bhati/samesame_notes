@@ -72,4 +72,16 @@ interface SyncEngine {
 
     suspend fun flushOutbox()
     suspend fun pullAll()
+
+    /**
+     * Rotates the vault key (keeping the previous key read-only in [KeyStore]) and re-wraps all note keys
+     * under the new vault key (K4). Returns the new vault key, or null if no vault key was loaded.
+     */
+    suspend fun rotateVaultKey(): ByteArray? = null
+
+    /**
+     * Adopts a rotated vault key received from a remaining peer device, keeping the previous key read-only
+     * so historical catalog entries and wrapped note keys remain readable (K4).
+     */
+    suspend fun adoptRotatedVaultKey(newVaultKey: ByteArray) {}
 }

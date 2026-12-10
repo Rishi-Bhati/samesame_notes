@@ -182,6 +182,14 @@ interface SyncTransport {
     suspend fun listDevices(): List<DeviceInfo>
     suspend fun revokeDevice(deviceId: String): Long
 
+    /** Registers the recovery-code verifier derived from the vault key (S13). */
+    suspend fun registerRecoveryVerifier(verifier: String) {}
+
+    /** Permanently deletes the cloud account (requires recovery-code proof when configured, S13). */
+    suspend fun deleteAccount(recoveryProof: String? = null) {
+        throw UnsupportedOperationException("Account deletion is not supported by this transport")
+    }
+
     suspend fun pushCatalog(
         records: List<CatalogRecordUpload>,
         expectedVaultSeq: Long? = null,

@@ -464,6 +464,41 @@ class SameSameCloudTransport(
         return res.vaultEpoch
     }
 
+    override suspend fun registerRecoveryVerifier(verifier: String) {
+        val response = executeHttp(authenticated = true) { session ->
+            httpClient.post("$baseUrl/api/vault/recovery-verifier") {
+                applyHeaders(session, authenticated = true)
+                contentType(ContentType.Application.Json)
+                setBody(json.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), kotlinx.serialization.json.buildJsonObject {
+                    put("recoveryVerifier", kotlinx.serialization.json.JsonPrimitive(verifier))
+                }))
+            }
+        }
+        val text = response.bodyAsText()
+        if (!response.status.isSuccess()) {
+            throw parseHttpError(response.status.value, text)
+        }
+    }
+
+    override suspend fun deleteAccount(recoveryProof: String?) {
+        val response = executeHttp(authenticated = true) { session ->
+            httpClient.delete("$baseUrl/api/account") {
+                applyHeaders(session, authenticated = true)
+                contentType(ContentType.Application.Json)
+                setBody(json.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), kotlinx.serialization.json.buildJsonObject {
+                    put("confirm", kotlinx.serialization.json.JsonPrimitive("DELETE_ACCOUNT"))
+                    if (!recoveryProof.isNullOrBlank()) {
+                        put("recoveryProof", kotlinx.serialization.json.JsonPrimitive(recoveryProof))
+                    }
+                }))
+            }
+        }
+        val text = response.bodyAsText()
+        if (!response.status.isSuccess()) {
+            throw parseHttpError(response.status.value, text)
+        }
+    }
+
     override suspend fun pushCatalog(
         records: List<CatalogRecordUpload>,
         expectedVaultSeq: Long?,

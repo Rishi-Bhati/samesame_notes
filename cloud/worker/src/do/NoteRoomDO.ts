@@ -25,7 +25,10 @@ import type {
 } from "../../../protocol/generated/ts/protocol.js";
 import { encodeShareToken, randomId, randomToken, sha256Hex, timingSafeEqual } from "../crypto/token.js";
 import {
+  DEFAULT_MAX_SHARE_BYTES,
   DEFAULT_NOTIFY_COALESCE_MS,
+  DEFAULT_RATE_LIMIT_MAX_SHARE_WRITES,
+  DEFAULT_RATE_LIMIT_WINDOW_MS,
   type Env,
   parsePositiveInt,
   type RoomPermission,
@@ -35,8 +38,63 @@ import { errorResponse, jsonResponse } from "../http.js";
 
 const VALID_SHARE_PERMISSIONS = new Set<SharePermission>(["view", "edit"]);
 
+// SEC-1 S4: field checks for updates and ops. Durable Object SQLite rejects single rows over ~2 MB with
+// SQLITE_TOOBIG (an uncaught 500), so single-row updates stay capped at 1.5 MiB.
+// SEC-2 S14: snapshots are chunked across rows (512 KiB each), so large notes up to 16 MiB can compact.
+export const MAX_NOTE_PAYLOAD_CHARS = 1536 * 1024;
+export const MAX_SNAPSHOT_PAYLOAD_CHARS = 16 * 1024 * 1024;
+const SNAPSHOT_CHUNK_CHARS = 512 * 1024;
+const MAX_NOTE_ID_CHARS = 128;
+const MAX_NOTE_NONCE_CHARS = 64;
+const VAULT_STATUS_CACHE_TTL_MS = 30_000;
+
+interface CachedVaultStatus {
+  exists: boolean;
+  vaultEpoch: number;
+  revokedDeviceIds: Set<string>;
+  fetchedAt: number;
+}
+
+interface VaultPreflightResponse {
+  exists: boolean;
+  vaultEpoch: number;
+  deviceActive: boolean;
+  revokedDeviceIds: string[];
+  usedBytes?: number;
+  maxAccountBytes?: number;
+}
+
+function notePayloadProblem(
+  id: unknown,
+  ciphertext: unknown,
+  nonce: unknown,
+  expectedBaseSeq?: unknown,
+  maxChars: number = MAX_NOTE_PAYLOAD_CHARS
+): { status: number; code: string; message: string } | null {
+  if (
+    typeof id !== "string" ||
+    typeof ciphertext !== "string" ||
+    typeof nonce !== "string" ||
+    id.length === 0 ||
+    ciphertext.length === 0 ||
+    nonce.length === 0 ||
+    id.length > MAX_NOTE_ID_CHARS ||
+    nonce.length > MAX_NOTE_NONCE_CHARS
+  ) {
+    return { status: 400, code: "INVALID_REQUEST", message: "id, ciphertext and nonce must be non-empty short strings" };
+  }
+  if (expectedBaseSeq !== undefined && !Number.isInteger(expectedBaseSeq)) {
+    return { status: 400, code: "INVALID_REQUEST", message: "expectedBaseSeq must be an integer" };
+  }
+  if (ciphertext.length > maxChars) {
+    return { status: 413, code: "PAYLOAD_TOO_LARGE", message: `ciphertext is longer than ${maxChars} characters` };
+  }
+  return null;
+}
+
 export class NoteRoomDO extends DurableObject<Env> {
   private sql: SqlStorage;
+  private vaultStatusCache: Map<string, CachedVaultStatus> = new Map();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -84,6 +142,22 @@ export class NoteRoomDO extends DurableObject<Env> {
         expires_at INTEGER,
         revoked_at INTEGER
       );
+
+      CREATE TABLE IF NOT EXISTS snapshot_chunks (
+        chunk_index INTEGER PRIMARY KEY,
+        data TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS share_usage (
+        share_id TEXT PRIMARY KEY,
+        bytes_written INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE TABLE IF NOT EXISTS share_rate_limits (
+        bucket_key TEXT PRIMARY KEY,
+        window_start INTEGER NOT NULL,
+        count INTEGER NOT NULL
+      );
     `);
   }
 
@@ -126,11 +200,30 @@ export class NoteRoomDO extends DurableObject<Env> {
 
   private broadcastToOthers(originWs: WebSocket | null, originDeviceId: string | null, msg: RoomServerMessage): void {
     const payload = JSON.stringify(msg);
+    const now = Date.now();
     for (const ws of this.ctx.getWebSockets()) {
       if (originWs && ws === originWs) continue;
-      if (!originWs && originDeviceId) {
-        const att = ws.deserializeAttachment() as RoomSocketAttachment | null;
-        if (att && att.deviceId === originDeviceId) continue;
+      const att = ws.deserializeAttachment() as RoomSocketAttachment | null;
+      if (att) {
+        if (att.exp !== undefined && now >= att.exp) {
+          try {
+            ws.send(JSON.stringify({ type: "error", code: "TOKEN_EXPIRED", message: "Device token expired" }));
+            ws.close(4002, "Token expired");
+          } catch {
+            // ignore
+          }
+          continue;
+        }
+        if (att.shareExpiresAt !== undefined && now >= att.shareExpiresAt) {
+          try {
+            ws.send(JSON.stringify({ type: "error", code: "SHARE_EXPIRED", message: "Share token expired" }));
+            ws.close(4003, "Share expired");
+          } catch {
+            // ignore
+          }
+          continue;
+        }
+        if (!originWs && originDeviceId && att.deviceId === originDeviceId) continue;
       }
       try {
         ws.send(payload);
@@ -138,6 +231,172 @@ export class NoteRoomDO extends DurableObject<Env> {
         // ignore closing sockets
       }
     }
+  }
+
+  private async fetchVaultPreflight(
+    accountId: string,
+    deviceId: string | undefined,
+    includeQuota: boolean
+  ): Promise<VaultPreflightResponse> {
+    const vaultStub = this.env.VAULT_DO.get(this.env.VAULT_DO.idFromName(accountId));
+    const res = await vaultStub.fetch("https://vault.internal/internal/room-preflight", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accountId, deviceId, includeQuota }),
+    });
+    const data = (await res.json()) as VaultPreflightResponse;
+    this.vaultStatusCache.set(accountId, {
+      exists: data.exists,
+      vaultEpoch: data.vaultEpoch,
+      revokedDeviceIds: new Set(data.revokedDeviceIds ?? []),
+      fetchedAt: Date.now(),
+    });
+    if (data.vaultEpoch > this.getMinVaultEpoch()) {
+      this.enforceOwnerEpoch(String(data.vaultEpoch));
+    }
+    if (!data.exists) {
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.close(4002, "Account deleted");
+        } catch {
+          // ignore
+        }
+      }
+    } else if (data.revokedDeviceIds && data.revokedDeviceIds.length > 0) {
+      const revoked = new Set(data.revokedDeviceIds);
+      for (const ws of this.ctx.getWebSockets()) {
+        const att = ws.deserializeAttachment() as RoomSocketAttachment | null;
+        if (att && att.permission === "owner" && revoked.has(att.deviceId)) {
+          try {
+            ws.close(4001, "Device revoked");
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+    return data;
+  }
+
+  /**
+   * S5: Verifies with VaultDO (cached up to 30 s) that the account exists, the device is not revoked,
+   * and the token's vaultEpoch is current.
+   */
+  private async checkOwnerAccessWithVault(
+    accountId: string,
+    deviceId: string,
+    tokenEpoch: number
+  ): Promise<Response | null> {
+    const now = Date.now();
+    const cached = this.vaultStatusCache.get(accountId);
+    if (cached && now - cached.fetchedAt < VAULT_STATUS_CACHE_TTL_MS) {
+      if (!cached.exists) {
+        return errorResponse(401, "ACCOUNT_DELETED", "Account does not exist or has been deleted");
+      }
+      if (cached.revokedDeviceIds.has(deviceId)) {
+        return errorResponse(401, "DEVICE_REVOKED", "Device has been revoked");
+      }
+      if (tokenEpoch < cached.vaultEpoch) {
+        return errorResponse(401, "TOKEN_EPOCH_STALE", "Vault epoch changed; refresh token required");
+      }
+      return null;
+    }
+
+    const status = await this.fetchVaultPreflight(accountId, deviceId, false);
+    if (!status.exists) {
+      return errorResponse(401, "ACCOUNT_DELETED", "Account does not exist or has been deleted");
+    }
+    if (!status.deviceActive) {
+      return errorResponse(401, "DEVICE_REVOKED", "Device has been revoked or is unknown");
+    }
+    if (tokenEpoch < status.vaultEpoch) {
+      return errorResponse(401, "TOKEN_EPOCH_STALE", "Vault epoch changed; refresh token required");
+    }
+    return null;
+  }
+
+  /** S4b: Checks account quota with VaultDO before accepting a write. */
+  private async checkAccountQuotaForWrite(accountId: string, incomingBytes: number): Promise<Response | null> {
+    const status = await this.fetchVaultPreflight(accountId, undefined, true);
+    if (!status.exists) {
+      return errorResponse(401, "ACCOUNT_DELETED", "Account does not exist or has been deleted");
+    }
+    if (
+      status.usedBytes !== undefined &&
+      status.maxAccountBytes !== undefined &&
+      status.usedBytes + incomingBytes > status.maxAccountBytes
+    ) {
+      return errorResponse(
+        413,
+        "QUOTA_EXCEEDED",
+        `Account storage quota exceeded (${status.usedBytes + incomingBytes} > ${status.maxAccountBytes} bytes)`
+      );
+    }
+    return null;
+  }
+
+  /** S4b: Per-share write rate limit and cumulative size cap for guest edit links. */
+  private checkShareWriteLimits(shareId: string, incomingBytes: number): Response | null {
+    const now = Date.now();
+    const windowMs = parsePositiveInt(this.env.RATE_LIMIT_WINDOW_MS, DEFAULT_RATE_LIMIT_WINDOW_MS);
+    const maxWrites = parsePositiveInt(this.env.RATE_LIMIT_MAX_SHARE_WRITES, DEFAULT_RATE_LIMIT_MAX_SHARE_WRITES);
+    const maxShareBytes = parsePositiveInt(this.env.MAX_SHARE_BYTES, DEFAULT_MAX_SHARE_BYTES);
+
+    const key = `share_write:${shareId}`;
+    let rateExceeded = false;
+    let retryAfterSeconds = 1;
+    this.ctx.storage.transactionSync(() => {
+      const rows = this.sql
+        .exec<{ window_start: number; count: number }>(
+          "SELECT window_start, count FROM share_rate_limits WHERE bucket_key = ?",
+          key
+        )
+        .toArray();
+      if (rows.length === 0 || now - rows[0].window_start >= windowMs) {
+        this.sql.exec(
+          "INSERT INTO share_rate_limits (bucket_key, window_start, count) VALUES (?, ?, 1) ON CONFLICT(bucket_key) DO UPDATE SET window_start = excluded.window_start, count = 1",
+          key,
+          now
+        );
+        return;
+      }
+      if (rows[0].count >= maxWrites) {
+        rateExceeded = true;
+        retryAfterSeconds = Math.max(1, Math.ceil((rows[0].window_start + windowMs - now) / 1000));
+        return;
+      }
+      this.sql.exec("UPDATE share_rate_limits SET count = count + 1 WHERE bucket_key = ?", key);
+    });
+    if (rateExceeded) {
+      return errorResponse(
+        429,
+        "RATE_LIMITED",
+        "Guest write rate limit exceeded",
+        { retryAfterSeconds },
+        { "Retry-After": String(retryAfterSeconds) }
+      );
+    }
+
+    const usageRows = this.sql
+      .exec<{ bytes_written: number }>("SELECT bytes_written FROM share_usage WHERE share_id = ?", shareId)
+      .toArray();
+    const used = usageRows.length > 0 ? usageRows[0].bytes_written : 0;
+    if (used + incomingBytes > maxShareBytes) {
+      return errorResponse(
+        413,
+        "SHARE_QUOTA_EXCEEDED",
+        `Share write size cap exceeded (${used + incomingBytes} > ${maxShareBytes} bytes)`
+      );
+    }
+    return null;
+  }
+
+  private recordShareBytes(shareId: string, bytes: number): void {
+    this.sql.exec(
+      "INSERT INTO share_usage (share_id, bytes_written) VALUES (?, ?) ON CONFLICT(share_id) DO UPDATE SET bytes_written = bytes_written + excluded.bytes_written",
+      shareId,
+      bytes
+    );
   }
 
   private activePeerDeviceIds(): string[] {
@@ -178,7 +437,7 @@ export class NoteRoomDO extends DurableObject<Env> {
   private async verifyShareHeaders(
     request: Request,
     requiredPermission: "view" | "edit"
-  ): Promise<{ ok: true; shareId: string; permission: SharePermission } | { ok: false; response: Response }> {
+  ): Promise<{ ok: true; shareId: string; permission: SharePermission; expiresAt: number | null } | { ok: false; response: Response }> {
     const shareId = request.headers.get("X-Share-Id");
     const shareSecret = request.headers.get("X-Share-Secret");
     if (!shareId || !shareSecret) {
@@ -211,7 +470,7 @@ export class NoteRoomDO extends DurableObject<Env> {
       return { ok: false, response: errorResponse(403, "FORBIDDEN", "View-only share token cannot modify note") };
     }
 
-    return { ok: true, shareId, permission: row.permission };
+    return { ok: true, shareId, permission: row.permission, expiresAt: row.expires_at };
   }
 
   private appendUpdate(
@@ -349,9 +608,11 @@ export class NoteRoomDO extends DurableObject<Env> {
     const authMode = request.headers.get("X-Auth-Mode") ?? "owner";
 
     if (method === "POST" && path === "/internal/destroy") {
+      this.vaultStatusCache.clear();
       return this.handleDestroy();
     }
     if (method === "POST" && path === "/internal/epoch") {
+      this.vaultStatusCache.clear();
       const body = (await request.json().catch(() => ({}))) as { minVaultEpoch?: number };
       if (typeof body.minVaultEpoch === "number" && body.minVaultEpoch > this.getMinVaultEpoch()) {
         this.enforceOwnerEpoch(String(body.minVaultEpoch));
@@ -359,12 +620,15 @@ export class NoteRoomDO extends DurableObject<Env> {
       return jsonResponse({ ok: true, minVaultEpoch: this.getMinVaultEpoch() });
     }
 
-    if (authMode === "owner") {
-      const epochErr = this.enforceOwnerEpoch(request.headers.get("X-Vault-Epoch"));
-      if (epochErr) return epochErr;
-    }
-
     const deviceId = request.headers.get("X-Device-Id") ?? "unknown";
+    if (authMode === "owner") {
+      const epochHeader = request.headers.get("X-Vault-Epoch");
+      const epochErr = this.enforceOwnerEpoch(epochHeader);
+      if (epochErr) return epochErr;
+      const tokenEpoch = Number(epochHeader ?? "1") || 1;
+      const vaultAccessErr = await this.checkOwnerAccessWithVault(accountId, deviceId, tokenEpoch);
+      if (vaultAccessErr) return vaultAccessErr;
+    }
 
     if (path === "/internal/shares" || path.startsWith("/internal/shares/")) {
       if (authMode !== "owner") {
@@ -385,12 +649,14 @@ export class NoteRoomDO extends DurableObject<Env> {
 
     if (method === "POST" && path === "/internal/updates") {
       let effectiveDeviceId = deviceId;
+      let shareId: string | undefined;
       if (authMode === "share") {
         const shareCheck = await this.verifyShareHeaders(request, "edit");
         if (!shareCheck.ok) return shareCheck.response;
         effectiveDeviceId = `guest:${shareCheck.shareId}`;
+        shareId = shareCheck.shareId;
       }
-      return this.handlePushUpdate(request, accountId, noteId, effectiveDeviceId);
+      return this.handlePushUpdate(request, accountId, noteId, effectiveDeviceId, shareId);
     }
 
     if (method === "GET" && path === "/internal/updates") {
@@ -402,13 +668,11 @@ export class NoteRoomDO extends DurableObject<Env> {
     }
 
     if (method === "POST" && path === "/internal/snapshot") {
-      let effectiveDeviceId = deviceId;
-      if (authMode === "share") {
-        const shareCheck = await this.verifyShareHeaders(request, "edit");
-        if (!shareCheck.ok) return shareCheck.response;
-        effectiveDeviceId = `guest:${shareCheck.shareId}`;
+      // S12: only owner devices may upload snapshots that compact the update log.
+      if (authMode !== "owner") {
+        return errorResponse(403, "FORBIDDEN", "Only owner devices may upload snapshots");
       }
-      return this.handleUploadSnapshot(request, noteId, effectiveDeviceId);
+      return this.handleUploadSnapshot(request, accountId, noteId, deviceId);
     }
 
     if (method === "GET" && path === "/internal/ws/note") {
@@ -421,11 +685,16 @@ export class NoteRoomDO extends DurableObject<Env> {
           noteId,
           `guest:${shareCheck.shareId}`,
           shareCheck.permission,
-          shareCheck.shareId
+          shareCheck.shareId,
+          undefined,
+          undefined,
+          shareCheck.expiresAt ?? undefined
         );
       }
       const vaultEpoch = Number(request.headers.get("X-Vault-Epoch") ?? "1") || 1;
-      return this.handleRoomWebSocket(request, accountId, noteId, deviceId, "owner", undefined, vaultEpoch);
+      const expRaw = Number(request.headers.get("X-Token-Exp") ?? "");
+      const tokenExp = Number.isFinite(expRaw) && expRaw > 0 ? expRaw : undefined;
+      return this.handleRoomWebSocket(request, accountId, noteId, deviceId, "owner", undefined, vaultEpoch, tokenExp);
     }
 
     if (method === "GET" && path === "/internal/stats") {
@@ -563,7 +832,10 @@ export class NoteRoomDO extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM note_updates");
       this.sql.exec("DELETE FROM note_snapshots");
+      this.sql.exec("DELETE FROM snapshot_chunks");
       this.sql.exec("DELETE FROM note_shares");
+      this.sql.exec("DELETE FROM share_usage");
+      this.sql.exec("DELETE FROM share_rate_limits");
       this.sql.exec("DELETE FROM room_meta");
     });
     return jsonResponse({ ok: true, deletedBytes });
@@ -573,7 +845,8 @@ export class NoteRoomDO extends DurableObject<Env> {
     request: Request,
     accountId: string,
     noteId: string,
-    deviceId: string
+    deviceId: string,
+    shareId?: string
   ): Promise<Response> {
     let body: NoteUpdatePushRequest;
     try {
@@ -581,9 +854,19 @@ export class NoteRoomDO extends DurableObject<Env> {
     } catch {
       return errorResponse(400, "BAD_JSON", "Invalid JSON body");
     }
-    if (!body.updateId || !body.ciphertext || !body.nonce) {
+    if (!body || !body.updateId || !body.ciphertext || !body.nonce) {
       return errorResponse(400, "INVALID_REQUEST", "updateId, ciphertext, and nonce are required");
     }
+    const bad = notePayloadProblem(body.updateId, body.ciphertext, body.nonce, body.expectedBaseSeq);
+    if (bad) return errorResponse(bad.status, bad.code, bad.message);
+
+    // S4b: check guest share rate/size caps and account quota with VaultDO before persisting.
+    if (shareId) {
+      const shareLimitErr = this.checkShareWriteLimits(shareId, body.ciphertext.length);
+      if (shareLimitErr) return shareLimitErr;
+    }
+    const quotaErr = await this.checkAccountQuotaForWrite(accountId, body.ciphertext.length);
+    if (quotaErr) return quotaErr;
 
     const res = this.appendUpdate(
       noteId,
@@ -595,6 +878,10 @@ export class NoteRoomDO extends DurableObject<Env> {
     );
     if (!res.ok) {
       return errorResponse(409, res.code, res.message, res.currentSeq);
+    }
+
+    if (shareId && !res.duplicate) {
+      this.recordShareBytes(shareId, body.ciphertext.length);
     }
 
     const skipVaultNotify = request.headers.get("X-Skip-Vault-Notify") === "1";
@@ -650,11 +937,18 @@ export class NoteRoomDO extends DurableObject<Env> {
 
     if (snapRows.length > 0 && snapRows[0].covers_seq > cursor) {
       const s = snapRows[0];
+      let ciphertext = s.ciphertext;
+      if (ciphertext.length === 0 && s.byte_length > 0) {
+        const chunks = this.sql
+          .exec<{ data: string }>("SELECT data FROM snapshot_chunks ORDER BY chunk_index ASC")
+          .toArray();
+        ciphertext = chunks.map((c) => c.data).join("");
+      }
       snapshot = {
         snapshotId: s.snapshot_id,
         coversSeq: s.covers_seq,
         deviceId: s.device_id,
-        ciphertext: s.ciphertext,
+        ciphertext,
         nonce: s.nonce,
         byteLength: s.byte_length,
         createdAt: s.created_at,
@@ -705,15 +999,47 @@ export class NoteRoomDO extends DurableObject<Env> {
     return jsonResponse(resp);
   }
 
-  private async handleUploadSnapshot(request: Request, noteId: string, deviceId: string): Promise<Response> {
+  private async handleUploadSnapshot(
+    request: Request,
+    accountId: string,
+    noteId: string,
+    deviceId: string
+  ): Promise<Response> {
     let body: SnapshotUploadRequest;
     try {
       body = (await request.json()) as SnapshotUploadRequest;
     } catch {
       return errorResponse(400, "BAD_JSON", "Invalid JSON body");
     }
-    if (!body.snapshotId || !body.ciphertext || !body.nonce || !body.coversSeq || body.coversSeq < 1) {
+    if (!body || !body.snapshotId || !body.ciphertext || !body.nonce || !body.coversSeq || body.coversSeq < 1) {
       return errorResponse(400, "INVALID_REQUEST", "snapshotId, coversSeq >= 1, ciphertext, and nonce are required");
+    }
+    const bad = notePayloadProblem(
+      body.snapshotId,
+      body.ciphertext,
+      body.nonce,
+      body.coversSeq,
+      MAX_SNAPSHOT_PAYLOAD_CHARS
+    );
+    if (bad) return errorResponse(bad.status, bad.code, bad.message);
+
+    // S4b: check account quota before storing snapshot (net delta may be positive).
+    const existingSnapBytes = Number(
+      this.sql.exec<{ total: number | null }>("SELECT COALESCE(SUM(byte_length), 0) AS total FROM note_snapshots").toArray()[0]
+        ?.total ?? 0
+    );
+    const compactedBytes = Number(
+      this.sql
+        .exec<{ total: number | null }>(
+          "SELECT COALESCE(SUM(byte_length), 0) AS total FROM note_updates WHERE seq <= ?",
+          body.coversSeq
+        )
+        .toArray()[0]?.total ?? 0
+    );
+    const netDelta = Math.max(0, body.ciphertext.length - existingSnapBytes - compactedBytes);
+    if (netDelta > 0) {
+      const quotaErr = await this.checkAccountQuotaForWrite(accountId, netDelta);
+      if (quotaErr) return quotaErr;
     }
 
     const now = Date.now();
@@ -745,6 +1071,21 @@ export class NoteRoomDO extends DurableObject<Env> {
         return;
       }
 
+      // S14: chunk snapshots larger than SNAPSHOT_CHUNK_CHARS across rows in snapshot_chunks so
+      // large notes (> 2 MiB SQLite row cap) can compact cleanly.
+      const shouldChunk = body.ciphertext.length > SNAPSHOT_CHUNK_CHARS;
+      this.sql.exec("DELETE FROM snapshot_chunks");
+      if (shouldChunk) {
+        let idx = 0;
+        for (let offset = 0; offset < body.ciphertext.length; offset += SNAPSHOT_CHUNK_CHARS) {
+          this.sql.exec(
+            "INSERT INTO snapshot_chunks (chunk_index, data) VALUES (?, ?)",
+            idx++,
+            body.ciphertext.slice(offset, offset + SNAPSHOT_CHUNK_CHARS)
+          );
+        }
+      }
+
       this.sql.exec(
         `INSERT INTO note_snapshots (id, snapshot_id, covers_seq, device_id, ciphertext, nonce, byte_length, created_at)
          VALUES (1, ?, ?, ?, ?, ?, ?, ?)
@@ -759,7 +1100,7 @@ export class NoteRoomDO extends DurableObject<Env> {
         body.snapshotId,
         body.coversSeq,
         deviceId,
-        body.ciphertext,
+        shouldChunk ? "" : body.ciphertext,
         body.nonce,
         body.ciphertext.length,
         now
@@ -773,6 +1114,8 @@ export class NoteRoomDO extends DurableObject<Env> {
     });
 
     if (err) return err;
+
+    await this.notifyVault(accountId, noteId, this.getLatestSeq(), deviceId);
 
     const resp: SnapshotUploadResponse = {
       noteId,
@@ -791,7 +1134,9 @@ export class NoteRoomDO extends DurableObject<Env> {
     deviceId: string,
     permission: RoomPermission,
     shareId?: string,
-    vaultEpoch?: number
+    vaultEpoch?: number,
+    tokenExp?: number,
+    shareExpiresAt?: number
   ): Response {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return errorResponse(426, "UPGRADE_REQUIRED", "Expected WebSocket upgrade");
@@ -808,6 +1153,8 @@ export class NoteRoomDO extends DurableObject<Env> {
       permission,
       ...(shareId ? { shareId } : {}),
       ...(vaultEpoch !== undefined ? { vaultEpoch } : {}),
+      ...(tokenExp !== undefined ? { exp: tokenExp } : {}),
+      ...(shareExpiresAt !== undefined ? { shareExpiresAt } : {}),
     };
     server.serializeAttachment(attachment);
 
@@ -840,6 +1187,34 @@ export class NoteRoomDO extends DurableObject<Env> {
       ws.close(1011, "Missing socket attachment");
       return;
     }
+    const now = Date.now();
+    // S11: enforce token and share expiry on open room sockets.
+    if (att.exp !== undefined && now >= att.exp) {
+      const err: RoomServerError = { type: "error", code: "TOKEN_EXPIRED", message: "Device token expired" };
+      ws.send(JSON.stringify(err));
+      ws.close(4002, "Token expired");
+      return;
+    }
+    if (att.shareExpiresAt !== undefined && now >= att.shareExpiresAt) {
+      const err: RoomServerError = { type: "error", code: "SHARE_EXPIRED", message: "Share token expired" };
+      ws.send(JSON.stringify(err));
+      ws.close(4003, "Share expired");
+      return;
+    }
+    // S5: re-check owner revocation/epoch within 30 s cache TTL.
+    if (att.permission === "owner") {
+      const accessErr = await this.checkOwnerAccessWithVault(att.accountId, att.deviceId, att.vaultEpoch ?? 1);
+      if (accessErr) {
+        const body = (await accessErr.json().catch(() => ({ code: "UNAUTHORIZED", message: "Access revoked" }))) as {
+          code: string;
+          message: string;
+        };
+        const err: RoomServerError = { type: "error", code: body.code, message: body.message };
+        ws.send(JSON.stringify(err));
+        ws.close(4001, body.message);
+        return;
+      }
+    }
     if (typeof message !== "string") {
       const err: RoomServerError = { type: "error", code: "UNSUPPORTED_FRAME", message: "Expected JSON text frame" };
       ws.send(JSON.stringify(err));
@@ -855,7 +1230,6 @@ export class NoteRoomDO extends DurableObject<Env> {
       return;
     }
 
-    const now = Date.now();
     if (parsed.type === "ping") {
       const pong: RoomServerPong = { type: "pong", ts: parsed.ts, serverTime: now };
       ws.send(JSON.stringify(pong));
@@ -863,6 +1237,12 @@ export class NoteRoomDO extends DurableObject<Env> {
     }
 
     if (parsed.type === "presence") {
+      const bad = notePayloadProblem("presence", parsed.ciphertext, parsed.nonce);
+      if (bad) {
+        const err: RoomServerError = { type: "error", code: bad.code, message: bad.message };
+        ws.send(JSON.stringify(err));
+        return;
+      }
       const presenceMsg: RoomServerPresence = {
         type: "presence",
         noteId: att.noteId,
@@ -886,6 +1266,13 @@ export class NoteRoomDO extends DurableObject<Env> {
         return;
       }
 
+      const bad = notePayloadProblem(parsed.updateId, parsed.ciphertext, parsed.nonce, parsed.expectedBaseSeq);
+      if (bad) {
+        const err: RoomServerError = { type: "error", code: bad.code, message: bad.message };
+        ws.send(JSON.stringify(err));
+        return;
+      }
+
       const persist = parsed.persist !== false;
       if (!persist) {
         const relayMsg: RoomServerOp = {
@@ -901,6 +1288,30 @@ export class NoteRoomDO extends DurableObject<Env> {
         this.broadcastToOthers(ws, att.deviceId, relayMsg);
         const ack: RoomServerAck = { type: "ack", updateId: parsed.updateId, serverTime: now };
         ws.send(JSON.stringify(ack));
+        return;
+      }
+
+      // S4b: check guest share limits and account quota before persisting WS ops.
+      if (att.shareId) {
+        const shareLimitErr = this.checkShareWriteLimits(att.shareId, parsed.ciphertext.length);
+        if (shareLimitErr) {
+          const body = (await shareLimitErr.json().catch(() => ({ code: "SHARE_QUOTA_EXCEEDED", message: "Share limit exceeded" }))) as {
+            code: string;
+            message: string;
+          };
+          const err: RoomServerError = { type: "error", code: body.code, message: body.message };
+          ws.send(JSON.stringify(err));
+          return;
+        }
+      }
+      const quotaErr = await this.checkAccountQuotaForWrite(att.accountId, parsed.ciphertext.length);
+      if (quotaErr) {
+        const body = (await quotaErr.json().catch(() => ({ code: "QUOTA_EXCEEDED", message: "Account quota exceeded" }))) as {
+          code: string;
+          message: string;
+        };
+        const err: RoomServerError = { type: "error", code: body.code, message: body.message };
+        ws.send(JSON.stringify(err));
         return;
       }
 
@@ -921,6 +1332,10 @@ export class NoteRoomDO extends DurableObject<Env> {
         };
         ws.send(JSON.stringify(err));
         return;
+      }
+
+      if (att.shareId && !res.duplicate) {
+        this.recordShareBytes(att.shareId, parsed.ciphertext.length);
       }
 
       const ack: RoomServerAck = {

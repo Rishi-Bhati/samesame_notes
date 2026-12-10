@@ -140,4 +140,45 @@ class SyncCryptoCommonVectorsTest {
         corrupted[0] = if (corrupted[0] == corrupted[1]) corrupted[2] else corrupted[1]
         assertFalse(RecoveryCode.isValid(corrupted.joinToString(" ")))
     }
+
+    @Test
+    fun k3VersionedAadAndRecoveryVerifierWorkAcrossTargets() = runTest {
+        val vaultKey = Encoding.fromHex(vaultKeyHex)
+        val noteKey = SyncCrypto.generateRandomKey()
+        val sealedUpdate = SyncCrypto.encryptJsonString(
+            noteKey,
+            """{"op":1}""",
+            aad = SyncCrypto.aadNoteUpdateV2("n1", "u1"),
+        )
+        assertEquals(
+            """{"op":1}""",
+            SyncCrypto.decryptJsonStringWithFallback(
+                noteKey,
+                sealedUpdate,
+                primaryAad = SyncCrypto.aadNoteUpdateV2("n1", "u1"),
+                legacyAad = "n1",
+            ),
+        )
+        assertFails {
+            SyncCrypto.decryptJsonStringWithFallback(
+                noteKey,
+                sealedUpdate,
+                primaryAad = SyncCrypto.aadNoteSnapshotV2("n1", 1L),
+                legacyAad = "n1",
+            )
+        }
+        val legacyV1 = SyncCrypto.encryptJsonString(noteKey, """{"op":0}""", aad = "n1")
+        assertEquals(
+            """{"op":0}""",
+            SyncCrypto.decryptJsonStringWithFallback(
+                noteKey,
+                legacyV1,
+                primaryAad = SyncCrypto.aadNoteUpdateV2("n1", "u0"),
+                legacyAad = "n1",
+            ),
+        )
+        val verifier = SyncCrypto.deriveRecoveryVerifier(vaultKey)
+        assertEquals(64, verifier.length)
+        assertEquals(verifier, SyncCrypto.deriveRecoveryVerifier(vaultKey))
+    }
 }

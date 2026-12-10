@@ -202,6 +202,7 @@ class BrowserIndexedDbKeyStore(
         private set
 
     private var memoryVaultKey: ByteArray? = null
+    private val memoryRetiredVaultKeys = ArrayList<ByteArray>()
     private var memorySession: AuthSession? = null
     private val memoryWrappedNoteKeys = LinkedHashMap<String, WrappedKey>()
 
@@ -241,6 +242,18 @@ class BrowserIndexedDbKeyStore(
                 jsIdbDelete(dbName, "wrapping_keys", WRAPPING_KEY_ID).await<JsAny?>()
             }
         }
+    }
+
+    override suspend fun loadRetiredVaultKeys(): List<ByteArray> = memoryRetiredVaultKeys.map { it.copyOf() }
+
+    override suspend fun addRetiredVaultKey(key: ByteArray) {
+        if (memoryRetiredVaultKeys.none { it.contentEquals(key) }) {
+            memoryRetiredVaultKeys.add(key.copyOf())
+        }
+    }
+
+    override suspend fun clearRetiredVaultKeys() {
+        memoryRetiredVaultKeys.clear()
     }
 
     override suspend fun loadSession(): AuthSession? {

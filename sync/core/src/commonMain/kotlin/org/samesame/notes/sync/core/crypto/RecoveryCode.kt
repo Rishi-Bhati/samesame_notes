@@ -1,8 +1,9 @@
 package org.samesame.notes.sync.core.crypto
 
 /**
- * Encodes and decodes a 256-bit (32-byte) vault key as a 24-word recovery phrase with an 8-bit SHA-256 checksum,
- * following BIP-39 bit packing (256 entropy bits + 8 checksum bits = 264 bits = 24 x 11-bit word indices).
+ * Encodes and decodes a 256-bit (32-byte) vault key as a 24-word recovery phrase with an 8-bit SHA-256 checksum.
+ * This is exactly a BIP-39 mnemonic for 256-bit entropy (canonical English wordlist, 256 entropy bits + 8 checksum
+ * bits = 24 x 11-bit word indices); it is never stretched with PBKDF2 into a seed, the entropy IS the vault key.
  */
 object RecoveryCode {
     const val WORD_COUNT: Int = 24
