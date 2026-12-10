@@ -150,6 +150,19 @@ private const val PREF_DARK_THEME = "samesame.viewer.darkTheme"
 private const val PREF_SORT = "samesame.viewer.sort"
 private const val PREF_GRID_VIEW = "samesame.viewer.gridView"
 
+/**
+ * Revoked-browser marker. The synced notes and the IndexedDB keys are wiped on revocation, so the only place
+ * the fact "this browser was removed" can survive a reload is `localStorage` (WEB-2b). Cleared when the browser
+ * pairs again or when the user dismisses the banner.
+ */
+private const val PREF_SYNC_REVOKED = "samesame.sync.revoked"
+
+fun loadSyncRevokedFlag(): Boolean = jsStorageGet(PREF_SYNC_REVOKED) == "true"
+
+fun saveSyncRevokedFlag(revoked: Boolean) {
+    jsStorageSet(PREF_SYNC_REVOKED, revoked.toString())
+}
+
 fun loadViewerPreferences(): ViewerPreferences {
     val darkRaw = jsStorageGet(PREF_DARK_THEME)
     val dark = when (darkRaw) {

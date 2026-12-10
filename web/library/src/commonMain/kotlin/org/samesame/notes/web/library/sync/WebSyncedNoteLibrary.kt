@@ -1,0 +1,102 @@
+package org.samesame.notes.web.library.sync
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import org.samesame.notes.core.document.bundle.NoteBundle
+import org.samesame.notes.web.library.BlobNoteLibrary
+import org.samesame.notes.web.library.CatalogEntry
+import org.samesame.notes.web.library.CatalogFolder
+import org.samesame.notes.web.library.LibraryCatalog
+import org.samesame.notes.web.library.LibraryFilter
+import org.samesame.notes.web.library.LibrarySort
+import org.samesame.notes.web.library.NoteLibrary
+import org.samesame.notes.web.storage.StoragePersistence
+
+/**
+ * Merges locally imported OPFS notes ([local]) with read-only synced cloud notes ([syncStore]).
+ */
+class WebSyncedNoteLibrary(
+    private val local: BlobNoteLibrary,
+    private val syncStore: WebSyncLocalStore,
+    scope: CoroutineScope,
+) : NoteLibrary {
+    private val _catalog = MutableStateFlow(LibraryCatalog())
+    override val catalog: StateFlow<LibraryCatalog> = _catalog.asStateFlow()
+    override val persistence: StateFlow<StoragePersistence> = local.persistence
+
+    init {
+        scope.launch {
+            local.catalog.collect { localCat ->
+                _catalog.value = mergeCatalogs(localCat, syncStore.syncedEntries.value)
+            }
+        }
+        scope.launch {
+            syncStore.syncedEntries.collect { synced ->
+                _catalog.value = mergeCatalogs(local.catalog.value, synced)
+            }
+        }
+    }
+
+    private fun mergeCatalogs(localCat: LibraryCatalog, synced: List<CatalogEntry>): LibraryCatalog {
+        if (synced.isEmpty()) return localCat
+        val byId = LinkedHashMap<String, CatalogEntry>()
+        for (n in localCat.notes) byId[n.id] = n
+        for (n in synced) byId[n.id] = n
+        return localCat.copy(notes = byId.values.toList())
+    }
+
+    override suspend fun load() {
+        local.load()
+        syncStore.loadFromDisk()
+        _catalog.value = mergeCatalogs(local.catalog.value, syncStore.syncedEntries.value)
+    }
+
+    override suspend fun importBundle(bytes: ByteArray, fileName: String?, folderId: String?): CatalogEntry =
+        local.importBundle(bytes, fileName, folderId)
+
+    override suspend fun openNote(id: String): NoteBundle {
+        if (syncStore.hasSyncedNote(id)) {
+            syncStore.openSyncedBundle(id)?.let { return it }
+        }
+        return local.openNote(id)
+    }
+
+    override suspend fun deleteNote(id: String) = local.deleteNote(id)
+    override suspend fun toggleFavourite(id: String) = local.toggleFavourite(id)
+    override suspend fun moveNote(id: String, folderId: String?) = local.moveNote(id, folderId)
+    override suspend fun createFolder(name: String, colorArgb: Long): CatalogFolder = local.createFolder(name, colorArgb)
+    override suspend fun deleteFolder(id: String) = local.deleteFolder(id)
+
+    override fun query(search: String, filter: LibraryFilter, sort: LibrarySort): List<CatalogEntry> {
+        val snap = _catalog.value
+        val folderNames = snap.folders.associate { it.id to it.name }
+        val filtered = snap.notes.filter { entry ->
+            when (filter) {
+                LibraryFilter.All -> true
+                LibraryFilter.Favourites -> entry.favourite
+                LibraryFilter.Locked -> entry.locked
+                is LibraryFilter.Folder -> entry.folderId == filter.folderId
+            }
+        }
+        val needle = search.trim().lowercase()
+        val matched = if (needle.isEmpty()) {
+            filtered
+        } else {
+            filtered.filter { entry ->
+                entry.title.lowercase().contains(needle) ||
+                    entry.previewText.lowercase().contains(needle) ||
+                    (entry.sourceFileName?.lowercase()?.contains(needle) == true) ||
+                    (entry.folderId?.let { folderNames[it]?.lowercase()?.contains(needle) } == true)
+            }
+        }
+        return when (sort) {
+            LibrarySort.ModifiedNewest -> matched.sortedWith(compareByDescending<CatalogEntry> { it.modifiedAtMs }.thenBy { it.title.lowercase() })
+            LibrarySort.ModifiedOldest -> matched.sortedWith(compareBy<CatalogEntry> { it.modifiedAtMs }.thenBy { it.title.lowercase() })
+            LibrarySort.TitleAsc -> matched.sortedBy { it.title.lowercase() }
+            LibrarySort.TitleDesc -> matched.sortedByDescending { it.title.lowercase() }
+        }
+    }
+}

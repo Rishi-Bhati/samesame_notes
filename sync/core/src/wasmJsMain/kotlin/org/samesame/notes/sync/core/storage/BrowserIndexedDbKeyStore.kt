@@ -17,6 +17,8 @@ import kotlin.js.JsString
 import kotlin.js.Promise
 
 private const val DB_NAME = "samesame-sync-keys"
+private const val KV_STORE = "kv"
+private const val WRAPPING_KEYS_STORE = "wrapping_keys"
 private const val WRAPPING_KEY_ID = "vault-wrap-v1"
 private const val VAULT_RECORD_KEY = "vault-key-wrapped"
 private const val SESSION_RECORD_KEY = "auth-session"
@@ -181,6 +183,64 @@ private fun jsLoadAndUnwrapVaultKey(dbName: String, wrapKeyId: String, vaultReco
   })()
 """)
 
+
+private fun jsIdbClearStore(dbName: String, storeName: String): Promise<JsAny?> = js("""
+  new Promise((resolve, reject) => {
+    const req = globalThis.indexedDB.open(dbName, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains("kv")) db.createObjectStore("kv");
+      if (!db.objectStoreNames.contains("wrapping_keys")) db.createObjectStore("wrapping_keys");
+    };
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(storeName)) { db.close(); resolve(null); return; }
+      const tx = db.transaction(storeName, "readwrite");
+      tx.objectStore(storeName).clear();
+      tx.oncomplete = () => { db.close(); resolve(null); };
+      tx.onerror = () => { db.close(); reject(tx.error); };
+    };
+  })
+""")
+
+private fun jsIdbDeleteDatabase(dbName: String): Promise<JsAny?> = js("""
+  new Promise((resolve, reject) => {
+    const req = globalThis.indexedDB.deleteDatabase(dbName);
+    // Another tab may still hold a connection: the deletion then completes when it closes. Resolve either way so
+    // the caller is never stuck; the stores themselves were cleared before this call.
+    req.onsuccess = () => resolve(null);
+    req.onerror = () => reject(req.error);
+    req.onblocked = () => resolve(null);
+  })
+""")
+
+/**
+ * IndexedDB access behind [BrowserIndexedDbKeyStore] that goes beyond plain string reads/writes: dropping a whole
+ * object store and the whole database. Injectable so the node test (`wasmJsTest`) can assert the wipe without a
+ * browser.
+ */
+interface BrowserKeyStoreIndexedDb {
+    /** Deletes every entry of [storeName] in the `dbName` database (no-op when the store does not exist). */
+    suspend fun clearStore(dbName: String, storeName: String)
+
+    /** Deletes the whole `dbName` database, including all of its object stores. */
+    suspend fun deleteDatabase(dbName: String)
+}
+
+/** Real IndexedDB implementation; a no-op when the context has no IndexedDB (Node.js tests). */
+object JsBrowserKeyStoreIndexedDb : BrowserKeyStoreIndexedDb {
+    override suspend fun clearStore(dbName: String, storeName: String) {
+        if (!jsHasIndexedDb()) return
+        jsIdbClearStore(dbName, storeName).await<JsAny?>()
+    }
+
+    override suspend fun deleteDatabase(dbName: String) {
+        if (!jsHasIndexedDb()) return
+        jsIdbDeleteDatabase(dbName).await<JsAny?>()
+    }
+}
+
 /**
  * Browser [KeyStore] backed by IndexedDB + a non-extractable WebCrypto AES-256-GCM wrapping key.
  *
@@ -191,6 +251,7 @@ private fun jsLoadAndUnwrapVaultKey(dbName: String, wrapKeyId: String, vaultReco
 class BrowserIndexedDbKeyStore(
     rememberBrowser: Boolean = false,
     private val dbName: String = DB_NAME,
+    private val indexedDb: BrowserKeyStoreIndexedDb = JsBrowserKeyStoreIndexedDb,
 ) : KeyStore {
 
     private val json = Json {
@@ -305,6 +366,27 @@ class BrowserIndexedDbKeyStore(
         if (jsHasIndexedDb()) {
             jsIdbDelete(dbName, "kv", key).await<JsAny?>()
         }
+    }
+
+
+    /**
+     * Forgets this browser completely (WEB-2b): drops the vault key, the session and the wrapped note keys from
+     * memory, and clears the IndexedDB object stores `kv` and `wrapping_keys`, then deletes the database. Used when
+     * the phone removes the browser, where nothing may be able to decrypt the vault afterwards.
+     *
+     * Every IndexedDB step is attempted even when an earlier one fails: a failing `kv` clear must not leave the
+     * wrapping key behind, and the database delete is the last resort.
+     */
+    suspend fun wipe() {
+        memoryVaultKey = null
+        memorySession = null
+        memoryWrappedNoteKeys.clear()
+        // Do not hydrate note keys again from a database that is about to be deleted
+        // (that would re-create the empty database right after the delete).
+        noteKeysHydrated = true
+        runCatching { indexedDb.clearStore(dbName, KV_STORE) }
+        runCatching { indexedDb.clearStore(dbName, WRAPPING_KEYS_STORE) }
+        runCatching { indexedDb.deleteDatabase(dbName) }
     }
 
     private suspend fun persistVaultKey(key: ByteArray) {

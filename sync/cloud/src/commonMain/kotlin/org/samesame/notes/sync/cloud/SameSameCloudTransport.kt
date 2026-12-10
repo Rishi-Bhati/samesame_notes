@@ -15,7 +15,6 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
-import io.ktor.http.encodeURLParameter
 import io.ktor.http.encodeURLPathPart
 import io.ktor.http.isSuccess
 import io.ktor.websocket.Frame
@@ -39,10 +38,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 import org.samesam.notes.cloud.protocol.AuthRefreshRequest
 import org.samesam.notes.cloud.protocol.AuthRefreshResponse
 import org.samesam.notes.cloud.protocol.BlobChunkPutResponse
@@ -170,12 +167,9 @@ class SameSameCloudTransport(
                     continue
                 }
                 try {
-                    val wsUrl = buildVaultWsUrl(session)
+                    val wsUrl = buildVaultWebSocketUrl(baseUrl, session.accountId)
                     val ws = httpClient.webSocketSession(wsUrl)
-                    val authFrame = buildJsonObject {
-                        put("type", "auth")
-                        put("token", session.deviceToken)
-                    }.toString()
+                    val authFrame = wsAuthFrame(session.deviceToken)
                     ws.send(Frame.Text(authFrame))
 
                     val authReply = withTimeout(wsRequestTimeoutMs) {
@@ -967,16 +961,6 @@ class SameSameCloudTransport(
         )
         keyStore.saveSession(session)
         return session
-    }
-
-    private fun buildVaultWsUrl(session: AuthSession): String {
-        val wsBase = when {
-            baseUrl.startsWith("https://") -> "wss://" + baseUrl.removePrefix("https://")
-            baseUrl.startsWith("http://") -> "ws://" + baseUrl.removePrefix("http://")
-            else -> baseUrl
-        }
-        val acct = session.accountId.encodeURLParameter()
-        return "$wsBase/ws/vault?accountId=$acct"
     }
 
     private fun SyncPlatform.toWire(): Platform = when (this) {
