@@ -474,38 +474,26 @@ describe("SEC-2 fixed findings (previously open in SEC-1)", () => {
     const a = await bootstrap(acctId("s4q"));
     await pushNote(a, "n1", "u1");
     const edit = await createShare(a, "n1", "edit");
-    // Shrink this account's quota inside its VaultDO, then prove both VaultDO and NoteRoomDO enforce it.
+    // Shrink this account's quota inside its VaultDO's meta table (scoped to this account only).
     const ns = (env as unknown as Env).VAULT_DO;
     const vault = ns.get(ns.idFromName(a.accountId));
-    let prevMaxAccountBytes: string | undefined;
-    await runInDurableObject(vault, (instance) => {
-      const e = (instance as unknown as { env: { MAX_ACCOUNT_BYTES?: string } }).env;
-      prevMaxAccountBytes = e.MAX_ACCOUNT_BYTES;
-      e.MAX_ACCOUNT_BYTES = "4000";
+    await runInDurableObject(vault, (_instance, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO meta (key, value) VALUES ('max_account_bytes', '4000') ON CONFLICT(key) DO UPDATE SET value = '4000'"
+      );
     });
-    try {
-      const cat = await SELF.fetch(`${BASE}/api/catalog/push`, {
-        method: "POST",
-        headers: auth(a, true),
-        body: JSON.stringify({ records: [{ recordId: "r", ciphertext: "c".repeat(5000), nonce: "n", hlc: "h" }] }),
-      });
-      expect(cat.status).toBe(413);
-      const res = await SELF.fetch(`${BASE}/api/notes/n1/updates`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Share-Token": edit.token },
-        body: JSON.stringify({ updateId: "big", ciphertext: "A".repeat(5000), nonce: "bg" }),
-      });
-      expect(res.status).toBe(413);
-    } finally {
-      await runInDurableObject(vault, (instance) => {
-        const e = (instance as unknown as { env: { MAX_ACCOUNT_BYTES?: string } }).env;
-        if (prevMaxAccountBytes === undefined) {
-          delete e.MAX_ACCOUNT_BYTES;
-        } else {
-          e.MAX_ACCOUNT_BYTES = prevMaxAccountBytes;
-        }
-      });
-    }
+    const cat = await SELF.fetch(`${BASE}/api/catalog/push`, {
+      method: "POST",
+      headers: auth(a, true),
+      body: JSON.stringify({ records: [{ recordId: "r", ciphertext: "c".repeat(5000), nonce: "n", hlc: "h" }] }),
+    });
+    expect(cat.status).toBe(413);
+    const res = await SELF.fetch(`${BASE}/api/notes/n1/updates`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Share-Token": edit.token },
+      body: JSON.stringify({ updateId: "big", ciphertext: "A".repeat(5000), nonce: "bg" }),
+    });
+    expect(res.status).toBe(413);
   });
 
   it("S5: a revoked device's unexpired token cannot write to a note room the vault never told about", async () => {
