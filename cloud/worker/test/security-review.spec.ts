@@ -635,4 +635,12 @@ describe("SEC-2 fixed findings (previously open in SEC-1)", () => {
     });
     expect(delOk.status).toBe(200);
   });
+
+  it("S13: the first device can still leave the vault by removing itself without a recovery proof", async () => {
+    const verifier = "recovery-verifier-secret-value-0123456789";
+    const a = await bootstrap(acctId("s13self"), { recoveryVerifier: verifier });
+    const res = await SELF.fetch(`${BASE}/api/devices/${a.deviceId}`, { method: "DELETE", headers: auth(a) });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { ok: boolean }).ok).toBe(true);
+  });
 });

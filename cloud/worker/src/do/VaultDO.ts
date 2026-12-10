@@ -1562,7 +1562,10 @@ export class VaultDO extends DurableObject<Env> {
 
   private async handleRevokeDevice(request: Request, auth: VerifiedDevice, deviceId: string): Promise<Response> {
     const firstDeviceId = this.getMeta("first_device_id");
-    if (firstDeviceId && deviceId === firstDeviceId) {
+    // S13: removing the vault's first device needs a recovery-code proof, because that is how a stolen secondary
+    // device would lock the owner out. A device removing *itself* is not escalation, so "leave this vault" keeps
+    // working on the first device without asking for the 24 words.
+    if (firstDeviceId && deviceId === firstDeviceId && auth.deviceId !== firstDeviceId) {
       let bodyProof: string | undefined;
       try {
         const text = await request.text();
