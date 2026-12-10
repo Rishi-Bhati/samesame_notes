@@ -1,0 +1,281 @@
+package org.samesame.notes.web.library
+
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.samesame.notes.core.document.bundle.NoteBundle
+import org.samesame.notes.core.document.bundle.NoteBundleException
+import org.samesame.notes.core.document.bundle.ZipArchive
+import org.samesame.notes.core.ink.format.StrokeElement
+import org.samesame.notes.web.storage.BlobStore
+import org.samesame.notes.web.storage.StoragePersistence
+
+/**
+ * Repository interface for the web app's local note library (WEB-1, WP2).
+ * Backed by [BlobStore] (OPFS in the browser, in-memory in tests) until cloud sync lands.
+ */
+interface NoteLibrary {
+    val catalog: StateFlow<LibraryCatalog>
+    val persistence: StateFlow<StoragePersistence>
+
+    /** Loads the catalog from storage and requests durable persistence from the browser. */
+    suspend fun load()
+
+    /** Imports a `.ssnote` byte array into storage and updates the catalog. */
+    suspend fun importBundle(bytes: ByteArray, fileName: String? = null, folderId: String? = null): CatalogEntry
+
+    /** Opens and decodes a stored note bundle by catalog [id]. */
+    suspend fun openNote(id: String): NoteBundle
+
+    /** Removes a note's bundle and catalog entry. */
+    suspend fun deleteNote(id: String)
+
+    /** Toggles the favourite flag of note [id]. */
+    suspend fun toggleFavourite(id: String)
+
+    /** Moves note [id] to [folderId] (null = root / no folder). */
+    suspend fun moveNote(id: String, folderId: String?)
+
+    /** Creates a new folder and returns it. */
+    suspend fun createFolder(name: String, colorArgb: Long = 0xFF4F7CFF): CatalogFolder
+
+    /** Deletes folder [id] and moves any notes in it back to root. */
+    suspend fun deleteFolder(id: String)
+
+    /** Filters and sorts [catalog] entries client-side. */
+    fun query(
+        search: String = "",
+        filter: LibraryFilter = LibraryFilter.All,
+        sort: LibrarySort = LibrarySort.ModifiedNewest,
+    ): List<CatalogEntry>
+}
+
+/** [NoteLibrary] backed by a [BlobStore] (`catalog.json` + `notes/<id>.ssnote`). */
+class BlobNoteLibrary(
+    private val store: BlobStore,
+    private val clock: () -> Long,
+) : NoteLibrary {
+    private val mutex = Mutex()
+    private val json = Json {
+        encodeDefaults = true
+        ignoreUnknownKeys = true
+    }
+
+    private val _catalog = MutableStateFlow(LibraryCatalog())
+    override val catalog: StateFlow<LibraryCatalog> = _catalog.asStateFlow()
+
+    private val _persistence = MutableStateFlow(StoragePersistence(persisted = false, supported = false))
+    override val persistence: StateFlow<StoragePersistence> = _persistence.asStateFlow()
+
+    override suspend fun load() {
+        _persistence.value = runCatching { store.requestPersistence() }
+            .getOrDefault(StoragePersistence(persisted = false, supported = false))
+        mutex.withLock {
+            val raw = store.read(CATALOG_KEY)
+            if (raw != null) {
+                val decoded = runCatching { json.decodeFromString(LibraryCatalog.serializer(), raw.decodeToString()) }.getOrNull()
+                if (decoded != null) _catalog.value = decoded
+            }
+        }
+    }
+
+    override suspend fun importBundle(bytes: ByteArray, fileName: String?, folderId: String?): CatalogEntry {
+        val now = clock()
+        val parsed = try {
+            ParsedImport.Unlocked(NoteBundle.read(bytes))
+        } catch (e: NoteBundleException) {
+            val lockedId = extractLockedNoteId(bytes)
+            if (lockedId != null) ParsedImport.Locked(lockedId) else throw e
+        }
+
+        val entry = when (parsed) {
+            is ParsedImport.Unlocked -> {
+                val bundle = parsed.bundle
+                val doc = bundle.document
+                val fallbackTitle = fileName?.removeSuffix(".ssnote")?.ifBlank { null } ?: "Untitled"
+                val title = doc.title.trim().ifEmpty { fallbackTitle }
+                val preview = extractPreview(bundle)
+                val hasInk = bundle.layers.values.any { layer -> layer.any { it is StrokeElement } }
+                val hasPdf = doc.pages.any { it.pdf != null }
+                val safeId = sanitiseId(bundle.noteId.ifBlank { doc.id }, now)
+                CatalogEntry(
+                    id = safeId,
+                    title = title,
+                    folderId = folderId,
+                    modifiedAtMs = now,
+                    createdAtMs = now,
+                    favourite = false,
+                    locked = false,
+                    pageCount = doc.pages.size.coerceAtLeast(1),
+                    previewText = preview,
+                    hasInk = hasInk,
+                    hasMedia = bundle.media.isNotEmpty(),
+                    hasPdf = hasPdf,
+                    sourceFileName = fileName,
+                )
+            }
+            is ParsedImport.Locked -> {
+                val title = fileName?.removeSuffix(".ssnote")?.ifBlank { null } ?: "Locked note"
+                val safeId = sanitiseId(parsed.noteId, now)
+                CatalogEntry(
+                    id = safeId,
+                    title = title,
+                    folderId = folderId,
+                    modifiedAtMs = now,
+                    createdAtMs = now,
+                    favourite = false,
+                    locked = true,
+                    pageCount = 1,
+                    previewText = "Locked note",
+                    sourceFileName = fileName,
+                )
+            }
+        }
+
+        mutex.withLock {
+            store.write(noteKey(entry.id), bytes)
+            val existing = _catalog.value.notes.firstOrNull { it.id == entry.id }
+            val merged = if (existing != null) {
+                entry.copy(
+                    createdAtMs = existing.createdAtMs,
+                    favourite = existing.favourite,
+                    folderId = folderId ?: existing.folderId,
+                )
+            } else {
+                entry
+            }
+            val updatedNotes = _catalog.value.notes.filterNot { it.id == entry.id } + merged
+            saveCatalogLocked(_catalog.value.copy(notes = updatedNotes))
+            return merged
+        }
+    }
+
+    override suspend fun openNote(id: String): NoteBundle {
+        val bytes = store.read(noteKey(id))
+            ?: throw NoteBundleException("Note '$id' is not in local storage")
+        return NoteBundle.read(bytes)
+    }
+
+    override suspend fun deleteNote(id: String) {
+        mutex.withLock {
+            store.delete(noteKey(id))
+            val updated = _catalog.value.notes.filterNot { it.id == id }
+            saveCatalogLocked(_catalog.value.copy(notes = updated))
+        }
+    }
+
+    override suspend fun toggleFavourite(id: String) {
+        mutex.withLock {
+            val updated = _catalog.value.notes.map { if (it.id == id) it.copy(favourite = !it.favourite) else it }
+            saveCatalogLocked(_catalog.value.copy(notes = updated))
+        }
+    }
+
+    override suspend fun moveNote(id: String, folderId: String?) {
+        mutex.withLock {
+            val validFolder = folderId?.takeIf { fid -> _catalog.value.folders.any { it.id == fid } }
+            val updated = _catalog.value.notes.map { if (it.id == id) it.copy(folderId = validFolder) else it }
+            saveCatalogLocked(_catalog.value.copy(notes = updated))
+        }
+    }
+
+    override suspend fun createFolder(name: String, colorArgb: Long): CatalogFolder {
+        val trimmed = name.trim()
+        require(trimmed.isNotEmpty()) { "Folder name must not be blank" }
+        return mutex.withLock {
+            val id = "folder-${clock()}-${_catalog.value.folders.size + 1}"
+            val folder = CatalogFolder(id = id, name = trimmed, colorArgb = colorArgb)
+            saveCatalogLocked(_catalog.value.copy(folders = _catalog.value.folders + folder))
+            folder
+        }
+    }
+
+    override suspend fun deleteFolder(id: String) {
+        mutex.withLock {
+            val updatedFolders = _catalog.value.folders.filterNot { it.id == id }
+            val updatedNotes = _catalog.value.notes.map { if (it.folderId == id) it.copy(folderId = null) else it }
+            saveCatalogLocked(_catalog.value.copy(notes = updatedNotes, folders = updatedFolders))
+        }
+    }
+
+    override fun query(search: String, filter: LibraryFilter, sort: LibrarySort): List<CatalogEntry> {
+        val snap = _catalog.value
+        val folderNames = snap.folders.associate { it.id to it.name }
+        val filtered = snap.notes.filter { entry ->
+            when (filter) {
+                LibraryFilter.All -> true
+                LibraryFilter.Favourites -> entry.favourite
+                LibraryFilter.Locked -> entry.locked
+                is LibraryFilter.Folder -> entry.folderId == filter.folderId
+            }
+        }
+        val needle = search.trim().lowercase()
+        val matched = if (needle.isEmpty()) {
+            filtered
+        } else {
+            filtered.filter { entry ->
+                entry.title.lowercase().contains(needle) ||
+                    entry.previewText.lowercase().contains(needle) ||
+                    (entry.sourceFileName?.lowercase()?.contains(needle) == true) ||
+                    (entry.folderId?.let { folderNames[it]?.lowercase()?.contains(needle) } == true)
+            }
+        }
+        return when (sort) {
+            LibrarySort.ModifiedNewest -> matched.sortedWith(compareByDescending<CatalogEntry> { it.modifiedAtMs }.thenBy { it.title.lowercase() })
+            LibrarySort.ModifiedOldest -> matched.sortedWith(compareBy<CatalogEntry> { it.modifiedAtMs }.thenBy { it.title.lowercase() })
+            LibrarySort.TitleAsc -> matched.sortedBy { it.title.lowercase() }
+            LibrarySort.TitleDesc -> matched.sortedByDescending { it.title.lowercase() }
+        }
+    }
+
+    private suspend fun saveCatalogLocked(next: LibraryCatalog) {
+        _catalog.value = next
+        val encoded = json.encodeToString(LibraryCatalog.serializer(), next).encodeToByteArray()
+        store.write(CATALOG_KEY, encoded)
+    }
+
+    private sealed interface ParsedImport {
+        data class Unlocked(val bundle: NoteBundle) : ParsedImport
+        data class Locked(val noteId: String) : ParsedImport
+    }
+
+    private fun extractLockedNoteId(bytes: ByteArray): String? = runCatching {
+        val zip = ZipArchive.open(bytes)
+        val manifestBytes = zip.read(NoteBundle.MANIFEST_FILE) ?: return null
+        val obj = json.parseToJsonElement(manifestBytes.decodeToString()).jsonObject
+        if (obj["format"]?.jsonPrimitive?.content != NoteBundle.FORMAT_NAME) return null
+        val ver = obj["containerVersion"]?.jsonPrimitive?.intOrNull ?: 1
+        if (ver >= 2 && obj["locked"]?.jsonPrimitive?.content == "true") {
+            obj["noteId"]?.jsonPrimitive?.content
+        } else null
+    }.getOrNull()
+
+    private fun extractPreview(bundle: NoteBundle): String {
+        val raw = bundle.document.markdown?.content?.ifBlank { null }
+            ?: bundle.document.body.text
+        val cleaned = raw
+            .replace('\uFFFC', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return if (cleaned.length <= MAX_PREVIEW_CHARS) cleaned else cleaned.take(MAX_PREVIEW_CHARS - 1).trimEnd() + "…"
+    }
+
+    private fun sanitiseId(raw: String, fallbackSeed: Long): String {
+        val clean = raw.map { ch ->
+            if (ch.isLetterOrDigit() || ch == '-' || ch == '_') ch else '_'
+        }.joinToString("").trim('_')
+        return clean.ifEmpty { "note-$fallbackSeed" }
+    }
+
+    companion object {
+        const val CATALOG_KEY = "catalog.json"
+        private const val MAX_PREVIEW_CHARS = 160
+        fun noteKey(id: String): String = "notes/$id.ssnote"
+    }
+}
