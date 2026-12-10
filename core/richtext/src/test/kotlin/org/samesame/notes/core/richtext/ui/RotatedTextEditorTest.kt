@@ -8,6 +8,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.samesame.notes.core.model.richtext.RichText
 import org.samesame.notes.core.richtext.BodyText
 import org.samesame.notes.core.richtext.layout.PuPoint
@@ -19,6 +20,8 @@ import org.samesame.notes.core.richtext.layout.ViewTransform
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+// Real text layout: the stub graphics give every character zero width.
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class RotatedTextEditorTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
 
@@ -71,8 +74,7 @@ class RotatedTextEditorTest {
             val geom = RotatedSinglePage(deg)
             val state = RichTextEditorState(body, geom, context)
             state.transform = ViewTransform(scale = 0.8f, translateX = 40f, translateY = 60f)
-            state.handlesVisible = true
-            body.setSelection(6, 13) // "rotated"
+            state.selectRange(6, 13) // "rotated"
 
             assertThat(state.caretRotationDeg(6)).isWithin(0.01f).of(deg.toFloat())
 
@@ -113,8 +115,7 @@ class RotatedTextEditorTest {
             val body = BodyText(RichText.of("Box text line"))
             val state = RichTextEditorState(body, TextBoxGeometry(500f, TextBoxGeometry.UNBOUNDED_HEIGHT), context)
             state.transform = ViewTransform(scale = 1.2f, translateX = 300f, translateY = 400f, rotationDeg = deg)
-            state.handlesVisible = true
-            body.setSelection(4)
+            state.selectRange(4, 4)
 
             assertThat(state.caretRotationDeg(4)).isWithin(0.01f).of(deg)
             val insCenter = state.handleCenter(SelectionHandle.Insertion)
