@@ -341,4 +341,89 @@ class SyncSetupTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun removeDeviceRefreshesListAndTreatsAlreadyRevokedAsSuccess(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val keyStore = InMemoryKeyStore()
+            val settingsStore = InMemorySyncSettingsStore()
+            val stateStore = InMemorySyncStateStore()
+            val activeDevices = mutableListOf(
+                DeviceInfo("dev-owner", "Phone", SyncPlatform.ANDROID, 100L, 200L),
+                DeviceInfo("dev-web-1", "Chromium on Linux", SyncPlatform.WEB, 150L, 250L),
+            )
+            var currentEpoch = 1L
+            val transport = object : SyncTransport {
+                override val events: Flow<VaultEvent> = MutableSharedFlow()
+                override val isConnected: StateFlow<Boolean> = MutableStateFlow(true)
+                var refreshCalls = 0
+
+                override suspend fun connect() = Unit
+                override suspend fun disconnect() = Unit
+                override suspend fun bootstrap(setupCode: String, deviceName: String, platform: SyncPlatform): AuthSession {
+                    val session = AuthSession("https://samesame-dev.rishibhati.in", "v-rem-test", "dev-owner", "tok-e1", "ref", 999_999L, currentEpoch)
+                    keyStore.saveSession(session)
+                    return session
+                }
+                override suspend fun createPairingCode(ttlSeconds: Long): PairingCode = PairingCode("PAIR-1", 999_999L)
+                override suspend fun pairWithCode(code: String, deviceName: String, platform: SyncPlatform): AuthSession = error("unused")
+                override suspend fun refreshSession(): AuthSession {
+                    refreshCalls++
+                    val session = AuthSession("https://samesame-dev.rishibhati.in", "v-rem-test", "dev-owner", "tok-e$currentEpoch", "ref", 999_999L, currentEpoch)
+                    keyStore.saveSession(session)
+                    return session
+                }
+                override suspend fun listDevices(): List<DeviceInfo> {
+                    val session = keyStore.loadSession() ?: error("no session")
+                    if (session.vaultEpoch < currentEpoch) {
+                        throw SyncTransportException(401, "TOKEN_EPOCH_STALE", "Stale vault epoch")
+                    }
+                    return activeDevices.toList()
+                }
+                override suspend fun revokeDevice(deviceId: String): Long {
+                    val idx = activeDevices.indexOfFirst { it.deviceId == deviceId }
+                    if (idx < 0 || activeDevices[idx].isRevoked) {
+                        throw SyncTransportException(409, "ALREADY_REVOKED", "Device $deviceId is already revoked")
+                    }
+                    activeDevices[idx] = activeDevices[idx].copy(revokedAtMs = 300L)
+                    currentEpoch++
+                    return currentEpoch
+                }
+                override suspend fun pushCatalog(records: List<CatalogRecordUpload>, expectedVaultSeq: Long?): CatalogPushResult = error("unused")
+                override suspend fun pullCatalog(cursor: Long, limit: Int): CatalogPullResult =
+                    CatalogPullResult(cursor = cursor, nextCursor = cursor, hasMore = false, vaultSeq = 0L, records = emptyList())
+                override suspend fun pushNoteUpdate(noteId: String, update: NoteUpdateUpload): NoteUpdatePushResult = error("unused")
+                override suspend fun pullNoteUpdates(noteId: String, cursor: Long, limit: Int): NotePullResult =
+                    NotePullResult(noteId = noteId, cursor = cursor, latestSeq = 0L, updates = emptyList(), hasMore = false)
+                override suspend fun uploadSnapshot(noteId: String, snapshotId: String, coversSeq: Long, payload: EncryptedPayload): SnapshotUploadResult = error("unused")
+                override suspend fun uploadBlob(noteId: String, blobId: String, encryptedBytes: ByteArray, chunkSize: Int): BlobUploadResult = error("unused")
+                override suspend fun downloadBlob(blobId: String): ByteArray = ByteArray(0)
+            }
+
+            val controller = DefaultSyncController(
+                keyStore = keyStore,
+                settingsStore = settingsStore,
+                stateStore = stateStore,
+                transportFactory = SyncTransportFactory { _, _, _ -> transport },
+                engineFactory = { NoOpEngine() },
+                platform = SyncPlatform.ANDROID,
+                scope = scope,
+                defaultServerUrl = "https://samesame-dev.rishibhati.in",
+            )
+            controller.createVault("https://samesame-dev.rishibhati.in", "SETUP-1", "Pixel")
+            assertThat(controller.listDevices().map { it.deviceId }).containsExactly("dev-owner", "dev-web-1")
+
+            // First remove bumps epoch, refreshes our session, and listDevices immediately reflects removal
+            controller.removeDevice("dev-web-1")
+            assertThat(transport.refreshCalls).isEqualTo(1)
+            assertThat(controller.listDevices().map { it.deviceId }).containsExactly("dev-owner")
+
+            // Second remove (ALREADY_REVOKED) succeeds idempotently without throwing
+            controller.removeDevice("dev-web-1")
+            assertThat(controller.listDevices().map { it.deviceId }).containsExactly("dev-owner")
+        } finally {
+            scope.cancel()
+        }
+    }
 }
