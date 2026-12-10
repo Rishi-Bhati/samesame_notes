@@ -383,6 +383,7 @@ export default {
       return withVersionHeaders(
         await forwardToDO(getVaultStub(env, resolvedAccountId), request, "/internal/account", {
           "X-Account-Id": resolvedAccountId,
+          "X-Server-Mode": mode,
         }),
         serverVersion,
         minClientVersion

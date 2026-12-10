@@ -187,6 +187,10 @@ export class VaultDO extends DurableObject<Env> {
   }
 
   private getMaxAccountBytes(): number {
+    const metaOverride = this.getMeta("max_account_bytes");
+    if (metaOverride) {
+      return parsePositiveInt(metaOverride, DEFAULT_MAX_ACCOUNT_BYTES);
+    }
     return parsePositiveInt(this.env.MAX_ACCOUNT_BYTES, DEFAULT_MAX_ACCOUNT_BYTES);
   }
 
@@ -432,7 +436,7 @@ export class VaultDO extends DurableObject<Env> {
       return this.handleQuota(auth.accountId);
     }
     if (method === "GET" && path === "/internal/account") {
-      return this.handleGetAccount(auth);
+      return this.handleGetAccount(request, auth);
     }
     if ((method === "GET" || method === "POST") && path === "/internal/account/export") {
       return this.handleExportAccount(auth);
@@ -1075,6 +1079,7 @@ export class VaultDO extends DurableObject<Env> {
       deviceName?: string;
       platform?: Platform;
       publicKey?: string;
+      maxAccountBytes?: number;
     };
     try {
       body = (await request.json()) as typeof body;
@@ -1102,6 +1107,9 @@ export class VaultDO extends DurableObject<Env> {
       this.setMeta("email", email);
       if (body.displayName && body.displayName.trim()) {
         this.setMeta("display_name", body.displayName.trim().slice(0, 120));
+      }
+      if (typeof body.maxAccountBytes === "number" && Number.isFinite(body.maxAccountBytes) && body.maxAccountBytes > 0) {
+        this.setMeta("max_account_bytes", String(Math.floor(body.maxAccountBytes)));
       }
       if (this.getMeta("account_created_at") === null) {
         this.setMeta("account_created_at", String(createdAt));
@@ -1134,7 +1142,7 @@ export class VaultDO extends DurableObject<Env> {
     return jsonResponse(resp, 201);
   }
 
-  private async handleGetAccount(auth: VerifiedDevice): Promise<Response> {
+  private async handleGetAccount(request: Request, auth: VerifiedDevice): Promise<Response> {
     const blobBytes = await this.blobStore.getTotalBlobBytes(auth.accountId);
     const catalogBytes = this.getCatalogBytes();
     const noteBytes = this.getNoteBytes();
@@ -1146,10 +1154,12 @@ export class VaultDO extends DurableObject<Env> {
       .toArray()[0]?.min_created;
     const createdAtRaw = this.getMeta("account_created_at");
     const createdAt = createdAtRaw ? Number(createdAtRaw) : earliestDevice ?? Date.now();
+    const modeHeader = request.headers.get("X-Server-Mode");
+    const mode = modeHeader === "hosted" || modeHeader === "selfhost" ? modeHeader : getServerMode(this.env);
 
     return jsonResponse({
       accountId: auth.accountId,
-      mode: getServerMode(this.env),
+      mode,
       email: this.getMeta("email"),
       displayName: this.getMeta("display_name"),
       createdAt,

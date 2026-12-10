@@ -26,7 +26,8 @@ const AUTH_EXCHANGE_TTL_MS = 60 * 1000; // 60 seconds
 
 export function getHostedRegistryStub(env: Env): DurableObjectStub | null {
   if (!env.HOSTED_REGISTRY_DO) return null;
-  return env.HOSTED_REGISTRY_DO.get(env.HOSTED_REGISTRY_DO.idFromName("global"));
+  const name = env.HOSTED_REGISTRY_NAME?.trim() || "global";
+  return env.HOSTED_REGISTRY_DO.get(env.HOSTED_REGISTRY_DO.idFromName(name));
 }
 
 function getVaultStub(env: Env, accountId: string): DurableObjectStub {
@@ -163,6 +164,7 @@ async function signInAndRegisterDevice(
   };
 
   const vaultStub = getVaultStub(env, accountInfo.accountId);
+  const maxAccountBytes = env.MAX_ACCOUNT_BYTES ? parsePositiveInt(env.MAX_ACCOUNT_BYTES, 0) : undefined;
   const vaultRes = await vaultStub.fetch("https://vault.internal/internal/hosted/register-device", {
     method: "POST",
     headers: {
@@ -177,6 +179,7 @@ async function signInAndRegisterDevice(
       deviceName: params.deviceName,
       platform: params.platform,
       publicKey: params.publicKey,
+      ...(maxAccountBytes && maxAccountBytes > 0 ? { maxAccountBytes } : {}),
     }),
   });
 

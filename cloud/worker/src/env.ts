@@ -29,6 +29,7 @@ export interface Env {
   PUBLIC_ORIGIN?: string;
   MAX_ACCOUNTS?: string;
   RATE_LIMIT_MAX_AUTH?: string;
+  HOSTED_REGISTRY_NAME?: string;
 }
 
 export interface VerifiedDevice {
