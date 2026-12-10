@@ -46,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -241,6 +242,7 @@ internal fun SyncPage(
     selfHostViewModel: SelfHostWizardViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val setup by viewModel.setup.collectAsStateWithLifecycle()
     val status by viewModel.status.collectAsStateWithLifecycle()
     val ui by viewModel.ui.collectAsStateWithLifecycle()
@@ -291,7 +293,7 @@ internal fun SyncPage(
 
     LaunchedEffect(ui.pairedBrowserName) {
         val name = ui.pairedBrowserName ?: return@LaunchedEffect
-        Toast.makeText(context, context.getString(R.string.feature_settings_sync_browser_paired, name), Toast.LENGTH_LONG).show()
+        Toast.makeText(context, resources.getString(R.string.feature_settings_sync_browser_paired, name), Toast.LENGTH_LONG).show()
         viewModel.clearPairedBrowserNotice()
     }
 
@@ -505,7 +507,7 @@ internal fun SyncPage(
                                 selfHostViewModel.removeStoredToken()
                                 Toast.makeText(
                                     context,
-                                    context.getString(R.string.feature_settings_sync_key_removed_toast),
+                                    resources.getString(R.string.feature_settings_sync_key_removed_toast),
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             },

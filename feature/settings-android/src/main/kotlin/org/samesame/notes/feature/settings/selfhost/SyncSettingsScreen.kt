@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -76,6 +77,7 @@ internal fun SyncSettingsPage(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val resources = LocalResources.current
 
     LaunchedEffect(Unit) {
         viewModel.refreshSyncSummary()
@@ -145,7 +147,7 @@ internal fun SyncSettingsPage(
                                 viewModel.removeStoredToken()
                                 Toast.makeText(
                                     context,
-                                    context.getString(R.string.feature_settings_sync_key_removed_toast),
+                                    resources.getString(R.string.feature_settings_sync_key_removed_toast),
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             },
