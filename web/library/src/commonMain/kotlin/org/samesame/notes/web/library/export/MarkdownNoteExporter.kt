@@ -160,7 +160,6 @@ object MarkdownNoteExporter {
                             is VoiceObject -> {
                                 out.append("\n\n[Voice recording]")
                             }
-                            else -> Unit
                         }
                     }
                 }

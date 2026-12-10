@@ -138,7 +138,7 @@ class NoteExporterTest {
             id = "rich-1",
             title = "Shopping Notes",
             body = body,
-            inlineObjects = listOf(ImageObject(id = "img-1", media = "media/pic.png")),
+            inlineObjects = listOf(ImageObject(id = "img-1", media = "media/pic.png", widthPu = 300f, heightPu = 200f)),
             pages = listOf(PageSpec(id = "p1")),
         )
         val bundle = NoteBundle(
