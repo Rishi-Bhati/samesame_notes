@@ -472,17 +472,70 @@ class SecurityReviewTest {
         }.isSuccess
         assertThat(removedCanUnwrap).isFalse()
 
-        // Remaining device C adopts the rotated vault key (retiring oldVaultKey) and keeps syncing both old and new records.
+        // Remaining device C follows the rotation the way production does: by pulling the rotation record.
         val keysC = InMemoryKeyStore().apply { saveVaultKey(oldVaultKey) }
         val localC = InMemoryLocalNoteStore()
+        val stateStoreC = InMemorySyncStateStore()
         val engineC = DefaultSyncEngine(
-            server, keysC, localC, InMemorySyncStateStore(), HlcClock("devC", { 3_000L }), { 3_000L },
+            server, keysC, localC, stateStoreC, HlcClock("devC", { 3_000L }), { 3_000L },
         )
-        engineC.adoptRotatedVaultKey(rotatedVaultKey)
         engineC.pullAll()
 
+        // No manual key hand-off: the rotation record encrypted with the old catalog key carried it.
+        assertThat(keysC.loadVaultKey()).isEqualTo(rotatedVaultKey)
+        assertThat(keysC.loadRetiredVaultKeys().any { it.contentEquals(oldVaultKey) }).isTrue()
+        assertThat(stateStoreC.load().lastRotatedEpoch).isEqualTo(2L)
         assertThat(localC.loadCatalogEntry("n-old")?.title).isEqualTo("Before Revoke")
         assertThat(localC.loadCatalogEntry("n1")?.title).isEqualTo("Diary")
         assertThat(keysC.loadWrappedNoteKey("n1")).isEqualTo(reWrappedKey)
+    }
+
+    /** K4: a replayed older rotation record cannot roll a device's active vault key back. */
+    @Test
+    fun k4_replayedOlderRotationRecordIsIgnored() = runTest {
+        val oldVaultKey = SyncCrypto.generateRandomKey()
+        val newerKey = SyncCrypto.generateRandomKey()
+        val oldestKey = SyncCrypto.generateRandomKey()
+
+        // The hostile server serves the newest rotation first, then replays the oldest one.
+        val newerRecord = SyncCrypto.encryptJsonString(
+            SyncCrypto.deriveCatalogKey(oldVaultKey),
+            """{"epoch":2,"vaultKey":"${Encoding.toBase64Url(newerKey)}"}""",
+            aad = SyncCrypto.aadCatalogV2(DefaultSyncEngine.VAULT_KEY_ROTATION_RECORD_ID),
+        )
+        val oldestRecord = SyncCrypto.encryptJsonString(
+            SyncCrypto.deriveCatalogKey(oldVaultKey),
+            """{"epoch":1,"vaultKey":"${Encoding.toBase64Url(oldestKey)}"}""",
+            aad = SyncCrypto.aadCatalogV2(DefaultSyncEngine.VAULT_KEY_ROTATION_RECORD_ID),
+        )
+        val server = HostileServer()
+        server.catalog += CatalogRecordRemote(
+            recordId = DefaultSyncEngine.VAULT_KEY_ROTATION_RECORD_ID,
+            seq = 1L,
+            payload = newerRecord,
+            hlc = "h",
+            deleted = false,
+            deviceId = "devB",
+            updatedAtMs = 1L,
+        )
+        server.catalog += CatalogRecordRemote(
+            recordId = DefaultSyncEngine.VAULT_KEY_ROTATION_RECORD_ID,
+            seq = 2L,
+            payload = oldestRecord,
+            hlc = "h",
+            deleted = false,
+            deviceId = "devB",
+            updatedAtMs = 2L,
+        )
+
+        val keys = InMemoryKeyStore().apply { saveVaultKey(oldVaultKey) }
+        val engine = DefaultSyncEngine(
+            server, keys, InMemoryLocalNoteStore(), InMemorySyncStateStore(),
+            HlcClock("devC", { 1_000L }), { 1_000L },
+        )
+        engine.pullAll()
+
+        assertThat(keys.loadVaultKey()).isEqualTo(newerKey)
+        assertThat(keys.loadVaultKey()).isNotEqualTo(oldestKey)
     }
 }

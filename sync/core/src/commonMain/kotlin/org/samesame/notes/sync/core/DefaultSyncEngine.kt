@@ -493,12 +493,37 @@ class DefaultSyncEngine(
         val allPreviousKeys = allVaultKeys()
         val newVaultKey = SyncCrypto.generateRandomKey()
 
+        var state = stateStore.load()
+        val rotationEpoch = forEpoch ?: (state.lastRotatedEpoch + 1L)
+        val newOutbox = state.outbox.toMutableList()
+
+        // K4: publish the new vault key first so every remaining device can follow the rotation. It is sealed with
+        // the pre-rotation catalog key: the removed device no longer has a working token, so it cannot fetch it,
+        // while every current member still holds that key.
+        val oldCatalogKey = SyncCrypto.deriveCatalogKey(currentKey)
+        val rotationJson = json.encodeToString(
+            VaultKeyRotation.serializer(),
+            VaultKeyRotation(epoch = rotationEpoch, vaultKey = Encoding.toBase64Url(newVaultKey)),
+        )
+        newOutbox.add(
+            OutboxItem.CatalogPush(
+                idempotencyKey = generateId("cat"),
+                recordId = VAULT_KEY_ROTATION_RECORD_ID,
+                payload = SyncCrypto.encryptJsonString(
+                    oldCatalogKey,
+                    rotationJson,
+                    aad = SyncCrypto.aadCatalogV2(VAULT_KEY_ROTATION_RECORD_ID),
+                ),
+                hlc = formatHlc(clock.tick()),
+                attempts = 0,
+                nextRetryAtMs = 0L,
+                createdAtMs = nowMs(),
+            ),
+        )
+
         // Keep the old vault key read-only for decrypting historical records (K4).
         keyStore.addRetiredVaultKey(currentKey)
         keyStore.saveVaultKey(newVaultKey)
-
-        var state = stateStore.load()
-        val newOutbox = state.outbox.toMutableList()
 
         // Re-wrap every known per-note key under the new vault key and queue updated catalog records.
         val wrappedMap = keyStore.listWrappedNoteKeys()
@@ -522,7 +547,7 @@ class DefaultSyncEngine(
 
         state = state.copy(
             outbox = newOutbox,
-            lastRotatedEpoch = maxOf(state.lastRotatedEpoch, forEpoch ?: state.lastRotatedEpoch),
+            lastRotatedEpoch = maxOf(state.lastRotatedEpoch, rotationEpoch),
         )
         stateStore.save(state)
         return newVaultKey
@@ -539,14 +564,42 @@ class DefaultSyncEngine(
     private suspend fun pullCatalogLocked(
         initialState: org.samesame.notes.sync.core.outbox.SyncStateSnapshot,
     ): org.samesame.notes.sync.core.outbox.SyncStateSnapshot {
-        val vaultKeys = allVaultKeys()
-        val catalogKeys = vaultKeys.map { SyncCrypto.deriveCatalogKey(it) }
+        var catalogKeys = allVaultKeys().map { SyncCrypto.deriveCatalogKey(it) }
         var state = initialState
         var cursor = state.vaultCursor
 
         while (true) {
             val page = withTokenRefresh { transport.pullCatalog(cursor = cursor) }
             for (rec in page.records) {
+                // K4: the rotation record carries the new vault key, sealed with the *pre-rotation* catalog key.
+                // A revoked device can no longer pull, so only current members can follow the rotation.
+                if (rec.recordId == VAULT_KEY_ROTATION_RECORD_ID) {
+                    val rotation = runCatching {
+                        json.decodeFromString(
+                            VaultKeyRotation.serializer(),
+                            SyncCrypto.decryptJsonStringWithKeys(
+                                keys = catalogKeys,
+                                payload = rec.payload,
+                                primaryAad = SyncCrypto.aadCatalogV2(rec.recordId),
+                                legacyAad = rec.recordId,
+                            ),
+                        )
+                    }.getOrNull()
+                    // Only ever move forward: a replayed older rotation record is ignored.
+                    if (rotation != null && rotation.epoch > state.lastRotatedEpoch) {
+                        val newKey = Encoding.fromBase64Url(rotation.vaultKey)
+                        if (newKey.size == SyncCrypto.KEY_BYTES) {
+                            val current = keyStore.loadVaultKey()
+                            if (current != null && !current.contentEquals(newKey)) {
+                                keyStore.addRetiredVaultKey(current)
+                                keyStore.saveVaultKey(newKey)
+                                catalogKeys = allVaultKeys().map { SyncCrypto.deriveCatalogKey(it) }
+                            }
+                            state = state.copy(lastRotatedEpoch = rotation.epoch)
+                        }
+                    }
+                    continue
+                }
                 val decryptedJson = SyncCrypto.decryptJsonStringWithKeys(
                     keys = catalogKeys,
                     payload = rec.payload,
@@ -785,7 +838,23 @@ class DefaultSyncEngine(
 
     private fun generateId(prefix: String): String =
         "$prefix-${Encoding.toHex(CryptoPrimitives.randomBytes(12))}"
+
+    companion object {
+        /**
+         * Catalog record id of the vault-key rotation announcement (K4). The record carries the new vault key
+         * sealed with the pre-rotation catalog key, so remaining devices follow the rotation (cloud-and-web.md 4.3).
+         */
+        const val VAULT_KEY_ROTATION_RECORD_ID: String = "__vault_key_rotation__"
+    }
 }
 
 /** Raised when the server returns a snapshot older than the highest sequence number previously observed (K3). */
 class SyncRollbackException(message: String) : IllegalStateException(message)
+
+/** Payload of the [DefaultSyncEngine.VAULT_KEY_ROTATION_RECORD_ID] catalog record (K4). */
+@kotlinx.serialization.Serializable
+data class VaultKeyRotation(
+    val epoch: Long,
+    /** Base64url of the new 32-byte vault key. */
+    val vaultKey: String,
+)
