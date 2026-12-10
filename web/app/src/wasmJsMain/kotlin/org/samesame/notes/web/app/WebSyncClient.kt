@@ -611,7 +611,8 @@ internal class WebSyncController(
         engine = null
         runCatching { stateStore.clear() }
         runCatching { syncStore.clearAll() }
-        runCatching { keyStore.clearAll() }
+        runCatching { keyStore.clearVaultKey() }
+        runCatching { keyStore.clearSession() }
         runCatching { passkeyUnlock.clear() }
         _connected.value = false
         _revoked.value = true
