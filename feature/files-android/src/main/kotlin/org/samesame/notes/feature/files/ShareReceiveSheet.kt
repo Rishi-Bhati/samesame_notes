@@ -53,6 +53,16 @@ fun ShareReceiveSheet(
     onOpen: (LibraryFile) -> Unit,
 ) {
     val colors = SameSameTheme.colors
+    // A protected PDF turned into a note asks for its password first (0.5.0 follow-up PDF-44).
+    val passwordPrompt = org.samesame.notes.feature.share.pdf.rememberPdfPasswordPrompt(androidx.compose.ui.platform.LocalContext.current)
+    androidx.compose.runtime.DisposableEffect(viewModel, passwordPrompt) {
+        viewModel.pdfPasswords = passwordPrompt
+        onDispose {
+            passwordPrompt.cancelPending()
+            if (viewModel.pdfPasswords === passwordPrompt) viewModel.pdfPasswords = null
+        }
+    }
+    org.samesame.notes.feature.share.pdf.PdfPasswordPromptHost(passwordPrompt)
     state.duplicates.firstOrNull()?.let { dup ->
         DuplicateDialog(dup.existing.displayName, { viewModel.resolveDuplicate(true) }, { viewModel.resolveDuplicate(false) })
         return

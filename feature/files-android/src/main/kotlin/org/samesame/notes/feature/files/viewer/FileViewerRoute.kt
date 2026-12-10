@@ -85,6 +85,16 @@ fun FileViewerRoute(
     var dialog by remember { mutableStateOf(ViewerDialog.None) }
     var deleteUsed by remember { mutableStateOf(0) }
     var handedOff by rememberSaveable { mutableStateOf(false) }
+    // Password-protected PDFs: the viewer opens them after the password, "Annotate as note" imports them the same way.
+    val passwordPrompt = org.samesame.notes.feature.share.pdf.rememberPdfPasswordPrompt(context)
+    DisposableEffect(viewModel, passwordPrompt) {
+        viewModel.pdfPasswords = passwordPrompt
+        onDispose {
+            passwordPrompt.cancelPending()
+            if (viewModel.pdfPasswords === passwordPrompt) viewModel.pdfPasswords = null
+        }
+    }
+    org.samesame.notes.feature.share.pdf.PdfPasswordPromptHost(passwordPrompt)
 
     fun toast(id: Int) = Toast.makeText(context, id, Toast.LENGTH_SHORT).show()
     fun share(file: LibraryFile) {
@@ -192,7 +202,7 @@ fun FileViewerRoute(
                 ViewerKind.Pdf -> {
                     BackHandler(onBack = onClose)
                     PdfViewer(
-                        file = file, uri = uri, bar = bar,
+                        file = file, uri = uri, passwordPrompt = passwordPrompt, bar = bar,
                         onPageCount = { viewModel.learned(file, pageCount = it) },
                         onOpenWith = { openWith(file) },
                         onAnnotate = { viewModel.annotateAsNote(file) { context.contentResolver.openInputStream(uri) ?: throw java.io.FileNotFoundException() } },

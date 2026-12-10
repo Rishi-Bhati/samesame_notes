@@ -66,6 +66,7 @@ import org.samesame.notes.feature.files.R
 internal fun PdfViewer(
     file: LibraryFile,
     uri: Uri,
+    passwordPrompt: org.samesame.notes.feature.share.pdf.PdfPasswordPrompt,
     bar: @Composable (BarSlots, ChromeColors) -> Unit,
     onPageCount: (Int) -> Unit,
     onOpenWith: () -> Unit,
@@ -73,8 +74,10 @@ internal fun PdfViewer(
 ) {
     val context = LocalContext.current.applicationContext
     val colors = SameSameTheme.colors
+    // A password-protected PDF asks for its password (the dialog is hosted by the route) and renders from an unlocked scratch copy.
     val open by produceState<PdfOpen?>(null, file.sha256) {
-        value = withContext(Dispatchers.IO) { PdfPages.open(context, uri) }
+        val first = withContext(Dispatchers.IO) { PdfPages.open(context, uri) }
+        value = if (first == PdfOpen.Protected) PdfUnlock.openWithPassword(context, uri, passwordPrompt) ?: first else first
     }
     val document = (open as? PdfOpen.Opened)?.document
     DisposableEffect(document) { onDispose { document?.close() } }

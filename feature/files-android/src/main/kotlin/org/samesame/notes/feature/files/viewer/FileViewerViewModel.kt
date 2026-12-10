@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.samesame.notes.core.data.repository.FilesRepository
+import org.samesame.notes.core.data.transfer.ImportFailure
 import org.samesame.notes.core.data.transfer.ImportResult
 import org.samesame.notes.core.data.transfer.ImportSource
 import org.samesame.notes.core.data.transfer.NoteImportService
@@ -155,14 +156,24 @@ class FileViewerViewModel @Inject constructor(
         viewModelScope.launch { runCatching { repo.updateMetadata(file.id, pageCount = pageCount, durationMs = durationMs) } }
     }
 
+    /** Asks for the password of a protected PDF (set by the viewer screen while it is shown). */
+    @Volatile var pdfPasswords: org.samesame.notes.core.data.pdf.PdfPasswordSource? = null
+
     /** "Annotate as note": makes a note from the PDF through the existing PDF import. [open] reads the stored copy. */
     fun annotateAsNote(file: LibraryFile, open: () -> InputStream) {
         if (_busy.value) return
         _busy.value = true
         viewModelScope.launch {
             try {
-                val result = runCatching { noteImporter.get().import(ImportSource(file.displayName, file.mimeType, file.displayName, open)) }.getOrNull()
-                eventChannel.send(if (result is ImportResult.Imported) ViewerEvent.NoteCreated(result.id) else ViewerEvent.NoteFailed)
+                val result = runCatching {
+                    noteImporter.get().import(ImportSource(file.displayName, file.mimeType, file.displayName, open), pdfPasswords = pdfPasswords)
+                }.getOrNull()
+                when {
+                    result is ImportResult.Imported -> eventChannel.send(ViewerEvent.NoteCreated(result.id))
+                    // The user closed the password prompt: nothing failed.
+                    result is ImportResult.Failed && result.reason == ImportFailure.CANCELLED -> Unit
+                    else -> eventChannel.send(ViewerEvent.NoteFailed)
+                }
             } finally {
                 _busy.value = false
             }

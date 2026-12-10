@@ -17,6 +17,15 @@ enum class PdfImportError { PasswordProtected, Corrupt, Empty, TooManyPages }
 
 class PdfImportException(val reason: PdfImportError, cause: Throwable? = null) : RuntimeException(reason.name, cause)
 
+/**
+ * Asks for the password of a protected PDF while it is imported. [unlock] gets the copied PDF and returns the file to
+ * import: the same file when it opens without a password, an unlocked copy next to it, or null when the user gives up.
+ * The caller of [unlock] deletes every file it returned (and the original), see `NoteImportService.import`.
+ */
+fun interface PdfPasswordSource {
+    suspend fun unlock(file: java.io.File): java.io.File?
+}
+
 /** The pages of one PDF as the importer sees them; the Android implementation wraps `PdfRenderer`. */
 interface PdfPageSource : AutoCloseable {
     val pageCount: Int
