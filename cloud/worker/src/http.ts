@@ -103,11 +103,13 @@ export function extractAccountId(request: Request, fallback = "default"): string
   return fallback;
 }
 
-export function extractClientIp(request: Request): string {
+export function extractClientIp(request: Request, trustedProxy = false): string {
   const cfIp = request.headers.get("CF-Connecting-IP")?.trim();
   if (cfIp) return cfIp;
-  const xff = request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim();
-  if (xff) return xff;
+  if (trustedProxy) {
+    const xff = request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim();
+    if (xff) return xff;
+  }
   return "local";
 }
 

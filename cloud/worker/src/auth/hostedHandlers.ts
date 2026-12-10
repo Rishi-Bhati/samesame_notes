@@ -7,6 +7,7 @@ import {
   DEFAULT_MAX_ACCOUNTS,
   DEFAULT_RATE_LIMIT_MAX_AUTH,
   type Env,
+  isTrustedProxy,
   parseCsvList,
   parseNonNegativeInt,
   parsePositiveInt,
@@ -41,7 +42,7 @@ async function checkHostedRateLimit(
   bucketPrefix: string
 ): Promise<Response | null> {
   const maxRequests = parsePositiveInt(env.RATE_LIMIT_MAX_AUTH, DEFAULT_RATE_LIMIT_MAX_AUTH);
-  const ip = extractClientIp(request);
+  const ip = extractClientIp(request, isTrustedProxy(env));
   const res = await registry.fetch("https://registry.internal/internal/rate-limit", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

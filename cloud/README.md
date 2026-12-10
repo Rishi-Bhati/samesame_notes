@@ -34,8 +34,10 @@ All Cloudflare Workers configs must keep `name: "samesame-*"`, `"workers_dev": f
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `MODE` | Var | `"selfhost"` | Selects self-host mode. |
-| `SETUP_CODE` | **Secret** | *(none)* | One-time bootstrap code for pairing the first device. Server refuses bootstrap (`503`) if unset. |
+| `SETUP_CODE` | **Secret** | *(none)* | One-time bootstrap code for pairing the first device. Server refuses bootstrap (`503`) if unset. Creates **at most one account per Worker** (`403 SETUP_CODE_USED` afterward); add more devices via pairing. |
 | `DEFAULT_ACCOUNT_ID` | Var | `"default"` | Account ID for single-owner vaults. |
+| `DEV_MULTI_BOOTSTRAP` | Var *(test-only)* | *(unset)* | **Test-only** (do NOT enable in production): set to `"1"` on shared dev servers like `samesame-dev` to allow multiple throwaway vaults to bootstrap with `SETUP_CODE` while still keeping the global per-IP bootstrap rate limit. |
+| `TRUSTED_PROXY` | Var *(optional)* | *(unset)* | Set to `"1"` or `"true"` only when running behind a trusted reverse proxy outside Cloudflare that overwrites `X-Forwarded-For`. Otherwise `X-Forwarded-For` is ignored and only `CF-Connecting-IP` is used for rate-limit keys. |
 
 ### Hosted Mode (`MODE=hosted`)
 

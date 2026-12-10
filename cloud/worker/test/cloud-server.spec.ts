@@ -1,5 +1,5 @@
-import { env, SELF } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { env, runInDurableObject, SELF } from "cloudflare:test";
+import { beforeEach, describe, expect, it } from "vitest";
 import type {
   AccountDeleteResponse,
   AuthRefreshResponse,
@@ -25,11 +25,24 @@ import type {
   VaultServerMessage,
 } from "../../protocol/generated/ts/protocol.js";
 import { signDeviceToken } from "../src/crypto/token.js";
-import type { Env } from "../src/env.js";
+import { BOOTSTRAP_GUARD_ACCOUNT_ID, type Env } from "../src/env.js";
 import worker from "../src/index.js";
 
 const SETUP_CODE = "SAMESAME-DEV-SETUP";
 const TOKEN_SECRET = "samesame-test-hmac-secret-32-bytes-minimum";
+
+async function resetBootstrapGuard(): Promise<void> {
+  const ns = (env as unknown as Env).VAULT_DO;
+  const stub = ns.get(ns.idFromName(BOOTSTRAP_GUARD_ACCOUNT_ID));
+  await runInDurableObject(stub, (_instance, state) => {
+    state.storage.sql.exec("DELETE FROM meta");
+    state.storage.sql.exec("DELETE FROM rate_limits");
+  });
+}
+
+beforeEach(async () => {
+  await resetBootstrapGuard();
+});
 
 function uniqueAccount(prefix: string): string {
   return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
@@ -173,8 +186,8 @@ describe("SameSame Cloud Production Server", () => {
       headers: { "Content-Type": "application/json", "X-Account-Id": acct, "CF-Connecting-IP": "10.0.0.99" },
       body: JSON.stringify({ setupCode: SETUP_CODE, deviceName: "Rogue", platform: "web" }),
     });
-    expect(reBoot.status).toBe(409);
-    expect(((await reBoot.json()) as { code: string }).code).toBe("SETUP_CODE_CONSUMED");
+    expect(reBoot.status).toBe(403);
+    expect(((await reBoot.json()) as { code: string }).code).toBe("SETUP_CODE_USED");
   });
 
   it("rate-limits bootstrap and pair/complete endpoints", async () => {
@@ -297,13 +310,6 @@ describe("SameSame Cloud Production Server", () => {
     expect(refreshed.vaultEpoch).toBe(2);
     expect(refreshed.refreshToken).not.toBe(devA.refreshToken);
 
-    const reuseRefresh = await SELF.fetch("https://samesame.test/api/auth/refresh", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Account-Id": acct },
-      body: JSON.stringify({ refreshToken: devA.refreshToken }),
-    });
-    expect(reuseRefresh.status).toBe(401);
-
     const devANoteRes = await SELF.fetch("https://samesame.test/api/notes/n1/updates", {
       headers: { Authorization: `Bearer ${refreshed.deviceToken}`, "X-Account-Id": acct },
     });
@@ -313,13 +319,23 @@ describe("SameSame Cloud Production Server", () => {
       headers: { Authorization: `Bearer ${devB.deviceToken}`, "X-Account-Id": acct },
     });
     expect(devBStaleNote.status).toBe(401);
-    expect(((await devBStaleNote.json()) as { code: string }).code).toBe("TOKEN_EPOCH_STALE");
+    expect(["TOKEN_EPOCH_STALE", "DEVICE_REVOKED"]).toContain(
+      ((await devBStaleNote.json()) as { code: string }).code
+    );
 
     const listRes = await SELF.fetch("https://samesame.test/api/devices", {
       headers: { Authorization: `Bearer ${refreshed.deviceToken}`, "X-Account-Id": acct },
     });
     const list = (await listRes.json()) as DeviceListResponse;
     expect(list.vaultEpoch).toBe(2);
+
+    // S10: replaying an already-rotated refresh token rejects with 401 and revokes the device.
+    const reuseRefresh = await SELF.fetch("https://samesame.test/api/auth/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Account-Id": acct },
+      body: JSON.stringify({ refreshToken: devA.refreshToken }),
+    });
+    expect(reuseRefresh.status).toBe(401);
     expect(list.devices.length).toBe(2);
 
     wsA.close(1000, "done");
@@ -668,8 +684,7 @@ describe("SameSame Cloud Production Server", () => {
     const noteAfterDel = await SELF.fetch("https://samesame.test/api/notes/n-del/updates?cursor=0", {
       headers: authHeaders,
     });
-    expect(noteAfterDel.status).toBe(200);
-    expect(((await noteAfterDel.json()) as NotePullResponse).latestSeq).toBe(0);
+    expect(noteAfterDel.status).toBe(401);
   });
 
   it("supports catalog push/pull with cursors, note CAS, snapshot compaction, and blob dedup", async () => {

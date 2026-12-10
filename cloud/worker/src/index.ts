@@ -12,7 +12,15 @@ import { decodeShareToken, verifyDeviceToken } from "./crypto/token.js";
 import { HostedRegistryDO } from "./do/HostedRegistryDO.js";
 import { NoteRoomDO } from "./do/NoteRoomDO.js";
 import { VaultDO } from "./do/VaultDO.js";
-import { type Env, getServerMode, isHostedMode, PAIRING_RELAY_ACCOUNT_ID, type VerifiedDevice } from "./env.js";
+import {
+  BOOTSTRAP_GUARD_ACCOUNT_ID,
+  type Env,
+  getServerMode,
+  isDevMultiBootstrap,
+  isHostedMode,
+  PAIRING_RELAY_ACCOUNT_ID,
+  type VerifiedDevice,
+} from "./env.js";
 import {
   checkClientVersion,
   CORS_HEADERS,
@@ -140,6 +148,7 @@ const INTERNAL_HEADERS = [
   "X-Account-Id",
   "X-Device-Id",
   "X-Vault-Epoch",
+  "X-Token-Exp",
   "X-Note-Id",
   "X-Share-Id",
   "X-Share-Secret",
@@ -323,13 +332,36 @@ export default {
           minClientVersion
         );
       }
-      return withVersionHeaders(
-        await forwardToDO(getVaultStub(env, accountId), request, "/internal/pair/bootstrap", {
-          "X-Account-Id": accountId,
-        }),
-        serverVersion,
-        minClientVersion
-      );
+      // S2: Global per-IP bootstrap rate limit and single-account Worker claim in singleton guard DO.
+      const guardStub = getVaultStub(env, BOOTSTRAP_GUARD_ACCOUNT_ID);
+      const preflightHeaders = new Headers();
+      const cfIp = request.headers.get("CF-Connecting-IP");
+      if (cfIp) preflightHeaders.set("CF-Connecting-IP", cfIp);
+      const xff = request.headers.get("X-Forwarded-For");
+      if (xff) preflightHeaders.set("X-Forwarded-For", xff);
+      preflightHeaders.set("X-Account-Id", accountId);
+      const preflightRes = await guardStub.fetch("https://do.internal/internal/bootstrap-guard/preflight", {
+        method: "POST",
+        headers: preflightHeaders,
+      });
+      if (!preflightRes.ok) {
+        return withVersionHeaders(preflightRes, serverVersion, minClientVersion);
+      }
+
+      const bootRes = await forwardToDO(getVaultStub(env, accountId), request, "/internal/pair/bootstrap", {
+        "X-Account-Id": accountId,
+      });
+      if (bootRes.status === 201 && !isDevMultiBootstrap(env)) {
+        const claimRes = await guardStub.fetch("https://do.internal/internal/bootstrap-guard/claim", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ accountId }),
+        });
+        if (!claimRes.ok) {
+          return withVersionHeaders(claimRes, serverVersion, minClientVersion);
+        }
+      }
+      return withVersionHeaders(bootRes, serverVersion, minClientVersion);
     }
     if (method === "POST" && path === "/api/pair/complete") {
       return withVersionHeaders(
@@ -432,6 +464,16 @@ export default {
       const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
       return withVersionHeaders(
         await forwardToDO(getVaultStub(env, resolvedAccountId), request, "/internal/stats", {
+          "X-Account-Id": resolvedAccountId,
+        }),
+        serverVersion,
+        minClientVersion
+      );
+    }
+    if (method === "POST" && path === "/api/vault/recovery-verifier") {
+      const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
+      return withVersionHeaders(
+        await forwardToDO(getVaultStub(env, resolvedAccountId), request, "/internal/recovery-verifier", {
           "X-Account-Id": resolvedAccountId,
         }),
         serverVersion,
@@ -603,6 +645,7 @@ export default {
         "X-Account-Id": auth.device.accountId,
         "X-Device-Id": auth.device.deviceId,
         "X-Vault-Epoch": String(auth.device.vaultEpoch),
+        "X-Token-Exp": String(auth.device.exp),
         "X-Note-Id": noteId,
       });
     }

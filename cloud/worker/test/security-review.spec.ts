@@ -12,7 +12,8 @@ import type {
   ShareCreateResponse,
 } from "../../protocol/generated/ts/protocol.js";
 import { encodeShareToken, signDeviceToken } from "../src/crypto/token.js";
-import type { Env } from "../src/env.js";
+import { BOOTSTRAP_GUARD_ACCOUNT_ID, type Env } from "../src/env.js";
+import worker from "../src/index.js";
 
 const BASE = "https://samesame.test";
 const SETUP_CODE = "SAMESAME-DEV-SETUP";
@@ -27,11 +28,31 @@ function randomIp(): string {
   return `10.${b[0]}.${b[1]}.${b[2]}`;
 }
 
-async function bootstrap(accountId: string): Promise<PairCompleteResponse> {
+async function resetBootstrapGuard(): Promise<void> {
+  const ns = (env as unknown as Env).VAULT_DO;
+  const stub = ns.get(ns.idFromName(BOOTSTRAP_GUARD_ACCOUNT_ID));
+  await runInDurableObject(stub, (_instance, state) => {
+    state.storage.sql.exec("DELETE FROM meta");
+    state.storage.sql.exec("DELETE FROM rate_limits");
+  });
+}
+
+async function bootstrap(
+  accountId: string,
+  options?: { resetGuard?: boolean; recoveryVerifier?: string }
+): Promise<PairCompleteResponse> {
+  if (options?.resetGuard !== false) {
+    await resetBootstrapGuard();
+  }
   const res = await SELF.fetch(`${BASE}/api/pair/bootstrap`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Account-Id": accountId, "CF-Connecting-IP": randomIp() },
-    body: JSON.stringify({ setupCode: SETUP_CODE, deviceName: "Phone", platform: "android" }),
+    body: JSON.stringify({
+      setupCode: SETUP_CODE,
+      deviceName: "Phone",
+      platform: "android",
+      ...(options?.recoveryVerifier ? { recoveryVerifier: options.recoveryVerifier } : {}),
+    }),
   });
   expect(res.status).toBe(201);
   return (await res.json()) as PairCompleteResponse;
@@ -221,18 +242,6 @@ describe("SEC-1 isolation between accounts (assurance)", () => {
   it("refresh tokens rotate (old one dies) and pairing codes are single-use", async () => {
     const acct = acctId("rot");
     const a = await bootstrap(acct);
-    const r1 = await SELF.fetch(`${BASE}/api/auth/refresh`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Account-Id": acct },
-      body: JSON.stringify({ refreshToken: a.refreshToken }),
-    });
-    expect(r1.status).toBe(200);
-    const r2 = await SELF.fetch(`${BASE}/api/auth/refresh`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Account-Id": acct },
-      body: JSON.stringify({ refreshToken: a.refreshToken }),
-    });
-    expect(r2.status).toBe(401);
 
     const codeRes = await SELF.fetch(`${BASE}/api/pair/code`, { method: "POST", headers: auth(a, true), body: "{}" });
     const { code } = (await codeRes.json()) as PairCodeCreateResponse;
@@ -245,6 +254,19 @@ describe("SEC-1 isolation between accounts (assurance)", () => {
       });
     expect((await use(randomIp())).status).toBe(201);
     expect((await use(randomIp())).status).toBe(409);
+
+    const r1 = await SELF.fetch(`${BASE}/api/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Account-Id": acct },
+      body: JSON.stringify({ refreshToken: a.refreshToken }),
+    });
+    expect(r1.status).toBe(200);
+    const r2 = await SELF.fetch(`${BASE}/api/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Account-Id": acct },
+      body: JSON.stringify({ refreshToken: a.refreshToken }),
+    });
+    expect(r2.status).toBe(401);
   });
 
   it("CORS never allows credentials (bearer tokens only, no cookies)", async () => {
@@ -337,17 +359,18 @@ describe("SEC-1 fixed findings", () => {
   it("S4: oversized note updates and snapshots get a clean 413 instead of SQLITE_TOOBIG", async () => {
     const a = await bootstrap(acctId("s4big"));
     await pushNote(a, "n1", "u1");
-    const big = "A".repeat(4 * 1024 * 1024);
+    const bigUpdate = "A".repeat(4 * 1024 * 1024);
     const upd = await SELF.fetch(`${BASE}/api/notes/n1/updates`, {
       method: "POST",
       headers: auth(a, true),
-      body: JSON.stringify({ updateId: "big", ciphertext: big, nonce: "bg" }),
+      body: JSON.stringify({ updateId: "big", ciphertext: bigUpdate, nonce: "bg" }),
     });
     expect(upd.status).toBe(413);
+    const bigSnapshot = "A".repeat(17 * 1024 * 1024);
     const snap = await SELF.fetch(`${BASE}/api/notes/n1/snapshot`, {
       method: "POST",
       headers: auth(a, true),
-      body: JSON.stringify({ snapshotId: "s1", coversSeq: 1, ciphertext: big, nonce: "bg" }),
+      body: JSON.stringify({ snapshotId: "s1", coversSeq: 1, ciphertext: bigSnapshot, nonce: "bg" }),
     });
     expect(snap.status).toBe(413);
     const typed = await SELF.fetch(`${BASE}/api/notes/n1/updates`, {
@@ -395,18 +418,20 @@ describe("SEC-1 fixed findings", () => {
   });
 });
 
-describe("SEC-1 open findings (it.fails = hole still present)", () => {
-  it.fails("S2: the setup code cannot bootstrap a second account", async () => {
+describe("SEC-2 fixed findings (previously open in SEC-1)", () => {
+  it("S2: the setup code cannot bootstrap a second account", async () => {
     await bootstrap(acctId("s2-first"));
     const res = await SELF.fetch(`${BASE}/api/pair/bootstrap`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Account-Id": acctId("s2-second"), "CF-Connecting-IP": "10.9.9.9" },
       body: JSON.stringify({ setupCode: SETUP_CODE, deviceName: "Attacker", platform: "web" }),
     });
-    expect(res.status).not.toBe(201);
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { code: string }).code).toBe("SETUP_CODE_USED");
   });
 
-  it.fails("S2: setup-code guesses are rate limited per IP across account ids", async () => {
+  it("S2: setup-code guesses are rate limited per IP across account ids", async () => {
+    await resetBootstrapGuard();
     const statuses: number[] = [];
     for (let i = 0; i < 8; i++) {
       const res = await SELF.fetch(`${BASE}/api/pair/bootstrap`, {
@@ -419,32 +444,71 @@ describe("SEC-1 open findings (it.fails = hole still present)", () => {
     expect(statuses).toContain(429);
   });
 
-  it.fails("S4: note-room writes (owner or edit guest) are checked against the account quota", async () => {
+  it("S2: DEV_MULTI_BOOTSTRAP=1 allows multiple accounts but keeps per-IP bootstrap rate limit", async () => {
+    await resetBootstrapGuard();
+    const multiEnv: Env = { ...(env as unknown as Env), DEV_MULTI_BOOTSTRAP: "1" };
+    const ctx = { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext;
+    const boot1 = await worker.fetch(
+      new Request(`${BASE}/api/pair/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Account-Id": acctId("dev-a"), "CF-Connecting-IP": "10.7.7.1" },
+        body: JSON.stringify({ setupCode: SETUP_CODE, deviceName: "Phone 1", platform: "android" }),
+      }),
+      multiEnv,
+      ctx
+    );
+    expect(boot1.status).toBe(201);
+    const boot2 = await worker.fetch(
+      new Request(`${BASE}/api/pair/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Account-Id": acctId("dev-b"), "CF-Connecting-IP": "10.7.7.2" },
+        body: JSON.stringify({ setupCode: SETUP_CODE, deviceName: "Phone 2", platform: "android" }),
+      }),
+      multiEnv,
+      ctx
+    );
+    expect(boot2.status).toBe(201);
+  });
+
+  it("S4: note-room writes (owner or edit guest) are checked against the account quota", async () => {
     const a = await bootstrap(acctId("s4q"));
     await pushNote(a, "n1", "u1");
     const edit = await createShare(a, "n1", "edit");
-    // Shrink this account's quota inside its VaultDO, then prove the vault itself enforces it.
+    // Shrink this account's quota inside its VaultDO, then prove both VaultDO and NoteRoomDO enforce it.
     const ns = (env as unknown as Env).VAULT_DO;
     const vault = ns.get(ns.idFromName(a.accountId));
+    let prevMaxAccountBytes: string | undefined;
     await runInDurableObject(vault, (instance) => {
-      (instance as unknown as { env: { MAX_ACCOUNT_BYTES?: string } }).env.MAX_ACCOUNT_BYTES = "4000";
+      const e = (instance as unknown as { env: { MAX_ACCOUNT_BYTES?: string } }).env;
+      prevMaxAccountBytes = e.MAX_ACCOUNT_BYTES;
+      e.MAX_ACCOUNT_BYTES = "4000";
     });
-    const cat = await SELF.fetch(`${BASE}/api/catalog/push`, {
-      method: "POST",
-      headers: auth(a, true),
-      body: JSON.stringify({ records: [{ recordId: "r", ciphertext: "c".repeat(5000), nonce: "n", hlc: "h" }] }),
-    });
-    expect(cat.status).toBe(413);
-    // The note room never asks the vault, so the guest write lands anyway.
-    const res = await SELF.fetch(`${BASE}/api/notes/n1/updates`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Share-Token": edit.token },
-      body: JSON.stringify({ updateId: "big", ciphertext: "A".repeat(5000), nonce: "bg" }),
-    });
-    expect(res.status).toBe(413);
+    try {
+      const cat = await SELF.fetch(`${BASE}/api/catalog/push`, {
+        method: "POST",
+        headers: auth(a, true),
+        body: JSON.stringify({ records: [{ recordId: "r", ciphertext: "c".repeat(5000), nonce: "n", hlc: "h" }] }),
+      });
+      expect(cat.status).toBe(413);
+      const res = await SELF.fetch(`${BASE}/api/notes/n1/updates`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Share-Token": edit.token },
+        body: JSON.stringify({ updateId: "big", ciphertext: "A".repeat(5000), nonce: "bg" }),
+      });
+      expect(res.status).toBe(413);
+    } finally {
+      await runInDurableObject(vault, (instance) => {
+        const e = (instance as unknown as { env: { MAX_ACCOUNT_BYTES?: string } }).env;
+        if (prevMaxAccountBytes === undefined) {
+          delete e.MAX_ACCOUNT_BYTES;
+        } else {
+          e.MAX_ACCOUNT_BYTES = prevMaxAccountBytes;
+        }
+      });
+    }
   });
 
-  it.fails("S5: a revoked device's unexpired token cannot write to a note room the vault never told about", async () => {
+  it("S5: a revoked device's unexpired token cannot write to a note room the vault never told about", async () => {
     const a = await bootstrap(acctId("s5"));
     const b = await pair(a.accountId, a.deviceToken);
     const revoke = await SELF.fetch(`${BASE}/api/devices/${b.deviceId}`, { method: "DELETE", headers: auth(a) });
@@ -453,7 +517,7 @@ describe("SEC-1 open findings (it.fails = hole still present)", () => {
     expect(res.status).toBe(401);
   });
 
-  it.fails("S5: a deleted account's device token cannot recreate note rooms", async () => {
+  it("S5: a deleted account's device token cannot recreate note rooms", async () => {
     const a = await bootstrap(acctId("s5d"));
     await pushNote(a, "n1", "u1");
     const del = await SELF.fetch(`${BASE}/api/account`, {
@@ -466,7 +530,7 @@ describe("SEC-1 open findings (it.fails = hole still present)", () => {
     expect(res.status).toBe(401);
   });
 
-  it.fails("S12: an edit guest cannot compact away the owner's update history with a snapshot", async () => {
+  it("S12: an edit guest cannot compact away the owner's update history with a snapshot", async () => {
     const a = await bootstrap(acctId("s12"));
     await pushNote(a, "n1", "u1");
     await pushNote(a, "n1", "u2");
@@ -479,7 +543,32 @@ describe("SEC-1 open findings (it.fails = hole still present)", () => {
     expect(res.status).toBe(403);
   });
 
-  it.fails("S9: rate limits cannot be dodged by rotating a spoofed X-Forwarded-For (no CF-Connecting-IP)", async () => {
+  it("S14: a 5 MiB snapshot is chunked across rows, compacts prior updates, and round-trips intact", async () => {
+    const a = await bootstrap(acctId("s14"));
+    await pushNote(a, "big-note", "u1");
+    await pushNote(a, "big-note", "u2");
+    const fiveMiB = "S".repeat(5 * 1024 * 1024);
+    const snapRes = await SELF.fetch(`${BASE}/api/notes/big-note/snapshot`, {
+      method: "POST",
+      headers: auth(a, true),
+      body: JSON.stringify({ snapshotId: "snap-5m", coversSeq: 2, ciphertext: fiveMiB, nonce: "bm9uY2U" }),
+    });
+    expect(snapRes.status).toBe(200);
+    const snapBody = (await snapRes.json()) as { compactedUpdates: number; coversSeq: number };
+    expect(snapBody.compactedUpdates).toBe(2);
+    expect(snapBody.coversSeq).toBe(2);
+
+    const pullRes = await SELF.fetch(`${BASE}/api/notes/big-note/updates?cursor=0`, { headers: auth(a) });
+    expect(pullRes.status).toBe(200);
+    const pulled = (await pullRes.json()) as { snapshot?: { snapshotId: string; ciphertext: string; coversSeq: number }; updates: unknown[] };
+    expect(pulled.snapshot?.snapshotId).toBe("snap-5m");
+    expect(pulled.snapshot?.coversSeq).toBe(2);
+    expect(pulled.snapshot?.ciphertext.length).toBe(fiveMiB.length);
+    expect(pulled.snapshot?.ciphertext).toBe(fiveMiB);
+    expect(pulled.updates.length).toBe(0);
+  });
+
+  it("S9: rate limits cannot be dodged by rotating a spoofed X-Forwarded-For (no CF-Connecting-IP)", async () => {
     const acct = acctId("s9");
     await bootstrap(acct);
     const statuses: number[] = [];
@@ -494,7 +583,7 @@ describe("SEC-1 open findings (it.fails = hole still present)", () => {
     expect(statuses).toContain(429);
   });
 
-  it.fails("S10: replaying a rotated refresh token is treated as theft and kills the device", async () => {
+  it("S10: replaying a rotated refresh token is treated as theft and kills the device", async () => {
     const acct = acctId("s10");
     const a = await bootstrap(acct);
     const refresh = (token: string) =>
@@ -509,7 +598,7 @@ describe("SEC-1 open findings (it.fails = hole still present)", () => {
     expect((await refresh(rotated.refreshToken)).status).toBe(401); // whole chain should now be dead
   });
 
-  it.fails("S11: a vault WebSocket stops serving once its device token has expired", async () => {
+  it("S11: a vault WebSocket stops serving once its device token has expired", async () => {
     const a = await bootstrap(acctId("s11"));
     const now = Date.now();
     const shortLived = await signDeviceToken(TOKEN_SECRET, {
@@ -529,10 +618,33 @@ describe("SEC-1 open findings (it.fails = hole still present)", () => {
     ws.close(1000, "done");
   });
 
-  it.fails("S13: a freshly paired device cannot revoke the first device or delete the account without re-auth", async () => {
-    const a = await bootstrap(acctId("s13"));
+  it("S13: a freshly paired device cannot revoke the first device or delete the account without re-auth", async () => {
+    const verifier = "recovery-verifier-secret-value-0123456789";
+    const a = await bootstrap(acctId("s13"), { recoveryVerifier: verifier });
     const b = await pair(a.accountId, a.deviceToken);
+    // Secondary device cannot revoke the first device without recovery proof
     const res = await SELF.fetch(`${BASE}/api/devices/${a.deviceId}`, { method: "DELETE", headers: auth(b) });
     expect(res.status).toBe(403);
+    // Secondary device cannot delete the account without recovery proof
+    const delNoProof = await SELF.fetch(`${BASE}/api/account`, {
+      method: "DELETE",
+      headers: auth(b, true),
+      body: JSON.stringify({ confirm: "DELETE_ACCOUNT" }),
+    });
+    expect(delNoProof.status).toBe(403);
+    // Wrong recovery proof is also rejected
+    const delWrong = await SELF.fetch(`${BASE}/api/account`, {
+      method: "DELETE",
+      headers: auth(a, true),
+      body: JSON.stringify({ confirm: "DELETE_ACCOUNT", recoveryProof: "wrong-proof-value-0123456789" }),
+    });
+    expect(delWrong.status).toBe(403);
+    // Valid recovery proof succeeds
+    const delOk = await SELF.fetch(`${BASE}/api/account`, {
+      method: "DELETE",
+      headers: auth(a, true),
+      body: JSON.stringify({ confirm: "DELETE_ACCOUNT", recoveryProof: verifier }),
+    });
+    expect(delOk.status).toBe(200);
   });
 });
