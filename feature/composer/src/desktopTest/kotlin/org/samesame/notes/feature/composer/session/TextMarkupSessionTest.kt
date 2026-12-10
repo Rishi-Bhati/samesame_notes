@@ -52,6 +52,21 @@ class TextMarkupSessionTest {
         assertThat(s.removeTextMarkup("p1", "nope")).isFalse()
     }
 
+    @Test fun `removing several markups is one undo step`() = runTest {
+        val s = session()
+        val a = s.addTextMarkup("p1", PdfMarkupKind.Highlight, 0xFFFFEB3BL, listOf(quad))!!
+        val b = s.addTextMarkup("p1", PdfMarkupKind.Underline, 0xFFE53935L, listOf(quad))!!
+        val c = s.addTextMarkup("p1", PdfMarkupKind.Strike, 0xFFE53935L, listOf(quad))!!
+        assertThat(s.removeTextMarkups("p1", setOf(a, c, "nope"))).isEqualTo(2)
+        assertThat(s.markups().map { it.id }).containsExactly(b)
+        assertThat(s.undo()).isTrue()
+        assertThat(s.markups().map { it.id }).containsExactly(a, b, c).inOrder()
+        assertThat(s.redo()).isTrue()
+        assertThat(s.markups().map { it.id }).containsExactly(b)
+        assertThat(s.removeTextMarkups("p1", setOf("nope"))).isEqualTo(0)
+        assertThat(s.removeTextMarkups("zz", setOf(b))).isEqualTo(0)
+    }
+
     @Test fun `rejects empty quads and unknown pages`() = runTest {
         val s = session()
         assertThat(s.addTextMarkup("p1", PdfMarkupKind.Strike, 0xFF000000L, emptyList())).isNull()

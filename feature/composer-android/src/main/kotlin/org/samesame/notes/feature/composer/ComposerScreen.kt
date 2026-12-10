@@ -2302,6 +2302,9 @@ internal fun ComposerEditor(
                     onMarkup = { pageIndex, kind, color, quads, text ->
                         doc.pages.getOrNull(pageIndex)?.let { session.addTextMarkup(it.id, kind, color, quads, text) }
                     },
+                    onRemoveMarkups = { pageIndex, markupIds ->
+                        doc.pages.getOrNull(pageIndex)?.let { session.removeTextMarkups(it.id, markupIds) }
+                    },
                 )
                 NoteCanvas(
                     source = source,

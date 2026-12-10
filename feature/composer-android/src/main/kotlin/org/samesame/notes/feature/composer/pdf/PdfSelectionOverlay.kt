@@ -68,6 +68,8 @@ fun PdfSelectionOverlay(
     modifier: Modifier = Modifier,
     /** Highlight / underline / strike the selection (null hides the three buttons). The caller clears the selection. */
     onMarkup: ((PdfMarkupKind) -> Unit)? = null,
+    /** Removes the markups under the selection (null hides the button: nothing is marked there). */
+    onRemoveMarkup: (() -> Unit)? = null,
 ) {
     val selectedPageIndex = selectionState.selectedPage ?: return
     val pageText = pageTextProvider(selectedPageIndex) ?: return
@@ -76,8 +78,7 @@ fun PdfSelectionOverlay(
     val (widthPt, transform) = pageFitProvider(selectedPageIndex) ?: return
     if (widthPt <= 0f) return
 
-    val pageRect = layout.pageRects.getOrNull(selectedPageIndex) ?: return
-    val pageOrigin = pageRect.topLeft
+    if (selectedPageIndex !in 0 until layout.pageCount) return
     val density = LocalDensity.current
     val clipboard = LocalClipboardManager.current
 
@@ -88,42 +89,21 @@ fun PdfSelectionOverlay(
         selectionState.handleTipsPt(pageText)
     }
 
-    val startTipView = handleTipsPt?.first?.let { pt ->
-        val (vx, vy) = PdfCoordinates.ptToView(
-            ptX = pt.x,
-            ptY = pt.y,
-            widthPt = widthPt,
-            pageOriginX = pageOrigin.x,
-            pageOriginY = pageOrigin.y,
-            originX = viewport.origin.x,
-            originY = viewport.origin.y,
-            scale = viewport.scale,
-            transform = transform,
-        )
-        Offset(vx, vy)
+    // A virtually rotated page keeps its PDF coordinates: points go through the page turn (DocumentLayout.pageToDoc).
+    fun ptToView(pt: Offset): Offset {
+        val (px, py) = PdfCoordinates.ptToPagePu(pt.x, pt.y, widthPt, transform)
+        return viewport.docToView(layout.pageToDoc(selectedPageIndex, Offset(px, py)))
     }
 
-    val endTipView = handleTipsPt?.second?.let { pt ->
-        val (vx, vy) = PdfCoordinates.ptToView(
-            ptX = pt.x,
-            ptY = pt.y,
-            widthPt = widthPt,
-            pageOriginX = pageOrigin.x,
-            pageOriginY = pageOrigin.y,
-            originX = viewport.origin.x,
-            originY = viewport.origin.y,
-            scale = viewport.scale,
-            transform = transform,
-        )
-        Offset(vx, vy)
-    }
+    val startTipView = handleTipsPt?.first?.let(::ptToView)
+    val endTipView = handleTipsPt?.second?.let(::ptToView)
 
     val selectionRectsPt = remember(selectionState.selectionRange, pageText) {
         selectionState.selectionRectsPt(pageText)
     }
 
     val tipsNow by rememberUpdatedState(startTipView to endTipView)
-    val dragGeometryNow by rememberUpdatedState(DragGeometry(pageText, widthPt, transform, pageOrigin, viewport, touchRadiusPx))
+    val dragGeometryNow by rememberUpdatedState(DragGeometry(pageText, widthPt, transform, layout, selectedPageIndex, viewport, touchRadiusPx))
 
     Box(
         modifier = modifier
@@ -148,10 +128,8 @@ fun PdfSelectionOverlay(
                             ch.consume()
                             selectionState.dragPositionPx = ch.position
                             val g = dragGeometryNow
-                            val (ptX, ptY) = PdfCoordinates.viewToPt(
-                                ch.position.x, ch.position.y, g.viewport.origin.x, g.viewport.origin.y,
-                                g.viewport.scale, g.pageOrigin.x, g.pageOrigin.y, g.widthPt, g.transform,
-                            )
+                            val page = g.layout.docToPage(g.pageIndex, g.viewport.viewToDoc(ch.position))
+                            val (ptX, ptY) = PdfCoordinates.pagePuToPt(page.x, page.y, g.widthPt, g.transform)
                             selectionState.updateDrag(g.pageText, ptX, ptY)
                         }
                     } finally {
@@ -164,20 +142,16 @@ fun PdfSelectionOverlay(
     ) {
         // Draw highlight and teardrop handles
         Canvas(Modifier.fillMaxSize()) {
-            // Draw highlight rects
+            // Draw highlight rects (the box of the turned corners on a rotated page)
             for (r in selectionRectsPt) {
-                val (vx1, vy1) = PdfCoordinates.ptToView(
-                    r.left, r.top, widthPt, pageOrigin.x, pageOrigin.y,
-                    viewport.origin.x, viewport.origin.y, viewport.scale, transform,
-                )
-                val (vx2, vy2) = PdfCoordinates.ptToView(
-                    r.right, r.bottom, widthPt, pageOrigin.x, pageOrigin.y,
-                    viewport.origin.x, viewport.origin.y, viewport.scale, transform,
-                )
+                val c1 = ptToView(Offset(r.left, r.top))
+                val c2 = ptToView(Offset(r.right, r.bottom))
+                val left = minOf(c1.x, c2.x)
+                val top = minOf(c1.y, c2.y)
                 drawRect(
                     color = HighlightColor,
-                    topLeft = Offset(vx1, vy1),
-                    size = Size(vx2 - vx1, vy2 - vy1),
+                    topLeft = Offset(left, top),
+                    size = Size(kotlin.math.abs(c2.x - c1.x), kotlin.math.abs(c2.y - c1.y)),
                 )
             }
 
@@ -263,6 +237,9 @@ fun PdfSelectionOverlay(
                         TextButton(onClick = { onMarkup(PdfMarkupKind.Underline) }) { Text(stringResource(R.string.feature_composer_pdf_underline), fontSize = 14.sp) }
                         TextButton(onClick = { onMarkup(PdfMarkupKind.Strike) }) { Text(stringResource(R.string.feature_composer_pdf_strike), fontSize = 14.sp) }
                     }
+                    if (onRemoveMarkup != null) {
+                        TextButton(onClick = onRemoveMarkup) { Text(stringResource(R.string.feature_composer_pdf_remove_markup), fontSize = 14.sp) }
+                    }
                 }
             }
         }
@@ -273,7 +250,8 @@ private data class DragGeometry(
     val pageText: PdfPageText,
     val widthPt: Float,
     val transform: PdfCoordinates.PageTransform,
-    val pageOrigin: Offset,
+    val layout: DocumentLayout,
+    val pageIndex: Int,
     val viewport: Viewport,
     val touchRadius: Float,
 )
