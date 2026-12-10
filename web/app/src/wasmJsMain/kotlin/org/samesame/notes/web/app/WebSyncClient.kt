@@ -3,15 +3,11 @@ package org.samesame.notes.web.app
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import org.samesame.notes.sync.api.AuthSession
 import org.samesame.notes.sync.api.SyncStatus
 import org.samesame.notes.sync.api.SyncTransportException
@@ -21,6 +17,7 @@ import org.samesame.notes.sync.core.pairing.BrowserPasskeyPrfUnlock
 import org.samesame.notes.sync.core.storage.BrowserIndexedDbKeyStore
 import org.samesame.notes.sync.records.HlcClock
 import org.samesame.notes.web.library.sync.BlobSyncStateStore
+import org.samesame.notes.web.library.sync.RevocableKeyStore
 import org.samesame.notes.web.library.sync.WebSyncLocalStore
 import org.samesame.notes.web.library.sync.wipeBrowserSyncData
 import org.samesame.notes.web.storage.BlobStore
@@ -31,7 +28,7 @@ import org.samesame.notes.web.storage.BlobStore
  *
  * On revocation (`DEVICE_REVOKED` over the WS, close code 4001, HTTP 403 or a non-recoverable engine error) the
  * browser stops syncing, wipes every synced note, blob and key, and shows the revoked banner. The wipe runs on its
- * own job and in `NonCancellable`, and the revoked state is persisted in `localStorage`, so the banner survives a
+ * own job (see [wipeBrowserSyncData]), and the revoked state is persisted in `localStorage`, so the banner survives a
  * reload until the user pairs again or dismisses it (E2E-2, WEB-2 item 9/14).
  */
 internal class WebSyncController(
@@ -43,8 +40,8 @@ internal class WebSyncController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val stateStore = BlobSyncStateStore(store)
-    private val revokeMutex = Mutex()
     private var engine: DefaultSyncEngine? = null
+    private var engineKeys: RevocableKeyStore? = null
     private var statusJob: Job? = null
     private var wipeJob: Job? = null
 
@@ -58,14 +55,14 @@ internal class WebSyncController(
     val statusLabel: StateFlow<String?> = _statusLabel.asStateFlow()
 
     /**
-     * Restores the revoked banner from `localStorage` at startup. Returns true when this browser is revoked, in
-     * which case the caller must not try to connect.
+     * Restores the revoked banner from `localStorage` at startup, and runs the wipe again in case the page was closed
+     * before it finished. Call before loading the library. Returns true when this browser is revoked, in which case
+     * the caller must not try to connect.
      */
-    fun restoreRevokedState(): Boolean {
+    suspend fun restoreRevokedState(): Boolean {
         if (!loadSyncRevokedFlag()) return false
-        _connected.value = false
-        _revoked.value = true
-        _statusLabel.value = REVOKED_MESSAGE
+        showRevoked()
+        startWipe().join()
         return true
     }
 
@@ -81,6 +78,8 @@ internal class WebSyncController(
     }
 
     suspend fun onPaired(session: AuthSession) {
+        // A wipe still running would delete the new pairing's keys and notes.
+        wipeJob?.join()
         _revoked.value = false
         saveSyncRevokedFlag(false)
         attachAndSync(session)
@@ -98,7 +97,7 @@ internal class WebSyncController(
         runCatching {
             eng.syncNow()
             if (isRevokedStatus(eng.status.value)) {
-                handleRevoked()
+                handleRevoked(eng)
                 return
             }
             downloadMissingBlobs(eng)
@@ -108,7 +107,7 @@ internal class WebSyncController(
             }
         }.onFailure { err ->
             if (isRevokedError(err)) {
-                handleRevoked()
+                handleRevoked(eng)
             } else if (!_revoked.value) {
                 _statusLabel.value = friendlyPairingError(err)
             }
@@ -116,49 +115,52 @@ internal class WebSyncController(
     }
 
     suspend fun onUnpaired() {
-        statusJob?.cancel()
-        statusJob = null
-        engine?.stop()
-        engine = null
         _connected.value = false
         _revoked.value = false
         saveSyncRevokedFlag(false)
         _statusLabel.value = null
-        wipeBrowserSyncData(store = store, syncStore = syncStore, stateStore = stateStore)
+        startWipe().join()
     }
 
     /**
      * Reports the revoked state immediately, then wipes the local copy on a job of its own. Never cancel the
      * calling coroutine here: the status collector is one of the callers, and cancelling it made every suspend
-     * delete below throw `CancellationException` (the E2E-2 failure).
+     * delete throw `CancellationException` (the E2E-2 failure). Reports from a replaced engine are ignored, so a
+     * late 403 cannot wipe a new pairing.
      */
-    private fun handleRevoked() {
-        val alreadyRevoked = _revoked.value
+    private fun handleRevoked(source: DefaultSyncEngine) {
+        if (source !== engine || _revoked.value) return
+        showRevoked()
+        saveSyncRevokedFlag(true)
+        startWipe()
+    }
+
+    private fun showRevoked() {
         _connected.value = false
         _revoked.value = true
         _statusLabel.value = REVOKED_MESSAGE
-        if (alreadyRevoked && wipeJob?.isActive == true) return
-        saveSyncRevokedFlag(true)
-        if (wipeJob?.isActive == true) return
-        wipeJob = scope.launch {
-            withContext(NonCancellable) {
-                revokeMutex.withLock {
-                    statusJob?.cancel()
-                    statusJob = null
-                    val eng = engine
-                    engine = null
-                    runCatching { eng?.stop() }
-                    val clean = wipeBrowserSyncData(
-                        store = store,
-                        syncStore = syncStore,
-                        stateStore = stateStore,
-                        clearPasskey = { passkeyUnlock.clear() },
-                        clearKeys = { keyStore.wipe() },
-                    )
-                    if (!clean) _statusLabel.value = REVOKED_MESSAGE
-                }
-            }
-        }
+    }
+
+    private fun startWipe(): Job {
+        wipeJob?.takeIf { it.isActive }?.let { return it }
+        return scope.launch {
+            statusJob?.cancel()
+            statusJob = null
+            val eng = engine
+            val keys = engineKeys
+            engine = null
+            engineKeys = null
+            keys?.revoke()
+            wipeBrowserSyncData(
+                store = store,
+                syncStore = syncStore,
+                stateStore = stateStore,
+                clearPasskey = { passkeyUnlock.clear() },
+                clearKeys = { keyStore.wipe() },
+            )
+            // Last: stop() waits for a pull in flight, which must not delay the wipe. Its writes are sealed off.
+            runCatching { eng?.stop() }
+        }.also { wipeJob = it }
     }
 
     private fun isRevokedStatus(status: SyncStatus): Boolean =
@@ -169,17 +171,19 @@ internal class WebSyncController(
 
     private suspend fun attachAndSync(session: AuthSession) {
         statusJob?.cancel()
+        engineKeys?.revoke()
         engine?.stop()
         syncStore.unseal()
         stateStore.unseal()
+        val keys = RevocableKeyStore(keyStore)
         val transport = SameSameCloudTransport(
             serverUrl = session.serverUrl,
-            keyStore = keyStore,
+            keyStore = keys,
             defaultAccountId = session.accountId,
         )
         val eng = DefaultSyncEngine(
             transport = transport,
-            keyStore = keyStore,
+            keyStore = keys,
             localStore = syncStore,
             stateStore = stateStore,
             clock = HlcClock(nodeId = session.deviceId, nowMs = clock),
@@ -187,13 +191,14 @@ internal class WebSyncController(
             scope = scope,
         )
         engine = eng
+        engineKeys = keys
         _connected.value = true
         _revoked.value = false
         _statusLabel.value = "Syncing…"
         statusJob = scope.launch {
             eng.status.collect { st ->
                 if (isRevokedStatus(st)) {
-                    handleRevoked()
+                    handleRevoked(eng)
                 } else if (!_revoked.value) {
                     _statusLabel.value = formatStatus(st)
                 }
@@ -203,13 +208,13 @@ internal class WebSyncController(
             eng.start()
             eng.syncNow()
             if (isRevokedStatus(eng.status.value)) {
-                handleRevoked()
+                handleRevoked(eng)
                 return
             }
             downloadMissingBlobs(eng)
         }.onFailure { err ->
             if (isRevokedError(err)) {
-                handleRevoked()
+                handleRevoked(eng)
             } else if (!_revoked.value) {
                 _statusLabel.value = friendlyPairingError(err)
             }

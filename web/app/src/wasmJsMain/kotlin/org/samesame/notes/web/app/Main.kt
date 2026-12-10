@@ -84,11 +84,13 @@ fun App() {
     }
 
     LaunchedEffect(Unit) {
+        // A revocation survives the reload (localStorage flag): show the banner and the "Pair again" action
+        // instead of silently falling back to the generic "Not paired" state. Runs before the library loads so
+        // a wipe that was cut short finishes before any synced note can be listed.
+        val revoked = syncController.restoreRevokedState()
         library.load()
         publishText("ready", "1")
-        // A revocation survives the reload (localStorage flag): show the banner and the "Pair again" action
-        // instead of silently falling back to the generic "Not paired" state.
-        if (!syncController.restoreRevokedState()) {
+        if (!revoked) {
             launch { syncController.startIfPaired() }
         }
         val deepLink = startupNoteUrl()
