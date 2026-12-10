@@ -17,6 +17,7 @@ import androidx.compose.ui.window.ComposeViewport
 import kotlinx.coroutines.launch
 import org.samesame.notes.sync.core.pairing.BrowserPasskeyPrfUnlock
 import org.samesame.notes.sync.core.storage.BrowserIndexedDbKeyStore
+import org.samesame.notes.sync.textcrdt.loro.createTextCrdtFactoryOrFallback
 import org.samesame.notes.web.library.BlobNoteLibrary
 import org.samesame.notes.web.storage.InMemoryBlobStore
 import org.samesame.notes.web.storage.opfs.OpfsBlobStore
@@ -45,12 +46,14 @@ fun App() {
     }
     val keyStore = remember { BrowserIndexedDbKeyStore(rememberBrowser = true) }
     val passkeyUnlock = remember(keyStore) { BrowserPasskeyPrfUnlock(keyStore) }
-    val syncController = remember(store, keyStore, passkeyUnlock, syncLocalStore) {
+    val textCrdtFactory = remember { createTextCrdtFactoryOrFallback() }
+    val syncController = remember(store, keyStore, passkeyUnlock, syncLocalStore, textCrdtFactory) {
         WebSyncController(
             store = store,
             keyStore = keyStore,
             passkeyUnlock = passkeyUnlock,
             syncStore = syncLocalStore,
+            textCrdtFactory = textCrdtFactory,
             clock = ::epochMs,
         )
     }

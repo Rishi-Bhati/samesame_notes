@@ -28,6 +28,7 @@ import org.samesame.notes.sync.api.VaultEvent
 import org.samesame.notes.sync.core.crypto.CryptoPrimitives
 import org.samesame.notes.sync.core.crypto.Encoding
 import org.samesame.notes.sync.core.crypto.SyncCrypto
+import org.samesame.notes.sync.core.merge.CrdtTextMerge
 import org.samesame.notes.sync.core.merge.TextThreeWayMerge
 import org.samesame.notes.sync.core.outbox.OutboxItem
 import org.samesame.notes.sync.core.outbox.RetryBackoff
@@ -37,6 +38,7 @@ import org.samesame.notes.sync.records.HlcClock
 import org.samesame.notes.sync.records.NoteRecords
 import org.samesame.notes.sync.records.RecordChanges
 import org.samesame.notes.sync.records.TextRecord
+import org.samesame.notes.sync.textcrdt.TextCrdtFactory
 
 /**
  * Default save-sync engine (cloud-and-web.md 5.4).
@@ -60,6 +62,7 @@ class DefaultSyncEngine(
     private val nowMs: () -> Long,
     private val backoff: RetryBackoff = RetryBackoff(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    private val textCrdtFactory: TextCrdtFactory? = null,
 ) : SyncEngine {
 
     private val json = Json {
@@ -119,22 +122,29 @@ class DefaultSyncEngine(
             val vaultKey = requireVaultKey()
             val state = stateStore.load()
             val base = state.lastSyncedNotes[noteId]
-            val delta = NoteRecords.diff(base, updated)
+            val previousLocal = localStore.loadNoteRecords(noteId)
+            val enriched = CrdtTextMerge.ensureCrdtStates(
+                factory = textCrdtFactory,
+                records = updated,
+                previousLocal = previousLocal,
+                lastSynced = base,
+            )
+            val delta = NoteRecords.diff(base, enriched)
             if (delta.isEmpty) {
-                localStore.saveNoteRecords(noteId, updated)
+                localStore.saveNoteRecords(noteId, enriched)
                 return
             }
 
             // Ensure per-note key exists and is wrapped in KeyStore.
             val (noteKey, newlyCreated) = getOrCreateNoteKey(vaultKey, noteId)
-            localStore.saveNoteRecords(noteId, updated)
+            localStore.saveNoteRecords(noteId, enriched)
 
             val newOutbox = state.outbox.toMutableList()
             if (newlyCreated) {
                 val existingCatalog = localStore.loadCatalogEntry(noteId)
                 val wrapped = keyStore.loadWrappedNoteKey(noteId)!!
                 val catalogEntry = (existingCatalog ?: CatalogEntry(recordId = noteId)).copy(
-                    title = updated.header.title.value,
+                    title = enriched.header.title.value,
                     wrappedNoteKey = wrapped,
                     updatedAtMs = nowMs(),
                 )
@@ -555,7 +565,8 @@ class DefaultSyncEngine(
             val remoteText = remote.texts[textId]
             when {
                 localText != null && remoteText != null -> {
-                    val outcome = TextThreeWayMerge.merge(
+                    val outcome = CrdtTextMerge.merge(
+                        factory = textCrdtFactory,
                         base = ancestor?.texts?.get(textId),
                         local = localText,
                         remote = remoteText,
@@ -583,7 +594,25 @@ class DefaultSyncEngine(
     }
 
     private fun applyDeltaToSnapshot(current: NoteRecords?, delta: RecordChanges): NoteRecords {
-        if (current != null) return current.apply(delta)
+        if (current != null) {
+            val applied = current.apply(delta)
+            if (delta.texts.isEmpty() || !CrdtTextMerge.isCrdtCapable(textCrdtFactory)) {
+                return applied
+            }
+            val mergedTexts = LinkedHashMap(applied.texts)
+            for ((textId, remoteText) in delta.texts) {
+                val existingText = current.texts[textId] ?: continue
+                if (existingText.crdtStateBase64 != null && remoteText.crdtStateBase64 != null) {
+                    mergedTexts[textId] = CrdtTextMerge.merge(
+                        factory = textCrdtFactory,
+                        base = null,
+                        local = existingText,
+                        remote = remoteText,
+                    ).merged
+                }
+            }
+            return applied.copy(texts = mergedTexts)
+        }
         val header = delta.header
             ?: throw IllegalStateException("Cannot materialize note '${delta.noteId}' from delta without header")
         return NoteRecords(

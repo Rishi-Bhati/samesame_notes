@@ -11,10 +11,12 @@ kotlin {
         commonMain.dependencies {
             api(projects.sync.api)
             api(projects.sync.records)
+            api(projects.sync.textCrdtApi)
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.serialization.json)
         }
         commonTest.dependencies {
+            implementation(projects.sync.textCrdtLoro)
             implementation(libs.kotlinx.coroutines.test)
         }
     }

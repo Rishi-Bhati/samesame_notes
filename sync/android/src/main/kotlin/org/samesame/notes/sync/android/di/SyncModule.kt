@@ -34,6 +34,8 @@ import org.samesame.notes.sync.core.setup.FileSyncSettingsStore
 import org.samesame.notes.sync.core.setup.SealedFileKeyStore
 import org.samesame.notes.sync.core.setup.SyncSettingsStore
 import org.samesame.notes.sync.records.HlcClock
+import org.samesame.notes.sync.textcrdt.TextCrdtFactory
+import org.samesame.notes.sync.textcrdt.loro.createTextCrdtFactoryOrFallback
 import java.io.File
 import javax.inject.Qualifier
 import javax.inject.Singleton
@@ -89,6 +91,9 @@ internal abstract class SyncModule {
         @Provides @Singleton
         fun transportFactory(): SyncTransportFactory = SameSameCloudTransportFactory(SyncDefaults.CLIENT_VERSION)
 
+        @Provides @Singleton
+        fun textCrdtFactory(): TextCrdtFactory = createTextCrdtFactoryOrFallback()
+
         /** One clock per install: its node id is a random id kept in the sync settings. */
         @Provides @Singleton
         fun hlcClock(settings: SyncSettingsStore): HlcClock {
@@ -127,6 +132,7 @@ internal abstract class SyncModule {
             transports: SyncTransportFactory,
             localStore: GatewayLocalNoteStore,
             clock: HlcClock,
+            textCrdtFactory: TextCrdtFactory,
             @SyncScope scope: CoroutineScope,
         ): DefaultSyncController = DefaultSyncController(
             keyStore = keyStore,
@@ -142,6 +148,7 @@ internal abstract class SyncModule {
                     clock = clock,
                     nowMs = System::currentTimeMillis,
                     scope = scope,
+                    textCrdtFactory = textCrdtFactory,
                 )
             },
             platform = SyncPlatform.ANDROID,
