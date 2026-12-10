@@ -87,6 +87,32 @@ class BlobNoteLibraryTest {
     }
 
     @Test
+    fun deleteFolderRemovesFolderKeepsNotesAndPersists() = runTest {
+        val store = InMemoryBlobStore()
+        var now = 100L
+        val lib = BlobNoteLibrary(store) { now += 100L; now }
+        lib.load()
+
+        val work = lib.createFolder("Work")
+        val home = lib.createFolder("Home")
+        lib.importBundle(makeBundleBytes("n1", "Design Doc", "a"), folderId = work.id)
+        lib.importBundle(makeBundleBytes("n2", "Plan", "b"), folderId = work.id)
+        lib.importBundle(makeBundleBytes("n3", "Shopping", "c"), folderId = home.id)
+
+        lib.deleteFolder(work.id)
+        assertEquals(listOf(home.id), lib.catalog.value.folders.map { it.id })
+        assertEquals(3, lib.query(filter = LibraryFilter.All).size)
+        assertTrue(lib.query(filter = LibraryFilter.Folder(work.id)).isEmpty())
+        assertEquals(home.id, lib.catalog.value.notes.first { it.id == "n3" }.folderId)
+
+        val reloaded = BlobNoteLibrary(store) { now += 100L; now }
+        reloaded.load()
+        assertEquals(listOf(home.id), reloaded.catalog.value.folders.map { it.id })
+        assertEquals(null, reloaded.catalog.value.notes.first { it.id == "n1" }.folderId)
+        assertEquals(null, reloaded.catalog.value.notes.first { it.id == "n2" }.folderId)
+    }
+
+    @Test
     fun reimportingSameNoteIdCreatesNewCopy() = runTest {
         val store = InMemoryBlobStore()
         var now = 1_000L
