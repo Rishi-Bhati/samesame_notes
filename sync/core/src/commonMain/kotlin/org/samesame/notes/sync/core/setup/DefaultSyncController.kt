@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.samesame.notes.sync.api.BrowserPairingApproval
 import org.samesame.notes.sync.api.DeviceInfo
 import org.samesame.notes.sync.api.KeyStore
 import org.samesame.notes.sync.api.PairingInviteInfo
@@ -26,6 +27,8 @@ import org.samesame.notes.sync.core.crypto.Encoding
 import org.samesame.notes.sync.core.crypto.RecoveryCode
 import org.samesame.notes.sync.core.crypto.SyncCrypto
 import org.samesame.notes.sync.core.outbox.SyncStateStore
+import org.samesame.notes.sync.core.pairing.PairingQrPayload
+import org.samesame.notes.sync.core.pairing.PhonePairingApprover
 
 /**
  * Platform-neutral [SyncController]: set up / join / recovery kit / devices on top of a [SyncTransportFactory] and an
@@ -220,6 +223,27 @@ class DefaultSyncController(
             code = code.code,
             expiresAtMs = code.expiresAtMs,
         )
+    }
+
+    override suspend fun approveBrowserPairing(qrUri: String): BrowserPairingApproval = mutex.withLock {
+        ensureLoaded()
+        val t = transport ?: throw SyncSetupException(SyncSetupError.Other, "Sync is off")
+        val settings = settingsStore.load()
+        val accountId = settings.accountId ?: throw SyncSetupException(SyncSetupError.Other, "No vault")
+        val serverUrl = (keyStore.loadSession()?.serverUrl ?: settings.serverUrl).trimEnd('/')
+        val payload = try {
+            PairingQrPayload.parse(qrUri)
+        } catch (e: IllegalArgumentException) {
+            throw SyncSetupException(SyncSetupError.InvalidInvite, e.message ?: "Not a browser pairing QR", e)
+        }
+        if (payload.accountId != accountId || payload.serverUrl.trimEnd('/') != serverUrl) {
+            throw SyncSetupException(SyncSetupError.WrongVault, "This QR code belongs to a different vault or server")
+        }
+        try {
+            PhonePairingApprover(t, keyStore).approveFromQr(qrUri)
+        } catch (e: Exception) {
+            throw mapError(e, SyncSetupError.PairingCode)
+        }
     }
 
     override suspend fun listDevices(): List<DeviceInfo> {

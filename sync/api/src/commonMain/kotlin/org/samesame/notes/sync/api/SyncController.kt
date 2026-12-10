@@ -78,6 +78,9 @@ interface SyncController {
     /** A new invitation for another device (valid a few minutes). */
     suspend fun createInvite(): PairingInviteInfo
 
+    /** Approves a browser pairing QR (`samesame://pair?...`) by encrypting and relaying the vault key. */
+    suspend fun approveBrowserPairing(qrUri: String): BrowserPairingApproval
+
     suspend fun listDevices(): List<DeviceInfo>
 
     suspend fun removeDevice(deviceId: String)

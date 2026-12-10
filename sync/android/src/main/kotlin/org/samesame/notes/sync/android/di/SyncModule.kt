@@ -51,6 +51,11 @@ object SyncDefaults {
 @Retention(AnnotationRetention.BINARY)
 annotation class SyncScope
 
+/** Qualifies save sync's [KeyStore] binding so it stays distinct from self-host wizard's KeyStore binding (C4). */
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+internal annotation class SaveSyncKeyStore
+
 /**
  * The one place that picks the sync implementations on Android (desktop-app.md 3a rule 3). Swapping the transport or a
  * store is a change here. Files: `noBackupFilesDir/sync/` (keys sealed with an Android Keystore key, state, settings,
@@ -69,8 +74,8 @@ internal abstract class SyncModule {
         @Provides @Singleton @SyncScope
         fun scope(): CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-        @Provides @Singleton
-        fun keyStore(@ApplicationContext context: Context): KeyStore =
+        @Provides @Singleton @SaveSyncKeyStore
+        fun saveSyncKeyStore(@ApplicationContext context: Context): KeyStore =
             SealedFileKeyStore(File(syncDir(context), "keys.bin"), KeyVaultSealer(AndroidKeystoreVault(AndroidKeystoreVault.SYNC_ALIAS)))
 
         @Provides @Singleton
@@ -116,7 +121,7 @@ internal abstract class SyncModule {
 
         @Provides @Singleton
         fun controller(
-            keyStore: KeyStore,
+            @SaveSyncKeyStore keyStore: KeyStore,
             settings: SyncSettingsStore,
             state: SyncStateStore,
             transports: SyncTransportFactory,
