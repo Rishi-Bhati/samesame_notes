@@ -303,7 +303,14 @@ class DefaultSyncController(
 
     private companion object {
         val SETUP_CODE_ERRORS = setOf("INVALID_SETUP_CODE", "SETUP_CODE_CONSUMED", "ALREADY_BOOTSTRAPPED")
-        val PAIR_CODE_ERRORS = setOf("INVALID_PAIR_CODE", "PAIR_CODE_USED", "PAIR_CODE_EXPIRED")
+        val PAIR_CODE_ERRORS = setOf(
+            "INVALID_PAIR_CODE",
+            "PAIR_CODE_USED",
+            "PAIR_CODE_EXPIRED",
+            "PAIR_SESSION_NOT_FOUND",
+            "PAIR_SESSION_EXPIRED",
+            "PAIR_SESSION_NOT_PENDING",
+        )
 
         fun newAccountId(): String = "v" + Encoding.toHex(CryptoPrimitives.randomBytes(8))
 

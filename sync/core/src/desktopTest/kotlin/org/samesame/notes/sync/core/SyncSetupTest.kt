@@ -34,6 +34,7 @@ import org.samesame.notes.sync.api.SyncSetupError
 import org.samesame.notes.sync.api.SyncSetupException
 import org.samesame.notes.sync.api.SyncStatus
 import org.samesame.notes.sync.api.SyncTransport
+import org.samesame.notes.sync.api.SyncTransportException
 import org.samesame.notes.sync.api.SyncTransportFactory
 import org.samesame.notes.sync.api.VaultEvent
 import org.samesame.notes.sync.api.WrappedKey
@@ -140,6 +141,7 @@ class SyncSetupTest {
         var lastPhonePublicKey: String? = null
         var lastEncryptedVaultKey: String? = null
         var lastVaultKeyNonce: String? = null
+        var approveError: SyncTransportException? = null
 
         override suspend fun connect() = Unit
         override suspend fun disconnect() = Unit
@@ -172,6 +174,7 @@ class SyncSetupTest {
             encryptedVaultKey: String,
             vaultKeyNonce: String,
         ): BrowserPairingApproval {
+            approveError?.let { throw it }
             lastApprovedSessionId = sessionId
             lastPhonePublicKey = phonePublicKey
             lastEncryptedVaultKey = encryptedVaultKey
@@ -262,11 +265,43 @@ class SyncSetupTest {
             }
             assertThat(wrongEx.error).isEqualTo(SyncSetupError.WrongVault)
 
+            // Wrong server QR is rejected
+            val wrongServerUri = PairingQrPayload(
+                serverUrl = "https://other.example.com",
+                accountId = accountId,
+                sessionId = "ps_wrong_server",
+                browserPublicKey = Encoding.toBase64Url(browserKp.publicKey),
+            ).toUri()
+            val wrongServerEx = assertThrows(SyncSetupException::class.java) {
+                runBlocking { controller.approveBrowserPairing(wrongServerUri) }
+            }
+            assertThat(wrongServerEx.error).isEqualTo(SyncSetupError.WrongVault)
+
             // Invalid QR is rejected
             val badEx = assertThrows(SyncSetupException::class.java) {
                 runBlocking { controller.approveBrowserPairing("https://example.com") }
             }
             assertThat(badEx.error).isEqualTo(SyncSetupError.InvalidInvite)
+
+            // Expired, missing, and already-claimed sessions map to PairingCode
+            t.approveError = SyncTransportException(410, "PAIR_SESSION_EXPIRED", "Pairing session expired")
+            val expiredEx = assertThrows(SyncSetupException::class.java) {
+                runBlocking { controller.approveBrowserPairing(qrUri) }
+            }
+            assertThat(expiredEx.error).isEqualTo(SyncSetupError.PairingCode)
+
+            t.approveError = SyncTransportException(404, "PAIR_SESSION_NOT_FOUND", "Pairing session not found")
+            val notFoundEx = assertThrows(SyncSetupException::class.java) {
+                runBlocking { controller.approveBrowserPairing(qrUri) }
+            }
+            assertThat(notFoundEx.error).isEqualTo(SyncSetupError.PairingCode)
+
+            t.approveError = SyncTransportException(409, "PAIR_SESSION_NOT_PENDING", "Already claimed")
+            val claimedEx = assertThrows(SyncSetupException::class.java) {
+                runBlocking { controller.approveBrowserPairing(qrUri) }
+            }
+            assertThat(claimedEx.error).isEqualTo(SyncSetupError.PairingCode)
+            t.approveError = null
 
             // Turn off clears everything
             controller.turnOff()
