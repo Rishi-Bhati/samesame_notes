@@ -16,8 +16,11 @@ val copyCloudWorkerBundle = tasks.register<Copy>("copyCloudWorkerBundle") {
 
 android {
     namespace = "org.samesame.notes.feature.settings"
-    sourceSets.named("main") {
-        assets.directories.add(generatedCloudBundleAssetsDir.get().asFile.absolutePath)
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.assets?.addStaticSourceDirectory(generatedCloudBundleAssetsDir.get().asFile.absolutePath)
     }
 }
 
