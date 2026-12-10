@@ -23,7 +23,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,6 +90,7 @@ fun NotePageView(
     page: PageSpec,
     pageIndex: Int,
     darkTheme: Boolean,
+    pdfPageRenderer: PdfPageRenderer = TextFallbackPdfPageRenderer,
     modifier: Modifier = Modifier,
 ) {
     val ratio = page.heightOverWidth(bundle.document.layout)
@@ -158,6 +163,44 @@ fun NotePageView(
         map
     }
 
+    // Lazy-rendered PDF page via pdf.js (behind PdfPageRenderer) with text-only fallback if rendering fails.
+    val pdfSpec = page.pdf
+    val pdfBytes = remember(bundle.noteId, page.id, pdfSpec) {
+        pdfSpec?.let { pdf ->
+            val raw = bundle.media[pdf.media] ?: bundle.extras[pdf.media] ?: bundle.files[pdf.media]
+            raw?.takeIf(::isPdfDocument)
+        }
+    }
+    var pdfResult by remember(bundle.noteId, page.id, pdfSpec) { mutableStateOf<PdfRenderResult?>(null) }
+    var pdfLoading by remember(bundle.noteId, page.id, pdfSpec) { mutableStateOf(pdfBytes != null) }
+
+    LaunchedEffect(bundle.noteId, page.id, pdfSpec, pdfPageRenderer) {
+        val bytes = pdfBytes
+        val spec = pdfSpec
+        if (bytes == null || spec == null) {
+            pdfResult = null
+            pdfLoading = false
+            return@LaunchedEffect
+        }
+        pdfLoading = true
+        pdfResult = runCatching {
+            pdfPageRenderer.renderPage(
+                pdfBytes = bytes,
+                pageIndex = spec.pageIndex,
+                targetWidthPx = 1440,
+                rotationDeg = page.normalizedRotation,
+            )
+        }.getOrElse { err ->
+            PdfRenderResult.TextFallback(
+                text = extractBasicPdfText(bytes),
+                reason = err.message ?: "PDF render failed",
+            )
+        }
+        pdfLoading = false
+    }
+
+    val effectiveBackground = (pdfResult as? PdfRenderResult.Rendered)?.bitmap ?: backgroundImage
+
     val borderColor = SameSameTheme.colors.divider
     Surface(
         modifier = modifier
@@ -172,13 +215,24 @@ fun NotePageView(
             val widthDp = maxWidth
             val heightDp = maxHeight
 
-            if (backgroundImage != null) {
+            if (effectiveBackground != null) {
                 Image(
-                    bitmap = backgroundImage,
+                    bitmap = effectiveBackground,
                     contentDescription = "Page ${pageIndex + 1} background",
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.FillBounds,
                 )
+            } else if (pdfResult is PdfRenderResult.TextFallback) {
+                val fallback = pdfResult as PdfRenderResult.TextFallback
+                if (fallback.text.isNotBlank()) {
+                    Text(
+                        text = fallback.text,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        color = if (darkPaper) Color(0xFFCCCCCC) else Color(0xFF333333),
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 42.dp),
+                    )
+                }
             }
 
             // Ink and image/painting objects rendered in page-unit space.
@@ -278,9 +332,14 @@ fun NotePageView(
                 }
             }
 
-            // PDF badge when a PDF background is present without a pre-rendered raster image.
+            // PDF badge while loading or when falling back to text-only mode.
             val pdf = page.pdf
-            if (pdf != null && backgroundImage == null) {
+            if (pdf != null && effectiveBackground == null) {
+                val badgeText = when {
+                    pdfLoading -> "Loading PDF page ${pdf.pageIndex + 1}…"
+                    pdfResult is PdfRenderResult.TextFallback -> "PDF page ${pdf.pageIndex + 1} · text-only fallback"
+                    else -> "PDF page ${pdf.pageIndex + 1}"
+                }
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -293,7 +352,7 @@ fun NotePageView(
                 ) {
                     Icon(AppIcons.Book, contentDescription = null, modifier = Modifier.size(14.dp), tint = SameSameTheme.colors.accent)
                     Text(
-                        text = "PDF page ${pdf.pageIndex + 1}",
+                        text = badgeText,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         color = SameSameTheme.colors.textSecondary,

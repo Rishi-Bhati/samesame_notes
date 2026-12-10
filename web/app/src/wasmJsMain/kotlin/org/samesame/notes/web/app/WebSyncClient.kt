@@ -27,10 +27,10 @@ import org.samesame.notes.web.storage.BlobStore
  * Owns the browser's read-only [DefaultSyncEngine] lifecycle: connects when paired, pulls encrypted notes & media
  * blobs, and exposes connection state and a human-readable status label to the web viewer.
  *
- * On revocation (`DEVICE_REVOKED` over the WS, close code 4001, HTTP 403 or a non-recoverable engine error other than a rollback alarm) the
- * browser stops syncing, wipes every synced note, blob and key, and shows the revoked banner. The wipe runs on its
- * own job (see [wipeBrowserSyncData]), and the revoked state is persisted in `localStorage`, so the banner survives a
- * reload until the user pairs again or dismisses it (E2E-2, WEB-2 item 9/14).
+ * On revocation (`DEVICE_REVOKED` over the WS, close code 4001, HTTP 403 or a non-recoverable engine error other than
+ * a rollback alarm) the browser stops syncing, wipes every synced note, blob and key, and shows the revoked banner.
+ * The wipe runs on its own job (see [wipeBrowserSyncData]), and the revoked state is persisted in `localStorage`, so
+ * the banner survives a reload until the user pairs again or dismisses it (E2E-2, WEB-2 item 9/14).
  */
 internal class WebSyncController(
     private val store: BlobStore,

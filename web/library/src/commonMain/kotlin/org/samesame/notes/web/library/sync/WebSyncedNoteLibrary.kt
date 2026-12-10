@@ -64,6 +64,9 @@ class WebSyncedNoteLibrary(
         return local.openNote(id)
     }
 
+    override suspend fun readRawBundle(id: String): ByteArray? =
+        if (syncStore.hasSyncedNote(id)) null else local.readRawBundle(id)
+
     override suspend fun deleteNote(id: String) = local.deleteNote(id)
     override suspend fun toggleFavourite(id: String) = local.toggleFavourite(id)
     override suspend fun moveNote(id: String, folderId: String?) = local.moveNote(id, folderId)

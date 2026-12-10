@@ -27,6 +27,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
@@ -67,6 +69,7 @@ fun AppTooltipArea(
     var focused by remember { mutableStateOf(false) }
     var suppressed by remember { mutableStateOf(false) }
     var showing by remember { mutableStateOf(false) }
+    val anchor = remember { AnchorHolder() }
     val wanted = enabled && !suppressed && (hovered || (focused && modality.keyboard))
     LaunchedEffect(wanted) {
         if (wanted) {
@@ -86,6 +89,7 @@ fun AppTooltipArea(
     Box(
         modifier
             .onFocusChanged { focused = it.hasFocus }
+            .onGloballyPositioned { anchor.coordinates = it }
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -117,6 +121,7 @@ fun AppTooltipArea(
                 shortcut = shortcut,
                 placement = placement,
                 warmth = warmth,
+                anchor = anchor,
                 onDismiss = {
                     hovered = false
                     showing = false
@@ -132,6 +137,7 @@ private fun TooltipPopup(
     shortcut: String?,
     placement: TooltipPlacement,
     warmth: TooltipWarmth,
+    anchor: AnchorHolder,
     onDismiss: () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -150,6 +156,17 @@ private fun TooltipPopup(
     val fadeMs = LocalDesktopMotion.current.tooltipFadeMs
     val alpha = remember { Animatable(if (fadeMs == 0) 1f else 0f) }
     LaunchedEffect(Unit) { alpha.animateTo(1f, tween(fadeMs)) }
+    val overlay = LocalTooltipOverlay.current
+    val anchorInHost = remember(overlay) { anchor.coordinates?.let { overlay?.anchorInHost(it) } }
+    if (overlay != null && anchorInHost != null) {
+        // In-window tooltip (web): no Popup layer, so the accessibility tree stays whole (TooltipOverlay.kt).
+        DisposableEffect(overlay, anchorInHost) {
+            val request = TooltipOverlayRequest(label, shortcut, placement, anchorInHost) { alpha.value }
+            overlay.show(request)
+            onDispose { overlay.hide(request) }
+        }
+        return
+    }
     Popup(
         popupPositionProvider = provider,
         onDismissRequest = onDismiss,
@@ -157,6 +174,11 @@ private fun TooltipPopup(
     ) {
         TooltipBubble(label, shortcut, Modifier.alpha(alpha.value))
     }
+}
+
+/** Last layout coordinates of a tooltip's control (read when the tooltip shows; not state, so no recomposition). */
+internal class AnchorHolder {
+    var coordinates: LayoutCoordinates? = null
 }
 
 /** The tooltip surface: `pill` with `textPrimary`, the shortcut in `textTertiary`. */
