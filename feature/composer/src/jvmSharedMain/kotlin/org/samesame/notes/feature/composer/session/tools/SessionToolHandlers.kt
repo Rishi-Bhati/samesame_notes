@@ -30,8 +30,17 @@ import org.samesame.notes.feature.composer.session.EditorSession
 import kotlin.math.max
 import kotlin.math.min
 
-/** The page under a document-space point; page space = doc - [origin]. Implemented with `DocumentLayout` by the screen. */
-class PageHit(val pageId: String, val origin: Offset)
+/**
+ * The page under a document-space point; page space = doc - [origin], or [turn]'s content space on a virtually rotated
+ * page (0.5.0 phase 4.3). Implemented with `DocumentLayout` by the screen.
+ */
+class PageHit(val pageId: String, val origin: Offset, val turn: org.samesame.notes.feature.composer.canvas.PageTurn? = null) {
+    /** Document point to this page's content coordinates. */
+    fun toPage(doc: Offset): Offset = (doc - origin).let { turn?.toContent(it) ?: it }
+
+    /** Content coordinates of this page to a document point. */
+    fun toDoc(page: Offset): Offset = (turn?.toPage(page) ?: page) + origin
+}
 
 fun interface PageLocator {
     fun locate(doc: Offset): PageHit?
@@ -104,7 +113,7 @@ class EraserHandler(private val session: EditorSession, private val locator: Pag
         } else {
             area = AreaEraser(original, t.eraserRadiusPu, t.prefs.eraserHighlighterOnly)
         }
-        last = p.position - h.origin
+        last = h.toPage(p.position)
         sweep(last, last)
         _overlay.value = ToolOverlay.Circle(p.position, t.eraserRadiusPu)
     }
@@ -112,7 +121,7 @@ class EraserHandler(private val session: EditorSession, private val locator: Pag
     override fun onMove(points: List<DocPoint>) {
         val h = hit ?: return
         for (p in points) {
-            val now = p.position - h.origin
+            val now = h.toPage(p.position)
             sweep(last, now)
             last = now
             _overlay.value = ToolOverlay.Circle(p.position, session.tools.value.eraserRadiusPu)
@@ -202,7 +211,7 @@ class SelectionGestureHandler(
         val h = locator.locate(p.position) ?: return
         hit = h
         val sel = session.selection.current
-        val page = p.position - h.origin
+        val page = h.toPage(p.position)
         downPage = page
         maxDisp = 0f
         val b = sel.bounds
@@ -255,10 +264,10 @@ class SelectionGestureHandler(
 
     override fun onMove(points: List<DocPoint>) {
         val h = hit ?: return
-        for (pt in points) maxDisp = max(maxDisp, (pt.position - h.origin - downPage).getDistance())
+        for (pt in points) maxDisp = max(maxDisp, (h.toPage(pt.position) - downPage).getDistance())
         if (handle != null) {
             val p = points.lastOrNull() ?: return
-            val now = p.position - h.origin
+            val now = h.toPage(p.position)
             val fr = frame
             val m = when {
                 fr != null && rotating ->
@@ -270,7 +279,7 @@ class SelectionGestureHandler(
             matrix = m
             session.selection.setLiveTransform(m)
         } else {
-            points.forEach { path += it.position - h.origin }
+            points.forEach { path += h.toPage(it.position) }
             updateOverlay()
         }
     }
@@ -330,16 +339,16 @@ class SelectionGestureHandler(
         val fr = sel.frame ?: return
         if (sel.pageId != h.pageId) return
         hit = h
-        val pa = a.position - h.origin
-        val pb = b.position - h.origin
+        val pa = h.toPage(a.position)
+        val pb = h.toPage(b.position)
         pinch = ObjectPinch(fr, Pt(pa.x, pa.y), Pt(pb.x, pb.y), sel.rotatable, org.samesame.notes.core.model.document.ObjectLimits.MIN_SIZE_PU)
     }
 
     override fun onPinchMove(a: DocPoint, b: DocPoint) {
         val h = hit ?: return
         val p = pinch ?: return
-        val pa = a.position - h.origin
-        val pb = b.position - h.origin
+        val pa = h.toPage(a.position)
+        val pb = h.toPage(b.position)
         val m = p.update(Pt(pa.x, pa.y), Pt(pb.x, pb.y)).toInk()
         matrix = m
         session.selection.setLiveTransform(m)
@@ -365,7 +374,7 @@ class SelectionGestureHandler(
 
     private fun updateOverlay() {
         val h = hit ?: return
-        val pts = path.map { it + h.origin }
+        val pts = path.map { h.toDoc(it) }
         _overlay.value = if (session.tools.value.selectionShape == SelectionShape.Lasso) ToolOverlay.Path(pts, closed = false)
         else if (pts.size >= 2) ToolOverlay.Rect(pts.first(), pts.last()) else null
     }

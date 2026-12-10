@@ -156,6 +156,8 @@ internal fun MenuDottedDivider(modifier: Modifier = Modifier) {
 
 enum class OverflowAction {
     PageSorter, PageTemplate, PageView, PageSettings, FullScreen, Tags, VersionHistory, SaveAsFile, DeletePage, Print, Favourite, Share, Delete,
+    /** Outline side sheet (0.5.0 phase 4.3): shown for notes with PDF pages. */
+    Outline,
 }
 
 /**
@@ -170,6 +172,8 @@ internal fun OverflowMenu(
     modifier: Modifier = Modifier,
     favorite: Boolean = false,
     showDeletePage: Boolean = false,
+    /** Adds "Outline" (0.5.0 phase 4.3) as the first text row; the screen sets it for notes with PDF pages. */
+    showOutline: Boolean = false,
 ) {
     MenuSurface(modifier.width(278.9.dp)) {
         Column(Modifier.padding(top = 16.dp, bottom = 22.7.dp)) {
@@ -185,6 +189,7 @@ internal fun OverflowMenu(
             Spacer(Modifier.height(17.5.dp))
             MenuDottedDivider(Modifier.padding(horizontal = 22.dp))
             Spacer(Modifier.height(9.9.dp))
+            if (showOutline) PlainActionRow(R.string.feature_composer_outline) { onAction(OverflowAction.Outline) }
             PlainActionRow(R.string.feature_composer_ov_full_screen) { onAction(OverflowAction.FullScreen) }
             PlainActionRow(R.string.feature_composer_ov_tags) { onAction(OverflowAction.Tags) }
             PlainActionRow(R.string.feature_composer_ov_version_history) { onAction(OverflowAction.VersionHistory) }

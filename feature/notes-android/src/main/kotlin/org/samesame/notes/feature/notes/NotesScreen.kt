@@ -292,18 +292,28 @@ internal fun NotesScreen(
     val pdfFailed = stringResource(R.string.feature_notes_pdf_failed)
     val pdfSecured = stringResource(R.string.feature_notes_pdf_secured)
     val pdfTooMany = stringResource(R.string.feature_notes_pdf_too_many_pages)
+    // Password-protected PDFs ask for their password before the import (0.5.0 phase 4.3).
+    val pdfPassword = org.samesame.notes.feature.share.pdf.rememberPdfPasswordPrompt(context)
     fun importPdfs(uris: List<android.net.Uri>, oneNote: Boolean) {
-        importingPdf = true
         scope.launch {
+            val copied = withContext(Dispatchers.IO) { copyPdfsToCache(context, uris) }
+            val unlocked = ArrayList<java.io.File>()
             val outcome = try {
-                val sources = withContext(Dispatchers.IO) { copyPdfsToCache(context, uris) }
-                try {
-                    viewModel.importPdfs(planPdfImports(sources, oneNote))
-                } finally {
-                    withContext(Dispatchers.IO) { sources.forEach { it.file.delete() } }
+                // A cancelled password leaves that PDF out; the others are still imported.
+                val sources = copied.mapNotNull { src ->
+                    val file = pdfPassword.unlock(src.file) ?: return@mapNotNull null
+                    if (file != src.file) unlocked += file
+                    src.copy(file = file)
                 }
+                if (copied.isNotEmpty() && sources.isEmpty()) return@launch
+                importingPdf = true
+                viewModel.importPdfs(planPdfImports(sources, oneNote))
             } finally {
                 importingPdf = false
+                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                    copied.forEach { it.file.delete() }
+                    unlocked.forEach { it.delete() }
+                }
             }
             outcome.error?.let {
                 message(when (it) {
@@ -691,6 +701,7 @@ internal fun NotesScreen(
         }
     }
     if (importingPdf) BusyDialog(stringResource(R.string.feature_notes_importing_pdf))
+    org.samesame.notes.feature.share.pdf.PdfPasswordPromptHost(pdfPassword)
     if (confirmUnlock) {
         UnlockConfirmDialog(
             count = state.notes.count { it.id in state.selection && it.isLocked },

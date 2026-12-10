@@ -198,6 +198,7 @@ import org.samesame.notes.core.ink.page.ObjectElement
 import org.samesame.notes.core.ink.page.floating
 import org.samesame.notes.feature.composer.text.TextBoxEditOverlay
 import org.samesame.notes.feature.composer.text.TextBoxEditor
+import org.samesame.notes.feature.composer.text.placement
 import org.samesame.notes.feature.composer.text.TextBoxTapAction
 import org.samesame.notes.feature.composer.text.textBoxTapAction
 import org.samesame.notes.feature.composer.text.textBoxTaps
@@ -260,7 +261,7 @@ import java.io.IOException
 import java.io.OutputStream
 
 /** Full-screen composer pages opened from the overflow menu. */
-private enum class ComposerPage { Template, Sorter }
+private enum class ComposerPage { Template, Sorter, Outline }
 
 /** What the page sorter's Share / Save as file does with its selected pages (the format dialog comes next). */
 private enum class PageFileAction { Share, Save }
@@ -361,6 +362,8 @@ fun ComposerRoute(
             voiceFile = viewModel::voiceFile,
             newDrawingSession = viewModel::newDrawingSession,
             fileLinks = viewModel.fileLinks,
+            extractPages = viewModel::extractPagesAsNote,
+            pdfOutline = viewModel::pdfOutline,
             startAction = startAction,
             isOnWidget = viewModel::isOnWidget,
         )
@@ -466,6 +469,10 @@ internal fun ComposerEditor(
     newDrawingSession: ((kotlinx.coroutines.CoroutineScope, List<org.samesame.notes.core.ink.page.PageElement>) -> EditorSession)? = null,
     /** The Files library (link taps, paste of file links, Show in note); null leaves file links inert. */
     fileLinks: org.samesame.notes.feature.composer.files.NoteFileLinks? = null,
+    /** Page sorter "Extract as note": makes a new note from copied pages; null hides nothing but does nothing. */
+    /** Reads the outline of one of the note's PDF files for the outline side sheet (0.5.0 phase 4.3). */
+    pdfOutline: suspend (media: String) -> List<org.samesame.notes.core.model.pdf.PdfOutlineNode> = { emptyList() },
+    extractPages: (suspend (org.samesame.notes.feature.composer.session.PageClip, org.samesame.notes.core.model.document.NoteDocument, String) -> org.samesame.notes.core.model.NoteId?)? = null,
     /** Widget button that created this note (see [ComposerRoute]); runs once. */
     startAction: String? = null,
     /** Whether a home-screen widget shows this note (it can't be locked then). */
@@ -500,8 +507,11 @@ internal fun ComposerEditor(
 
     // ---- document, viewport, canvas source
     // Keyed on the page sizes too (v6): a page of its own size moves every page after it. The templates take part
-    // because a ruled template changes the text line pitch (template rule alignment).
-    val layout = remember(doc.pages.size, doc.layout, doc.pages.map { it.size }, doc.pages.map { it.template }) {
+    // because a ruled template changes the text line pitch (template rule alignment). A virtual rotation (0.5.0 phase
+    // 4.3) turns the page's shape.
+    val layout = remember(
+        doc.pages.size, doc.layout, doc.pages.map { it.size }, doc.pages.map { it.template }, doc.pages.map { it.normalizedRotation },
+    ) {
         DocumentLayout(doc.pages, doc.layout)
     }
     val latestLayout by rememberUpdatedState(layout)
@@ -520,7 +530,7 @@ internal fun ComposerEditor(
                 val d = session.holder.current
                 val l = DocumentLayout(d.pages, d.layout)
                 val i = l.pageAt(p) ?: return@PageLocator null
-                PageHit(d.pages[i].id, l.pageOrigin(i))
+                PageHit(d.pages[i].id, l.pageOrigin(i), l.turnOrNull(i))
             },
             handleRadiusPu = { 24f * density.density / viewport.scale },
         )
@@ -651,7 +661,7 @@ internal fun ComposerEditor(
         val pageId = sel.pageId ?: return false
         val index = session.holder.current.pages.indexOfFirst { it.id == pageId }
         if (index < 0) return false
-        return handlers.selection.grabs(viewport.viewToDoc(view) - latestLayout.pageOrigin(index))
+        return handlers.selection.grabs(latestLayout.docToPage(index, viewport.viewToDoc(view)))
     }
     SideEffect { handlers.selection.allowLasso = { session.chrome.value.toolbar.mode == EditorMode.Pen } }
     SideEffect {
@@ -987,12 +997,12 @@ internal fun ComposerEditor(
             if (!focused || viewport.size.height == 0) return@collect
             val index = session.holder.current.pages.indexOfFirst { it.id == e.pageId }
             if (index < 0 || index >= latestLayout.pageCount) return@collect
-            val origin = latestLayout.pageOrigin(index)
+            val place = e.placement(latestLayout, index)
             val c = e.state.engine.caret(e.body.selection.min)
             val v = viewport.visibleDoc
             val margin = 48f
-            val top = origin.y + e.rect.top + c.top; val bottom = origin.y + e.rect.top + c.bottom
-            val x = origin.x + e.rect.left + c.x
+            val top = place.toDoc(0f, c.top).y; val bottom = place.toDoc(0f, c.bottom).y
+            val x = place.toDoc(c.x, 0f).x
             if (latestLayout.horizontal) {
                 if (x > v.right - margin) viewport.scrollTo(Offset(x - v.width + margin, viewport.scroll.y))
                 else if (x < v.left + margin) viewport.scrollTo(Offset(x - margin, viewport.scroll.y))
@@ -1008,7 +1018,7 @@ internal fun ComposerEditor(
         val l = latestLayout
         val index = l.pageAt(d) ?: return null
         val pageId = session.holder.current.pages.getOrNull(index)?.id ?: return null
-        val el = session.objectAt(pageId, d - l.pageOrigin(index)) ?: return null
+        val el = session.objectAt(pageId, l.docToPage(index, d)) ?: return null
         return if (el.floating()?.obj is TextBoxObject) pageId to el else null
     }
 
@@ -1021,7 +1031,7 @@ internal fun ComposerEditor(
         val l = latestLayout
         val index = l.pageAt(d) ?: return null
         val pageId = session.holder.current.pages.getOrNull(index)?.id ?: return null
-        val el = session.objectAt(pageId, d - l.pageOrigin(index)) ?: return null
+        val el = session.objectAt(pageId, l.docToPage(index, d)) ?: return null
         val f = el.floating() ?: return null
         if (f.obj !is org.samesame.notes.core.model.document.ImageObject && f.obj !is PaintingObject) return null
         if (f.wrap == TextWrap.Behind && textState.engine.isOnText(d.x, d.y)) return null
@@ -1462,7 +1472,7 @@ internal fun ComposerEditor(
         val aspect = if (w > 0 && h > 0) w.toFloat() / h.toFloat() else 1f
         val widthPu = Limits.PAGE_WIDTH_PU * 0.7f
         // Several pictures at once are staggered so none hides another.
-        val center = viewport.visibleDoc.center - latestLayout.pageOrigin(pageIndex) + Offset(nth * 48f, nth * 48f)
+        val center = latestLayout.docToPage(pageIndex, viewport.visibleDoc.center) + Offset(nth * 48f, nth * 48f)
         return session.insertImage(pageId, bytes, ext, widthPu, widthPu / aspect, center, libraryFileId)
     }
     val imageInsertFailed = stringResource(R.string.feature_composer_image_insert_failed)
@@ -1552,6 +1562,11 @@ internal fun ComposerEditor(
     }
     // Insert > PDF: the picked PDF is copied to the cache (the renderer needs a seekable file), its pages become page
     // backgrounds after the current page as one undo step, like the page sorter's paste.
+    // A password-protected PDF asks for its password first and inserts a decrypted copy (0.5.0 phase 4.3).
+    val pdfPassword = org.samesame.notes.feature.share.pdf.rememberPdfPasswordPrompt(context)
+    val pagesExtracted = stringResource(R.string.feature_composer_pages_extracted)
+    val pagesExtractFailed = stringResource(R.string.feature_composer_pages_extract_failed)
+    org.samesame.notes.feature.share.pdf.PdfPasswordPromptHost(pdfPassword)
     fun insertPdfFrom(uri: Uri) {
         val afterPageId = doc.pages.getOrNull(currentPage)?.id ?: return
         scope.launch {
@@ -1562,10 +1577,15 @@ internal fun ComposerEditor(
                         context.contentResolver.openInputStream(uri)
                     }
                 }
+                var unlocked: File? = null
                 try {
-                    insertPdf(file, afterPageId)
+                    unlocked = pdfPassword.unlock(file) ?: return@launch // cancelled
+                    insertPdf(unlocked, afterPageId)
                 } finally {
-                    withContext(Dispatchers.IO) { file.delete() }
+                    withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                        file.delete()
+                        unlocked?.delete()
+                    }
                 }
             } catch (e: PdfImportException) {
                 snackbar.showSnackbar(pdfFailed)
@@ -1643,7 +1663,7 @@ internal fun ComposerEditor(
         val pageId = doc.pages.getOrNull(pageIndex)?.id ?: return
         endTextBoxEdit()
         session.clearSelection()
-        val center = viewport.visibleDoc.center - latestLayout.pageOrigin(pageIndex)
+        val center = latestLayout.docToPage(pageIndex, viewport.visibleDoc.center)
         drawing = DrawingRequest(pageId, null, null, center)
     }
     /** Re-edit of the single selected painting (menu "Drawing" or a tap on it): same object, same place. */
@@ -1748,7 +1768,7 @@ internal fun ComposerEditor(
     fun startRecording() {
         val pageIndex = currentPage
         val pageId = doc.pages.getOrNull(pageIndex)?.id
-        val center = viewport.visibleDoc.center - latestLayout.pageOrigin(pageIndex)
+        val center = latestLayout.docToPage(pageIndex, viewport.visibleDoc.center)
         player.close()
         when (recorder.start(session.noteId, RecordingAnchor(pageId, center.x, center.y))) {
             StartOutcome.Started -> {
@@ -1798,7 +1818,7 @@ internal fun ComposerEditor(
         val l = latestLayout
         val index = l.pageAt(d) ?: return null
         val pageId = session.holder.current.pages.getOrNull(index)?.id ?: return null
-        val el = session.objectAt(pageId, d - l.pageOrigin(index)) ?: return null
+        val el = session.objectAt(pageId, l.docToPage(index, d)) ?: return null
         return if (el.floating()?.obj is VoiceObject) pageId to el else null
     }
     fun playVoice(el: ObjectElement) {
@@ -2283,6 +2303,9 @@ internal fun ComposerEditor(
                     onMarkup = { pageIndex, kind, color, quads, text ->
                         doc.pages.getOrNull(pageIndex)?.let { session.addTextMarkup(it.id, kind, color, quads, text) }
                     },
+                    onRemoveMarkups = { pageIndex, markupIds ->
+                        doc.pages.getOrNull(pageIndex)?.let { session.removeTextMarkups(it.id, markupIds) }
+                    },
                 )
                 NoteCanvas(
                     source = source,
@@ -2381,7 +2404,8 @@ internal fun ComposerEditor(
                             if (index >= 0 && index < layout.pageCount) TextBoxEditOverlay(
                                 editor = boxEditor,
                                 viewport = viewport,
-                                pageOrigin = layout.pageOrigin(index),
+                                layout = layout,
+                                pageIndex = index,
                                 dark = dark,
                                 onOutsideTap = { p ->
                                     // A tap on another text box moves the edit there; anywhere else it just ends it.
@@ -2470,6 +2494,7 @@ internal fun ComposerEditor(
                     if (index >= 0 && index < layout.pageCount && f != null && cropLasso) LassoCropOverlay(
                         frame = f.frame,
                         pageOrigin = layout.pageOrigin(index),
+                        turn = layout.turnOrNull(index),
                         viewport = viewport,
                         outline = lassoOutline,
                         drawing = lassoDrawing,
@@ -2480,6 +2505,7 @@ internal fun ComposerEditor(
                     ) else if (index >= 0 && index < layout.pageCount && f != null) ImageCropOverlay(
                         frame = f.frame,
                         pageOrigin = layout.pageOrigin(index),
+                        turn = layout.turnOrNull(index),
                         viewport = viewport,
                         crop = cropFraction,
                         onCropChange = { cropFraction = it },
@@ -2765,9 +2791,11 @@ internal fun ComposerEditor(
                     penMode = tb.mode == EditorMode.Pen,
                     favorite = favorite,
                     showDeletePage = doc.layout.mode != PageMode.Infinite && doc.pages.size > 1,
+                    showOutline = org.samesame.notes.feature.composer.outline.PdfOutlineModel.hasPdf(doc.pages),
                     onAction = { action ->
                         closeMenu()
                         when (action) {
+                            OverflowAction.Outline -> pageScreen = ComposerPage.Outline
                             OverflowAction.PageSorter -> pageScreen = ComposerPage.Sorter
                             OverflowAction.PageTemplate -> pageScreen = ComposerPage.Template
                             OverflowAction.PageView -> session.setLayout(
@@ -2909,7 +2937,44 @@ internal fun ComposerEditor(
                 },
                 onShareSelected = { ids -> if (locked) lockedSaveNotice = true else pageFileAction = PageFileAction.Share to ids },
                 onSaveSelected = { ids -> if (locked) lockedSaveNotice = true else pageFileAction = PageFileAction.Save to ids },
+                onRotateSelected = { ids -> session.rotatePages(ids) },
+                onExtractSelected = { ids ->
+                    // The new note is a copy of the pages: a locked note's pages stay inside it, like Copy / Share.
+                    if (locked) lockedSaveNotice = true
+                    else if (extractPages != null) scope.launch {
+                        val made = try {
+                            session.copyPages(ids)?.let { clip -> extractPages(clip, session.holder.current, session.holder.current.title) }
+                        } catch (_: org.samesame.notes.feature.composer.session.PageClipTooLargeException) {
+                            null
+                        }
+                        android.widget.Toast.makeText(
+                            appContext, if (made != null) pagesExtracted else pagesExtractFailed, android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                },
             )
+            ComposerPage.Outline -> {
+                // Read each PDF's outline once per opening (PdfBox, off the main thread); the tabs show what is ready.
+                var outlines by remember { mutableStateOf(emptyMap<String, List<org.samesame.notes.core.model.pdf.PdfOutlineNode>>()) }
+                val media = remember(doc.pages) { org.samesame.notes.feature.composer.outline.PdfOutlineModel.pdfMedia(doc.pages) }
+                LaunchedEffect(media) {
+                    for (m in media) if (m !in outlines) outlines = outlines + (m to runCatching { pdfOutline(m) }.getOrDefault(emptyList()))
+                }
+                org.samesame.notes.feature.composer.outline.PdfOutlinePanel(
+                    pages = doc.pages,
+                    pageLayout = doc.layout,
+                    currentIndex = currentPage,
+                    darkTheme = dark,
+                    content = { session.content(it) },
+                    outlines = outlines,
+                    onOpenPage = { i ->
+                        pageScreen = null
+                        val r = layout.pageRects.getOrNull(i)
+                        if (r != null) viewport.scrollTo(if (layout.horizontal) Offset(r.left, viewport.scroll.y) else Offset(viewport.scroll.x, r.top))
+                    },
+                    onDismiss = { pageScreen = null },
+                )
+            }
             null -> Unit
         }
 
@@ -3134,7 +3199,7 @@ private fun SelectionPillFor(
             val pageId = selPageId ?: pages.getOrNull(currentPage)?.id
             if (pageId != null) {
                 val i = pages.indexOfFirst { it.id == pageId }.coerceAtLeast(0)
-                session.paste(pageId, originVisible = false, viewportCenterInPage = viewport.visibleDoc.center - layout.pageOrigin(i))
+                session.paste(pageId, originVisible = false, viewportCenterInPage = layout.docToPage(i, viewport.visibleDoc.center))
             }
         },
         onDelete = { session.deleteSelection() },

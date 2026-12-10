@@ -54,6 +54,7 @@ ic_oui_pin
 ic_oui_pin_outline
 ic_oui_reading_mode
 ic_oui_redo
+ic_oui_rotate_outline
 ic_oui_search
 ic_oui_selected
 ic_oui_selection_lasso

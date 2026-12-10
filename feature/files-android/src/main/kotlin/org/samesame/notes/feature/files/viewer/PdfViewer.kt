@@ -55,26 +55,30 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.samesame.notes.core.designsystem.component.AppMenuItem
 import org.samesame.notes.core.designsystem.theme.SameSameTheme
-import org.samesame.notes.core.model.files.LibraryFile
 import org.samesame.notes.feature.files.R
 
 /**
- * Read-only PDF viewer: pages in a vertical list, pinch or double-tap to zoom (re-rendered sharper once the zoom
+ * PDF viewer (read only): pages in a vertical list, pinch or double-tap to zoom (re-rendered sharper once the zoom
  * settles), drag to pan. A password-protected or damaged file shows a message with "Open with".
  */
 @Composable
 internal fun PdfViewer(
-    file: LibraryFile,
+    /** What identifies the PDF's content: the viewer reopens it when this changes. */
+    key: Any?,
     uri: Uri,
+    passwordPrompt: org.samesame.notes.feature.share.pdf.PdfPasswordPrompt,
     bar: @Composable (BarSlots, ChromeColors) -> Unit,
     onPageCount: (Int) -> Unit,
-    onOpenWith: () -> Unit,
+    /** The "Open with" way out of an unreadable PDF; null when there is none (a file from another app). */
+    onOpenWith: (() -> Unit)?,
     onAnnotate: () -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
     val colors = SameSameTheme.colors
-    val open by produceState<PdfOpen?>(null, file.sha256) {
-        value = withContext(Dispatchers.IO) { PdfPages.open(context, uri) }
+    // A password-protected PDF asks for its password (the dialog is hosted by the route) and renders from an unlocked scratch copy.
+    val open by produceState<PdfOpen?>(null, key) {
+        val first = withContext(Dispatchers.IO) { PdfPages.open(context, uri) }
+        value = if (first == PdfOpen.Protected) PdfUnlock.openWithPassword(context, uri, passwordPrompt) ?: first else first
     }
     val document = (open as? PdfOpen.Opened)?.document
     DisposableEffect(document) { onDispose { document?.close() } }

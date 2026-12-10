@@ -54,4 +54,11 @@
     <string name="feature_share_option_dark_html">Use dark theme</string>
     <string name="feature_share_import_as_md_note">Import as Markdown note</string>
     <string name="feature_share_import_as_rich_note">Convert and import as note</string>
+
+    <!-- Password-protected PDF (0.5.0 phase 4.3) -->
+    <string name="feature_share_pdf_password_title">Enter password</string>
+    <string name="feature_share_pdf_password_hint">Password</string>
+    <string name="feature_share_pdf_password_wrong">Wrong password. Try again.</string>
+    <string name="feature_share_pdf_password_too_long">Use %d characters or fewer.</string>
+    <string name="feature_share_pdf_password_show">Show password</string>
 </resources>

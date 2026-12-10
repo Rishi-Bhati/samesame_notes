@@ -117,6 +117,10 @@ internal abstract class DataModule {
 
         @Provides fun pdfPages(): PdfPageSourceFactory = AndroidPdfPageSource.Factory
 
+        /** PDF page text for note search (0.5.0 phase 4.3); the context sets up PdfBox's font resources. */
+        @Provides @Singleton fun pdfPageText(@ApplicationContext context: Context): org.samesame.notes.core.data.pdf.PdfPageTextReader =
+            org.samesame.notes.core.data.pdf.PdfBoxPageTextReader(context)
+
         /** `noBackupFilesDir/lock/{lock,attempts}.bin`, Keystore-sealed, elapsedRealtime + BOOT_COUNT back-off. */
         @Provides @Singleton fun lockVault(dirs: AppDirs, keyVault: KeyVault, clock: DeviceClock): LockVault =
             LockVaults.create(dirs, keyVault, clock)

@@ -112,13 +112,25 @@ internal class PdfPages private constructor(private val fd: ParcelFileDescriptor
             } catch (e: Exception) {
                 return PdfOpen.Failed
             }
-            return try {
-                PdfOpen.Opened(PdfPages(fd, PdfRenderer(fd)))
-            } catch (e: SecurityException) {
-                runCatching { fd.close() }; PdfOpen.Protected
+            return openFd(fd)
+        }
+
+        /** Opens a PDF file of our own (an unlocked copy). The file may be deleted right after: the descriptor keeps it readable. */
+        fun open(file: java.io.File): PdfOpen {
+            val fd = try {
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
             } catch (e: Exception) {
-                runCatching { fd.close() }; PdfOpen.Failed
+                return PdfOpen.Failed
             }
+            return openFd(fd)
+        }
+
+        private fun openFd(fd: ParcelFileDescriptor): PdfOpen = try {
+            PdfOpen.Opened(PdfPages(fd, PdfRenderer(fd)))
+        } catch (e: SecurityException) {
+            runCatching { fd.close() }; PdfOpen.Protected
+        } catch (e: Exception) {
+            runCatching { fd.close() }; PdfOpen.Failed
         }
     }
 }

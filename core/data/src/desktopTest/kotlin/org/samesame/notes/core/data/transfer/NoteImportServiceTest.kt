@@ -7,6 +7,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.samesame.notes.core.data.pdf.PdfImportError
 import org.samesame.notes.core.data.pdf.PdfImportException
+import org.samesame.notes.core.data.pdf.PdfPasswordSource
 import org.samesame.notes.core.data.repository.NoteRepository
 import org.samesame.notes.core.data.repository.SdocxImportError
 import org.samesame.notes.core.data.repository.SdocxImportException
@@ -123,6 +124,44 @@ class NoteImportServiceTest {
         val summary = service.importAll(listOf(src("big.pdf", "12345"), src("ok.pdf", "1234")))
         assertThat(summary.failures).containsExactly(ImportFailure.TOO_LARGE, 1)
         assertThat(calls.made).containsExactly("importPdf:1234")
+    }
+
+    @Test fun aProtectedPdfIsImportedFromTheUnlockedCopy() = runBlocking<Unit> {
+        val calls = Calls()
+        val service = NoteImportService(repo(calls), tmp.newFolder("import"))
+        var original: File? = null
+        var unlocked: File? = null
+        val passwords = PdfPasswordSource { file ->
+            original = file
+            File(file.parentFile, "unlocked.pdf").also { it.writeText("opened"); unlocked = it }
+        }
+        val result = service.import(src("locked.pdf", "secret"), pdfPasswords = passwords)
+        assertThat(result).isInstanceOf(ImportResult.Imported::class.java)
+        assertThat(calls.made).containsExactly("importPdf:opened")
+        // Both the scratch copy and the unlocked one are gone.
+        assertThat(original!!.exists()).isFalse()
+        assertThat(unlocked!!.exists()).isFalse()
+    }
+
+    @Test fun cancellingThePasswordPromptLeavesThePdfOutQuietly() = runBlocking<Unit> {
+        val calls = Calls()
+        val service = NoteImportService(repo(calls), tmp.newFolder("import"))
+        var scratch: File? = null
+        val result = service.import(src("locked.pdf", "secret"), pdfPasswords = PdfPasswordSource { scratch = it; null })
+        assertThat(result).isEqualTo(ImportResult.Failed(ImportFailure.CANCELLED))
+        assertThat(calls.made).isEmpty()
+        assertThat(scratch!!.exists()).isFalse()
+        // A plain import of the same file still reports it as protected.
+        assertThat(service.import(src("locked.pdf", "secret"))).isEqualTo(ImportResult.Failed(ImportFailure.PROTECTED))
+    }
+
+    @Test fun anOpenPdfPassesThroughThePromptUntouched() = runBlocking<Unit> {
+        val calls = Calls()
+        val service = NoteImportService(repo(calls), tmp.newFolder("import"))
+        val result = service.import(src("plain.pdf", "1234"), pdfPasswords = PdfPasswordSource { it })
+        assertThat(result).isInstanceOf(ImportResult.Imported::class.java)
+        assertThat(calls.made).containsExactly("importPdf:1234")
+        assertThat(calls.pdfFile!!.exists()).isFalse()
     }
 
     @Test fun failureMapping() {

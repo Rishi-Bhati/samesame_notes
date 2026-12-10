@@ -101,6 +101,10 @@ object AppIcons {
     val Eraser: ImageVector
         @Composable get() = ouiIcon(OuiIcon.PenEraserOutline)
 
+    /** Page sorter: turn pages by 90 degrees (0.5.0 phase 4.3). */
+    val Rotate: ImageVector
+        @Composable get() = ouiIcon(OuiIcon.RotateOutline)
+
     val Lasso: ImageVector
         @Composable get() = ouiIcon(OuiIcon.SelectionLasso)
 

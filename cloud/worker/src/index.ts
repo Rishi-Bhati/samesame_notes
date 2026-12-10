@@ -1,8 +1,18 @@
 import type { HealthResponse } from "../../protocol/generated/ts/protocol.js";
+import {
+  deleteHostedAccountMapping,
+  getHostedRegistryStatus,
+  handleGoogleAuthCallback,
+  handleGoogleAuthExchange,
+  handleGoogleAuthStart,
+  handleGoogleTokenSignIn,
+  handleWaitlistJoin,
+} from "./auth/hostedHandlers.js";
 import { decodeShareToken, verifyDeviceToken } from "./crypto/token.js";
+import { HostedRegistryDO } from "./do/HostedRegistryDO.js";
 import { NoteRoomDO } from "./do/NoteRoomDO.js";
 import { VaultDO } from "./do/VaultDO.js";
-import type { Env, VerifiedDevice } from "./env.js";
+import { type Env, getServerMode, isHostedMode, type VerifiedDevice } from "./env.js";
 import {
   checkClientVersion,
   CORS_HEADERS,
@@ -16,8 +26,14 @@ import {
   PROTOCOL_VERSION,
   versionHeaders,
 } from "./http.js";
+import {
+  renderHostedHomePage,
+  renderPrivacyPolicyPage,
+  renderStatusPage,
+  renderTermsPage,
+} from "./pages/hostedPages.js";
 
-export { VaultDO, NoteRoomDO };
+export { VaultDO, NoteRoomDO, HostedRegistryDO };
 
 const PLACEHOLDER_HTML = `<!doctype html>
 <html lang="en">
@@ -38,6 +54,17 @@ const PLACEHOLDER_HTML = `<!doctype html>
   <p>Health endpoint: <code>GET /api/health</code>. The server never sees note plaintext or decryption keys.</p>
 </body>
 </html>`;
+
+function htmlResponse(html: string, serverVersion: string, minClientVersion: string): Response {
+  return new Response(html, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      ...CORS_HEADERS,
+      ...versionHeaders(serverVersion, minClientVersion),
+    },
+  });
+}
 
 function getVaultStub(env: Env, accountId: string): DurableObjectStub {
   return env.VAULT_DO.get(env.VAULT_DO.idFromName(accountId));
@@ -84,6 +111,27 @@ async function verifyStatelessDevice(
   };
 }
 
+/**
+ * Resolves the target VaultDO accountId for authenticated vault routes:
+ * when a valid Bearer device token is present and no explicit X-Account-Id header
+ * overrides it, uses the token's accountId so hosted clients do not need to send
+ * X-Account-Id on every request.
+ */
+async function resolveAuthenticatedVaultAccountId(env: Env, request: Request, fallback: string): Promise<string> {
+  if (request.headers.get("X-Account-Id")?.trim() || new URL(request.url).searchParams.get("accountId")?.trim()) {
+    return extractAccountId(request, fallback);
+  }
+  const secret = env.TOKEN_SECRET?.trim();
+  const token = extractBearerToken(request);
+  if (secret && token) {
+    const verified = await verifyDeviceToken(secret, token);
+    if (verified.ok) {
+      return verified.payload.accountId;
+    }
+  }
+  return fallback;
+}
+
 function forwardToDO(
   stub: DurableObjectStub,
   request: Request,
@@ -122,6 +170,8 @@ export default {
   async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
     const serverVersion = env.SERVER_VERSION?.trim() || DEFAULT_SERVER_VERSION;
     const minClientVersion = env.MIN_CLIENT_VERSION?.trim() || DEFAULT_MIN_CLIENT_VERSION;
+    const mode = getServerMode(env);
+    const hosted = isHostedMode(env);
 
     if (request.method === "OPTIONS") {
       return new Response(null, {
@@ -134,27 +184,60 @@ export default {
     const path = url.pathname;
     const method = request.method;
 
+    // Static pages
     if (method === "GET" && (path === "/" || path === "/index.html")) {
-      return new Response(PLACEHOLDER_HTML, {
-        status: 200,
-        headers: {
-          "Content-Type": "text/html; charset=utf-8",
-          ...CORS_HEADERS,
-          ...versionHeaders(serverVersion, minClientVersion),
-        },
-      });
+      const html = hosted ? renderHostedHomePage(env.PUBLIC_ORIGIN?.trim() || url.origin) : PLACEHOLDER_HTML;
+      return htmlResponse(html, serverVersion, minClientVersion);
+    }
+
+    if (hosted && method === "GET" && (path === "/privacy" || path === "/privacy.html")) {
+      return htmlResponse(renderPrivacyPolicyPage(), serverVersion, minClientVersion);
+    }
+
+    if (hosted && method === "GET" && (path === "/terms" || path === "/terms.html")) {
+      return htmlResponse(renderTermsPage(), serverVersion, minClientVersion);
+    }
+
+    if (hosted && method === "GET" && (path === "/status" || path === "/status.html")) {
+      const regStatus = await getHostedRegistryStatus(env);
+      return htmlResponse(
+        renderStatusPage({
+          ok: true,
+          mode,
+          serverVersion,
+          protocolVersion: PROTOCOL_VERSION,
+          blobStore: env.BLOBS_R2 ? "r2" : "sqlite",
+          serverTime: Date.now(),
+          ...(regStatus
+            ? {
+                signupsOpen: regStatus.signupsOpen,
+                activeAccounts: regStatus.activeAccounts,
+                maxAccounts: regStatus.maxAccounts,
+              }
+            : {}),
+        }),
+        serverVersion,
+        minClientVersion
+      );
     }
 
     if (method === "GET" && path === "/api/health") {
-      const health: HealthResponse = {
+      const health: HealthResponse & { mode: "selfhost" | "hosted"; signupsOpen?: boolean } = {
         ok: true,
         service: "samesame-cloud",
+        mode,
         serverVersion,
         protocolVersion: PROTOCOL_VERSION,
         minClientVersion,
         blobStore: env.BLOBS_R2 ? "r2" : "sqlite",
         serverTime: Date.now(),
       };
+      if (hosted) {
+        const regStatus = await getHostedRegistryStatus(env);
+        if (regStatus) {
+          health.signupsOpen = regStatus.signupsOpen;
+        }
+      }
       return jsonResponse(health, 200, versionHeaders(serverVersion, minClientVersion));
     }
 
@@ -163,10 +246,44 @@ export default {
       return versionError;
     }
 
-    const accountId = extractAccountId(request, env.DEFAULT_ACCOUNT_ID ?? "default");
+    // Hosted-mode Google sign-in & waitlist routes
+    if (path.startsWith("/api/auth/google/") || path === "/api/waitlist") {
+      if (!hosted) {
+        return withVersionHeaders(
+          errorResponse(403, "HOSTED_MODE_ONLY", "This endpoint is only available when MODE=hosted"),
+          serverVersion,
+          minClientVersion
+        );
+      }
+      if (method === "GET" && path === "/api/auth/google/start") {
+        return withVersionHeaders(await handleGoogleAuthStart(request, env), serverVersion, minClientVersion);
+      }
+      if (method === "GET" && path === "/api/auth/google/callback") {
+        return withVersionHeaders(await handleGoogleAuthCallback(request, env), serverVersion, minClientVersion);
+      }
+      if (method === "POST" && path === "/api/auth/google/exchange") {
+        return withVersionHeaders(await handleGoogleAuthExchange(request, env), serverVersion, minClientVersion);
+      }
+      if (method === "POST" && path === "/api/auth/google/token") {
+        return withVersionHeaders(await handleGoogleTokenSignIn(request, env), serverVersion, minClientVersion);
+      }
+      if (method === "POST" && path === "/api/waitlist") {
+        return withVersionHeaders(await handleWaitlistJoin(request, env), serverVersion, minClientVersion);
+      }
+    }
+
+    const defaultAccountId = env.DEFAULT_ACCOUNT_ID ?? "default";
+    const accountId = extractAccountId(request, defaultAccountId);
 
     // VaultDO routes (unauthenticated bootstrap/pair/refresh + authenticated vault routes)
     if (method === "POST" && path === "/api/pair/bootstrap") {
+      if (hosted) {
+        return withVersionHeaders(
+          errorResponse(403, "SELFHOST_ONLY", "Setup code bootstrap is disabled in hosted mode; sign in with Google"),
+          serverVersion,
+          minClientVersion
+        );
+      }
       if (!env.SETUP_CODE?.trim()) {
         return withVersionHeaders(
           errorResponse(503, "SETUP_UNAVAILABLE", "Server SETUP_CODE secret is not configured"),
@@ -200,72 +317,108 @@ export default {
         minClientVersion
       );
     }
+
     if (method === "POST" && path === "/api/pair/code") {
+      const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
       return withVersionHeaders(
-        await forwardToDO(getVaultStub(env, accountId), request, "/internal/pair/code", {
-          "X-Account-Id": accountId,
+        await forwardToDO(getVaultStub(env, resolvedAccountId), request, "/internal/pair/code", {
+          "X-Account-Id": resolvedAccountId,
         }),
         serverVersion,
         minClientVersion
       );
     }
     if (path === "/api/devices" || path.startsWith("/api/devices/")) {
+      const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
       return withVersionHeaders(
-        await forwardToDO(getVaultStub(env, accountId), request, path.replace(/^\/api/, "/internal"), {
-          "X-Account-Id": accountId,
+        await forwardToDO(getVaultStub(env, resolvedAccountId), request, path.replace(/^\/api/, "/internal"), {
+          "X-Account-Id": resolvedAccountId,
         }),
         serverVersion,
         minClientVersion
       );
     }
     if (path === "/api/catalog/push" || path === "/api/catalog/pull") {
+      const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
       return withVersionHeaders(
-        await forwardToDO(getVaultStub(env, accountId), request, path.replace(/^\/api/, "/internal"), {
-          "X-Account-Id": accountId,
+        await forwardToDO(getVaultStub(env, resolvedAccountId), request, path.replace(/^\/api/, "/internal"), {
+          "X-Account-Id": resolvedAccountId,
         }),
         serverVersion,
         minClientVersion
       );
     }
     if (path.startsWith("/api/blobs/")) {
+      const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
       return withVersionHeaders(
-        await forwardToDO(getVaultStub(env, accountId), request, path.replace(/^\/api/, "/internal"), {
-          "X-Account-Id": accountId,
+        await forwardToDO(getVaultStub(env, resolvedAccountId), request, path.replace(/^\/api/, "/internal"), {
+          "X-Account-Id": resolvedAccountId,
         }),
         serverVersion,
         minClientVersion
       );
     }
     if (method === "GET" && path === "/api/vault/quota") {
+      const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
       return withVersionHeaders(
-        await forwardToDO(getVaultStub(env, accountId), request, "/internal/quota", {
-          "X-Account-Id": accountId,
+        await forwardToDO(getVaultStub(env, resolvedAccountId), request, "/internal/quota", {
+          "X-Account-Id": resolvedAccountId,
         }),
         serverVersion,
         minClientVersion
       );
     }
     if (method === "GET" && path === "/api/vault/stats") {
+      const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
       return withVersionHeaders(
-        await forwardToDO(getVaultStub(env, accountId), request, "/internal/stats", {
-          "X-Account-Id": accountId,
+        await forwardToDO(getVaultStub(env, resolvedAccountId), request, "/internal/stats", {
+          "X-Account-Id": resolvedAccountId,
+        }),
+        serverVersion,
+        minClientVersion
+      );
+    }
+    if (method === "GET" && path === "/api/account") {
+      const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
+      return withVersionHeaders(
+        await forwardToDO(getVaultStub(env, resolvedAccountId), request, "/internal/account", {
+          "X-Account-Id": resolvedAccountId,
+          "X-Server-Mode": mode,
+        }),
+        serverVersion,
+        minClientVersion
+      );
+    }
+    if ((method === "GET" || method === "POST") && path === "/api/account/export") {
+      const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
+      return withVersionHeaders(
+        await forwardToDO(getVaultStub(env, resolvedAccountId), request, "/internal/account/export", {
+          "X-Account-Id": resolvedAccountId,
         }),
         serverVersion,
         minClientVersion
       );
     }
     if (method === "DELETE" && path === "/api/account") {
-      return withVersionHeaders(
-        await forwardToDO(getVaultStub(env, accountId), request, "/internal/account", {
-          "X-Account-Id": accountId,
-        }),
-        serverVersion,
-        minClientVersion
-      );
+      const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
+      const delRes = await forwardToDO(getVaultStub(env, resolvedAccountId), request, "/internal/account", {
+        "X-Account-Id": resolvedAccountId,
+      });
+      if (hosted && delRes.ok) {
+        const body = (await delRes.json()) as Record<string, unknown>;
+        const googleMappingRemoved = await deleteHostedAccountMapping(env, resolvedAccountId);
+        return withVersionHeaders(
+          jsonResponse({ ...body, googleMappingRemoved }, delRes.status),
+          serverVersion,
+          minClientVersion
+        );
+      }
+      return withVersionHeaders(delRes, serverVersion, minClientVersion);
     }
     if (method === "GET" && path === "/ws/vault") {
-      return forwardToDO(getVaultStub(env, accountId), request, "/internal/ws/vault", {
-        "X-Account-Id": accountId,
+      const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
+      return forwardToDO(getVaultStub(env, resolvedAccountId), request, "/internal/ws/vault", {
+        "X-Account-Id": resolvedAccountId,
       });
     }
 

@@ -33,13 +33,21 @@ import org.samesame.notes.core.richtext.ui.RichTextToolbarEffect
 import org.samesame.notes.core.richtext.ui.richTextGestures
 import org.samesame.notes.core.richtext.ui.richTextSelectionDecorations
 import org.samesame.notes.core.model.document.ObjectFrame
+import org.samesame.notes.feature.composer.canvas.BoxPlacement
+import org.samesame.notes.feature.composer.canvas.DocumentLayout
 import org.samesame.notes.feature.composer.canvas.Viewport
 import org.samesame.notes.feature.composer.canvas.drawObjectChrome
 
-/** The box rect of [editor] in view px, for a page whose top-left is [pageOrigin] (document space). */
-internal fun TextBoxEditor.viewRect(viewport: Viewport, pageOrigin: Offset): androidx.compose.ui.geometry.Rect {
-    val tl = viewport.docToView(Offset(pageOrigin.x + rect.left, pageOrigin.y + rect.top))
-    return androidx.compose.ui.geometry.Rect(tl.x, tl.y, tl.x + rect.width * viewport.scale, tl.y + height * viewport.scale)
+/** Where the box of [this] sits on page [pageIndex] while it is edited (upright, centred where the turned box is). */
+internal fun TextBoxEditor.placement(layout: DocumentLayout, pageIndex: Int): BoxPlacement =
+    BoxPlacement.of(layout, pageIndex, rect.left, rect.top, rect.width, height)
+
+/** The box rect of [editor] in view px on page [pageIndex] of [layout]. */
+internal fun TextBoxEditor.viewRect(viewport: Viewport, layout: DocumentLayout, pageIndex: Int): androidx.compose.ui.geometry.Rect {
+    val p = placement(layout, pageIndex)
+    val tl = viewport.docToView(p.topLeft)
+    val s = viewport.scale * p.scale
+    return androidx.compose.ui.geometry.Rect(tl.x, tl.y, tl.x + rect.width * s, tl.y + height * s)
 }
 
 /**
@@ -52,21 +60,24 @@ internal fun TextBoxEditor.viewRect(viewport: Viewport, pageOrigin: Offset): and
 internal fun BoxScope.TextBoxEditOverlay(
     editor: TextBoxEditor,
     viewport: Viewport,
-    pageOrigin: Offset,
+    layout: DocumentLayout,
+    pageIndex: Int,
     dark: Boolean,
     onOutsideTap: (Offset) -> Unit,
 ) {
     val state = editor.state
     var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val scale = viewport.scale
-    val topLeft = viewport.docToView(Offset(pageOrigin.x + editor.rect.left, pageOrigin.y + editor.rect.top))
+    val placement = editor.placement(layout, pageIndex)
+    val scale = viewport.scale * placement.scale
+    val topLeft = viewport.docToView(placement.topLeft)
     SideEffect { state.transform = ViewTransform(scale, topLeft.x, topLeft.y) }
     RichTextCaretBlink(state)
     RichTextToolbarEffect(state) { coords }
     val outsideTap by rememberUpdatedState(onOutsideTap)
     val current by rememberUpdatedState(editor)
     val latestViewport by rememberUpdatedState(viewport)
-    val latestOrigin by rememberUpdatedState(pageOrigin)
+    val latestLayout by rememberUpdatedState(layout)
+    val latestIndex by rememberUpdatedState(pageIndex)
     Box(
         Modifier.fillMaxSize()
             .onGloballyPositioned { coords = it }
@@ -75,7 +86,7 @@ internal fun BoxScope.TextBoxEditOverlay(
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     val e = current
                     if (e.state.handleAt(down.position) != null) return@awaitEachGesture
-                    if (e.viewRect(latestViewport, latestOrigin).contains(down.position)) return@awaitEachGesture
+                    if (e.viewRect(latestViewport, latestLayout, latestIndex).contains(down.position)) return@awaitEachGesture
                     val slop = viewConfiguration.touchSlop
                     val tapped = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                         while (true) {

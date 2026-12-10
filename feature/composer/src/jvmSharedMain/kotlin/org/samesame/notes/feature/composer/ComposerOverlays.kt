@@ -72,22 +72,28 @@ private fun DrawScope.drawSelectionBox(sel: SelectionState, pageIds: List<String
     val b = sel.bounds ?: return
     val i = pageIds.indexOf(sel.pageId)
     if (i < 0 || i >= layout.pageCount) return
-    val origin = layout.pageOrigin(i)
     sel.frame?.let { f0 ->
         // One object: its own (rotated) frame with the object chrome. The live transform carries the frame while dragging.
         val m = sel.liveTransform
         val f = if (m != null) f0.transformedBy(Affine2(m.m00, m.m10, m.m20, m.m01, m.m11, m.m21)) else f0
-        val c = viewport.docToView(Offset(f.cx + origin.x, f.cy + origin.y))
-        drawObjectChrome(ObjectFrame(c.x, c.y, f.w * viewport.scale, f.h * viewport.scale, f.rotationDeg), sel.rotatable, dark)
+        // A virtually rotated page (0.5.0 phase 4.3) turns and scales the frame with the page.
+        val turn = layout.turnOrNull(i)
+        val c = viewport.docToView(layout.pageToDoc(i, Offset(f.cx, f.cy)))
+        val k = viewport.scale * (turn?.scale ?: 1f)
+        drawObjectChrome(ObjectFrame(c.x, c.y, f.w * k, f.h * k, f.rotationDeg + (turn?.degrees ?: 0)), sel.rotatable, dark)
         return
     }
-    var r = Rect(b.left + origin.x, b.top + origin.y, b.right + origin.x, b.bottom + origin.y)
+    var box = Rect(b.left, b.top, b.right, b.bottom)
     sel.liveTransform?.let { m ->
         // Moves and scales only: x' = m00 x + m20, y' = m11 y + m21 (page space), applied to the page-space box.
         val l = m.m00 * b.left + m.m20; val rr = m.m00 * b.right + m.m20
         val t = m.m11 * b.top + m.m21; val bb = m.m11 * b.bottom + m.m21
-        r = Rect(minOf(l, rr) + origin.x, minOf(t, bb) + origin.y, maxOf(l, rr) + origin.x, maxOf(t, bb) + origin.y)
+        box = Rect(minOf(l, rr), minOf(t, bb), maxOf(l, rr), maxOf(t, bb))
     }
+    // Page space to document space; on a rotated page the corners swap, so take the box around both.
+    val p1 = layout.pageToDoc(i, box.topLeft)
+    val p2 = layout.pageToDoc(i, box.bottomRight)
+    val r = Rect(minOf(p1.x, p2.x), minOf(p1.y, p2.y), maxOf(p1.x, p2.x), maxOf(p1.y, p2.y))
     val tl = viewport.docToView(r.topLeft)
     val br = viewport.docToView(r.bottomRight)
     val color = ComposerColors.selectionBox
