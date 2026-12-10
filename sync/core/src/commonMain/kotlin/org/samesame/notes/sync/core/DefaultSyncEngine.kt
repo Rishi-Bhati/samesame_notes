@@ -89,8 +89,11 @@ class DefaultSyncEngine(
         } catch (e: Exception) {
             _status.value = SyncStatus.Offline(pendingUpdates = state.outbox.size)
         }
+        println("DIAG about to launch, scope=$scope")
         eventJob = scope.launch {
+            println("DIAG collector started")
             transport.events.collect { event ->
+                println("DIAG collected $event")
                 handleVaultEvent(event)
             }
         }
@@ -420,6 +423,7 @@ class DefaultSyncEngine(
     }
 
     private suspend fun handleVaultEvent(event: VaultEvent) {
+        println("DIAG handleVaultEvent $event self=${keyStore.loadSession()?.deviceId}")
         when (event) {
             is VaultEvent.CatalogChanged -> pullAll()
             is VaultEvent.NoteChanged -> {

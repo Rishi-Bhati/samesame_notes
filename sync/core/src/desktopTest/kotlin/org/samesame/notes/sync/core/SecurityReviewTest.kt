@@ -436,13 +436,22 @@ class SecurityReviewTest {
         val historicalEntry = CatalogEntry(recordId = "n-old", title = "Before Revoke", updatedAtMs = 900L)
         server.catalog += sealedRecord(oldVaultKey, historicalEntry, seq = 1)
 
+        val stateA = InMemorySyncStateStore()
         val engineA = DefaultSyncEngine(
-            server, keysA, localA, InMemorySyncStateStore(), HlcClock("devA", { 2_000L }), { 2_000L },
+            server, keysA, localA, stateA, HlcClock("devA", { 2_000L }), { 2_000L },
             scope = backgroundScope,
         )
         engineA.start()
+        println("DIAG scheduler=$testScheduler")
+        testScheduler.runCurrent()
+        println("DIAG after runCurrent")
+        println("DIAG emitting")
         server.eventFlow.emit(VaultEvent.VaultEpochChanged(vaultEpoch = 2, revokedDeviceId = "devB", serverTimeMs = 2_000L))
+        println("DIAG emitted")
         testScheduler.advanceUntilIdle()
+        testScheduler.runCurrent()
+        println("DIAG after advance")
+        println("DIAG status=${engineA.status.value} epoch=${stateA.load().lastRotatedEpoch} session=${keysA.loadSession()} outbox=${stateA.load().outbox.size}")
 
         val rotatedVaultKey = keysA.loadVaultKey()!!
         assertThat(rotatedVaultKey).isNotEqualTo(oldVaultKey)
