@@ -435,8 +435,8 @@ private fun PasteTokenStep(
         enabled = !state.validatingToken,
         modifier = Modifier.fillMaxWidth(),
     )
-    if (state.tokenError != null) {
-        Text(state.tokenError, fontSize = cappedSp(13.5f), color = MaterialTheme.colorScheme.error)
+    state.tokenError?.let { tokenError ->
+        Text(tokenError, fontSize = cappedSp(13.5f), color = MaterialTheme.colorScheme.error)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         OutlinedButton(
@@ -584,8 +584,8 @@ private fun ChooseAddressStep(
                         Text("Address: https://$preview", fontSize = cappedSp(13.5f), color = colors.textSecondary)
                     }
                 }
-                if (state.zonesError != null) {
-                    Text(state.zonesError, fontSize = cappedSp(13.5f), color = MaterialTheme.colorScheme.error)
+                state.zonesError?.let { zonesError ->
+                    Text(zonesError, fontSize = cappedSp(13.5f), color = MaterialTheme.colorScheme.error)
                 }
             }
         }
