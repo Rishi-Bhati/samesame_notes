@@ -18,6 +18,11 @@ import type {
   PairCodeCreateResponse,
   PairCompleteRequest,
   PairCompleteResponse,
+  PairSessionApproveRequest,
+  PairSessionApproveResponse,
+  PairSessionCreateRequest,
+  PairSessionCreateResponse,
+  PairSessionPollResponse,
   Platform,
   QuotaResponse,
   VaultCatalogChangedEvent,
@@ -98,6 +103,29 @@ export class VaultDO extends DurableObject<Env> {
         created_by_device_id TEXT NOT NULL,
         expires_at INTEGER NOT NULL,
         used_at INTEGER
+      );
+
+      CREATE TABLE IF NOT EXISTS pairing_sessions (
+        session_id TEXT PRIMARY KEY,
+        poll_token_hash TEXT NOT NULL,
+        browser_public_key TEXT NOT NULL,
+        device_name TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        status TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        phone_public_key TEXT,
+        encrypted_vault_key TEXT,
+        vault_key_nonce TEXT,
+        approved_by_device_id TEXT,
+        approved_at INTEGER,
+        issued_account_id TEXT,
+        issued_device_id TEXT,
+        issued_device_token TEXT,
+        issued_refresh_token TEXT,
+        issued_token_expires_at INTEGER,
+        issued_vault_epoch INTEGER,
+        claimed_at INTEGER
       );
 
       CREATE TABLE IF NOT EXISTS catalog_records (
@@ -366,6 +394,13 @@ export class VaultDO extends DurableObject<Env> {
     if (method === "POST" && path === "/internal/pair/complete") {
       return this.handlePairComplete(request);
     }
+    if (method === "POST" && path === "/internal/pair/session") {
+      return this.handlePairSessionCreate(request);
+    }
+    const pairPollMatch = path.match(/^\/internal\/pair\/session\/([^/]+)$/);
+    if (method === "GET" && pairPollMatch) {
+      return this.handlePairSessionPoll(request, decodeURIComponent(pairPollMatch[1]));
+    }
     if (method === "POST" && path === "/internal/auth/refresh") {
       return this.handleAuthRefresh(request);
     }
@@ -384,6 +419,10 @@ export class VaultDO extends DurableObject<Env> {
     }
     if (method === "POST" && path === "/internal/pair/code") {
       return this.handlePairCodeCreate(request, auth);
+    }
+    const pairApproveMatch = path.match(/^\/internal\/pair\/session\/([^/]+)\/approve$/);
+    if (method === "POST" && pairApproveMatch) {
+      return this.handlePairSessionApprove(request, auth, decodeURIComponent(pairApproveMatch[1]));
     }
     if (method === "GET" && path === "/internal/devices") {
       return this.handleListDevices();
@@ -616,6 +655,296 @@ export class VaultDO extends DurableObject<Env> {
       serverTime: now,
     };
     return jsonResponse(resp, 201);
+  }
+
+  private async handlePairSessionCreate(request: Request): Promise<Response> {
+    const maxAttempts = parsePositiveInt(this.env.RATE_LIMIT_MAX_PAIR, DEFAULT_RATE_LIMIT_MAX_PAIR);
+    const rateLimited = this.checkRateLimit(`pair_session_create:${extractClientIp(request)}`, maxAttempts);
+    if (rateLimited) return rateLimited;
+
+    let body: PairSessionCreateRequest;
+    try {
+      body = (await request.json()) as PairSessionCreateRequest;
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+    if (
+      !body.browserPublicKey ||
+      body.browserPublicKey.length < 32 ||
+      !body.deviceName ||
+      !VALID_PLATFORMS.has(body.platform)
+    ) {
+      return errorResponse(400, "INVALID_REQUEST", "browserPublicKey, deviceName, and valid platform are required");
+    }
+
+    const ttl = Math.min(Math.max(Number(body.ttlSeconds ?? 300), 30), 600);
+    const sessionId = randomId("ps");
+    const pollToken = randomToken(32);
+    const pollTokenHash = await sha256Hex(pollToken);
+    const now = Date.now();
+    const expiresAt = now + ttl * 1000;
+
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM pairing_sessions WHERE expires_at < ? AND status != 'claimed'", now - 60_000);
+      this.sql.exec(
+        `INSERT INTO pairing_sessions (
+           session_id, poll_token_hash, browser_public_key, device_name, platform, status, expires_at, created_at
+         ) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`,
+        sessionId,
+        pollTokenHash,
+        body.browserPublicKey,
+        body.deviceName.slice(0, 120),
+        body.platform,
+        expiresAt,
+        now
+      );
+    });
+
+    const resp: PairSessionCreateResponse = {
+      sessionId,
+      pollToken,
+      expiresAt,
+      serverTime: now,
+    };
+    return jsonResponse(resp, 201);
+  }
+
+  private async handlePairSessionApprove(
+    request: Request,
+    auth: VerifiedDevice,
+    sessionId: string
+  ): Promise<Response> {
+    const rateLimited = this.checkRateLimit(`pair_session_approve:${auth.deviceId}`, 20);
+    if (rateLimited) return rateLimited;
+
+    if (!this.env.TOKEN_SECRET?.trim()) {
+      return errorResponse(503, "SERVER_MISCONFIGURED", "Server TOKEN_SECRET is not configured");
+    }
+
+    let body: PairSessionApproveRequest;
+    try {
+      body = (await request.json()) as PairSessionApproveRequest;
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+    if (
+      !body.phonePublicKey ||
+      body.phonePublicKey.length < 32 ||
+      !body.encryptedVaultKey ||
+      body.encryptedVaultKey.length < 16 ||
+      !body.vaultKeyNonce ||
+      body.vaultKeyNonce.length < 12
+    ) {
+      return errorResponse(
+        400,
+        "INVALID_REQUEST",
+        "phonePublicKey, encryptedVaultKey, and vaultKeyNonce are required"
+      );
+    }
+
+    const now = Date.now();
+    const deviceId = randomId("dev");
+    const refreshToken = randomToken(32);
+    const refreshTokenHash = await sha256Hex(refreshToken);
+    const vaultEpoch = this.getVaultEpoch();
+    const { deviceToken, expiresAt: tokenExpiresAt } = await this.issueDeviceToken(
+      auth.accountId,
+      deviceId,
+      vaultEpoch,
+      now
+    );
+
+    let err: Response | null = null;
+    let targetDeviceName = "";
+    let targetPlatform: Platform = "web";
+
+    this.ctx.storage.transactionSync(() => {
+      const rows = this.sql
+        .exec<{
+          browser_public_key: string;
+          device_name: string;
+          platform: string;
+          status: string;
+          expires_at: number;
+        }>(
+          "SELECT browser_public_key, device_name, platform, status, expires_at FROM pairing_sessions WHERE session_id = ?",
+          sessionId
+        )
+        .toArray();
+      if (rows.length === 0) {
+        err = errorResponse(404, "PAIR_SESSION_NOT_FOUND", "Pairing session not found");
+        return;
+      }
+      const row = rows[0];
+      if (row.expires_at < now) {
+        this.sql.exec("UPDATE pairing_sessions SET status = 'expired' WHERE session_id = ?", sessionId);
+        err = errorResponse(410, "PAIR_SESSION_EXPIRED", "Pairing session expired");
+        return;
+      }
+      if (row.status !== "pending") {
+        err = errorResponse(409, "PAIR_SESSION_NOT_PENDING", `Pairing session is already ${row.status}`);
+        return;
+      }
+
+      targetDeviceName = row.device_name;
+      targetPlatform = row.platform as Platform;
+
+      this.sql.exec(
+        `INSERT INTO devices (device_id, device_name, platform, public_key, refresh_token_hash, created_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        deviceId,
+        row.device_name,
+        row.platform,
+        row.browser_public_key,
+        refreshTokenHash,
+        now,
+        now
+      );
+
+      this.sql.exec(
+        `UPDATE pairing_sessions
+         SET status = 'approved',
+             phone_public_key = ?,
+             encrypted_vault_key = ?,
+             vault_key_nonce = ?,
+             approved_by_device_id = ?,
+             approved_at = ?,
+             issued_account_id = ?,
+             issued_device_id = ?,
+             issued_device_token = ?,
+             issued_refresh_token = ?,
+             issued_token_expires_at = ?,
+             issued_vault_epoch = ?
+         WHERE session_id = ?`,
+        body.phonePublicKey,
+        body.encryptedVaultKey,
+        body.vaultKeyNonce,
+        auth.deviceId,
+        now,
+        auth.accountId,
+        deviceId,
+        deviceToken,
+        refreshToken,
+        tokenExpiresAt,
+        vaultEpoch,
+        sessionId
+      );
+    });
+
+    if (err) return err;
+
+    const resp: PairSessionApproveResponse = {
+      ok: true,
+      sessionId,
+      deviceId,
+      deviceName: targetDeviceName,
+      platform: targetPlatform,
+      approvedAt: now,
+    };
+    return jsonResponse(resp, 200);
+  }
+
+  private async handlePairSessionPoll(request: Request, sessionId: string): Promise<Response> {
+    const pollToken = request.headers.get("X-Pairing-Poll-Token")?.trim();
+    if (!pollToken) {
+      return errorResponse(401, "UNAUTHORIZED", "Missing X-Pairing-Poll-Token header");
+    }
+    const pollTokenHash = await sha256Hex(pollToken);
+    const now = Date.now();
+
+    let resp: PairSessionPollResponse | null = null;
+    let err: Response | null = null;
+
+    this.ctx.storage.transactionSync(() => {
+      const rows = this.sql
+        .exec<{
+          poll_token_hash: string;
+          status: string;
+          expires_at: number;
+          phone_public_key: string | null;
+          encrypted_vault_key: string | null;
+          vault_key_nonce: string | null;
+          issued_account_id: string | null;
+          issued_device_id: string | null;
+          issued_device_token: string | null;
+          issued_refresh_token: string | null;
+          issued_token_expires_at: number | null;
+          issued_vault_epoch: number | null;
+        }>(
+          `SELECT poll_token_hash, status, expires_at, phone_public_key, encrypted_vault_key, vault_key_nonce,
+                  issued_account_id, issued_device_id, issued_device_token, issued_refresh_token,
+                  issued_token_expires_at, issued_vault_epoch
+           FROM pairing_sessions WHERE session_id = ?`,
+          sessionId
+        )
+        .toArray();
+      if (rows.length === 0) {
+        err = errorResponse(404, "PAIR_SESSION_NOT_FOUND", "Pairing session not found");
+        return;
+      }
+      const row = rows[0];
+      if (!timingSafeEqual(pollTokenHash, row.poll_token_hash)) {
+        err = errorResponse(401, "INVALID_POLL_TOKEN", "Invalid pairing poll token");
+        return;
+      }
+      if (row.status === "claimed") {
+        resp = {
+          sessionId,
+          status: "claimed",
+          expiresAt: row.expires_at,
+        };
+        return;
+      }
+      if (row.expires_at < now && row.status === "pending") {
+        this.sql.exec("UPDATE pairing_sessions SET status = 'expired' WHERE session_id = ?", sessionId);
+        resp = {
+          sessionId,
+          status: "expired",
+          expiresAt: row.expires_at,
+        };
+        return;
+      }
+      if (row.status === "pending" || row.status === "expired") {
+        resp = {
+          sessionId,
+          status: row.status,
+          expiresAt: row.expires_at,
+        };
+        return;
+      }
+
+      // Approved: deliver opaque encrypted vault key + issued session tokens once, then wipe secrets.
+      resp = {
+        sessionId,
+        status: "approved",
+        expiresAt: row.expires_at,
+        phonePublicKey: row.phone_public_key ?? undefined,
+        encryptedVaultKey: row.encrypted_vault_key ?? undefined,
+        vaultKeyNonce: row.vault_key_nonce ?? undefined,
+        accountId: row.issued_account_id ?? undefined,
+        deviceId: row.issued_device_id ?? undefined,
+        deviceToken: row.issued_device_token ?? undefined,
+        refreshToken: row.issued_refresh_token ?? undefined,
+        tokenExpiresAt: row.issued_token_expires_at ?? undefined,
+        vaultEpoch: row.issued_vault_epoch ?? undefined,
+        serverTime: now,
+      };
+      this.sql.exec(
+        `UPDATE pairing_sessions
+         SET status = 'claimed',
+             claimed_at = ?,
+             encrypted_vault_key = NULL,
+             vault_key_nonce = NULL,
+             issued_device_token = NULL,
+             issued_refresh_token = NULL
+         WHERE session_id = ?`,
+        now,
+        sessionId
+      );
+    });
+
+    if (err) return err;
+    return jsonResponse(resp!, 200);
   }
 
   private async handleAuthRefresh(request: Request): Promise<Response> {

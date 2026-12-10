@@ -1,0 +1,327 @@
+@file:OptIn(ExperimentalWasmJsInterop::class)
+
+package org.samesame.notes.web.app
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import org.samesame.notes.sync.api.AuthSession
+import org.samesame.notes.sync.cloud.SameSameCloudTransport
+import org.samesame.notes.sync.core.pairing.BrowserPairingClient
+import org.samesame.notes.sync.core.pairing.BrowserPairingOutcome
+import org.samesame.notes.sync.core.pairing.BrowserPasskeyPrfUnlock
+import org.samesame.notes.sync.core.pairing.PendingBrowserPairing
+import org.samesame.notes.sync.core.storage.BrowserIndexedDbKeyStore
+import kotlin.js.ExperimentalWasmJsInterop
+
+private fun browserOrigin(): String = js("globalThis.location ? globalThis.location.origin : 'https://notes.rishibhati.in'")
+private fun browserHostname(): String = js("globalThis.location ? globalThis.location.hostname : 'notes.rishibhati.in'")
+private fun browserUserAgent(): String = js("globalThis.navigator ? globalThis.navigator.userAgent : 'Web Browser'")
+
+private sealed interface PairingUiState {
+    data object Idle : PairingUiState
+    data class ShowingQr(val pending: PendingBrowserPairing, val matrix: QrMatrix) : PairingUiState
+    data class Paired(val session: AuthSession, val passkeyEnrolled: Boolean) : PairingUiState
+    data class Error(val message: String) : PairingUiState
+}
+
+/**
+ * Minimal browser pairing screen (C6S): generates an ephemeral ECDH P-256 QR code, polls the relay until the
+ * phone approves, persists the vault key wrapped in IndexedDB when "Remember this browser" is checked, and
+ * optionally enrolls/unlocks with a WebAuthn PRF passkey where supported.
+ */
+@Composable
+fun PairingScreen(
+    keyStore: BrowserIndexedDbKeyStore,
+    passkeyUnlock: BrowserPasskeyPrfUnlock,
+    onClose: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var serverUrl by remember { mutableStateOf(browserOrigin().ifBlank { "https://notes.rishibhati.in" }) }
+    var accountId by remember { mutableStateOf("default") }
+    var rememberBrowser by remember { mutableStateOf(keyStore.rememberBrowser) }
+    var passkeySupported by remember { mutableStateOf(false) }
+    var hasPasskey by remember { mutableStateOf(false) }
+    var uiState by remember { mutableStateOf<PairingUiState>(PairingUiState.Idle) }
+    var pollJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(Unit) {
+        passkeySupported = passkeyUnlock.isSupported()
+        hasPasskey = passkeyUnlock.hasEnrollment()
+        val existingSession = keyStore.loadSession()
+        val existingKey = keyStore.loadVaultKey()
+        if (existingSession != null && existingKey != null) {
+            uiState = PairingUiState.Paired(existingSession, hasPasskey)
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(
+            Modifier
+                .widthIn(max = 480.dp)
+                .fillMaxWidth()
+                .background(Color.White, RoundedCornerShape(16.dp))
+                .border(1.dp, Color(0xFFE3E3E3), RoundedCornerShape(16.dp))
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Pair this browser",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF1B1B1B),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(onClick = {
+                    pollJob?.cancel()
+                    onClose()
+                }) { Text("Close", fontSize = 12.sp) }
+            }
+
+            Text(
+                "On your phone, open Settings > Sync > Add device and scan this QR code. Your vault key is " +
+                    "encrypted end-to-end to this browser's ephemeral key.",
+                fontSize = 13.sp,
+                color = Color(0xFF5A5A5A),
+            )
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = rememberBrowser,
+                    onCheckedChange = { checked ->
+                        rememberBrowser = checked
+                        scope.launch { keyStore.setRememberBrowser(checked) }
+                    },
+                )
+                Text(
+                    "Remember this browser (wrapped in IndexedDB)",
+                    fontSize = 13.sp,
+                    color = Color(0xFF1B1B1B),
+                )
+            }
+
+            if (passkeySupported && hasPasskey && uiState !is PairingUiState.Paired) {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            runCatching {
+                                val unlocked = passkeyUnlock.unlock()
+                                val session = keyStore.loadSession()
+                                if (unlocked != null) {
+                                    keyStore.saveVaultKey(unlocked)
+                                    if (session != null) {
+                                        uiState = PairingUiState.Paired(session, passkeyEnrolled = true)
+                                    } else {
+                                        uiState = PairingUiState.Error("Vault key unlocked via passkey, but no saved session was found.")
+                                    }
+                                }
+                            }.onFailure { err ->
+                                uiState = PairingUiState.Error(err.message ?: "Passkey unlock failed")
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B1B1B)),
+                    shape = RoundedCornerShape(20.dp),
+                ) {
+                    Text("Unlock with Passkey", fontSize = 13.sp)
+                }
+            }
+
+            when (val state = uiState) {
+                is PairingUiState.Idle, is PairingUiState.Error -> {
+                    if (state is PairingUiState.Error) {
+                        Text(state.message, fontSize = 12.sp, color = Color(0xFFB3261E))
+                    }
+                    OutlinedTextField(
+                        value = serverUrl,
+                        onValueChange = { serverUrl = it },
+                        label = { Text("Cloud server URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = accountId,
+                        onValueChange = { accountId = it },
+                        label = { Text("Account ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = {
+                            pollJob?.cancel()
+                            pollJob = scope.launch {
+                                try {
+                                    keyStore.setRememberBrowser(rememberBrowser)
+                                    val transport = SameSameCloudTransport(
+                                        serverUrl = serverUrl.trim(),
+                                        keyStore = keyStore,
+                                        defaultAccountId = accountId.trim().ifEmpty { "default" },
+                                    )
+                                    val client = BrowserPairingClient(transport, keyStore)
+                                    val deviceName = browserUserAgent().take(60).ifBlank { "SameSame Web" }
+                                    val pending = client.startPairing(
+                                        serverUrl = serverUrl.trim(),
+                                        accountId = accountId.trim().ifEmpty { "default" },
+                                        deviceName = deviceName,
+                                    )
+                                    val matrix = QrCodeEncoder.encode(pending.qrUri)
+                                    uiState = PairingUiState.ShowingQr(pending, matrix)
+
+                                    when (val outcome = client.awaitCompletion(pending)) {
+                                        is BrowserPairingOutcome.Paired -> {
+                                            uiState = PairingUiState.Paired(outcome.session, hasPasskey)
+                                        }
+                                        BrowserPairingOutcome.Expired -> {
+                                            uiState = PairingUiState.Error("Pairing code expired. Generate a new QR code.")
+                                        }
+                                        BrowserPairingOutcome.AlreadyClaimed -> {
+                                            uiState = PairingUiState.Error("Pairing session was already claimed.")
+                                        }
+                                        BrowserPairingOutcome.Pending -> Unit
+                                    }
+                                } catch (e: Exception) {
+                                    uiState = PairingUiState.Error(e.message ?: "Failed to start pairing")
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B1B1B)),
+                        shape = RoundedCornerShape(20.dp),
+                    ) {
+                        Text("Show pairing QR", fontSize = 13.sp)
+                    }
+                }
+
+                is PairingUiState.ShowingQr -> {
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        QrCodeCanvas(state.matrix, Modifier.size(220.dp))
+                        Text("Waiting for phone approval...", fontSize = 13.sp, color = Color(0xFF5A5A5A))
+                        Text(
+                            state.pending.qrUri,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = Color(0xFF7A7A7A),
+                        )
+                        OutlinedButton(onClick = {
+                            pollJob?.cancel()
+                            uiState = PairingUiState.Idle
+                        }) { Text("Cancel", fontSize = 12.sp) }
+                    }
+                }
+
+                is PairingUiState.Paired -> {
+                    Text(
+                        "Paired as ${state.session.deviceId} on ${state.session.serverUrl}",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFF1E6B3A),
+                    )
+                    if (passkeySupported && !state.passkeyEnrolled) {
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                runCatching {
+                                    val vaultKey = keyStore.loadVaultKey()
+                                        ?: error("Vault key is not loaded")
+                                    passkeyUnlock.enroll(
+                                        vaultKey = vaultKey,
+                                        rpId = browserHostname().ifBlank { "localhost" },
+                                        userName = state.session.accountId,
+                                    )
+                                    hasPasskey = true
+                                    uiState = state.copy(passkeyEnrolled = true)
+                                }.onFailure { err ->
+                                    uiState = PairingUiState.Error(err.message ?: "Passkey enrollment failed")
+                                }
+                            }
+                        }) {
+                            Text("Enable Passkey unlock (PRF)", fontSize = 13.sp)
+                        }
+                    } else if (state.passkeyEnrolled) {
+                        Text("Passkey PRF unlock is enabled.", fontSize = 12.sp, color = Color(0xFF5A5A5A))
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedButton(onClick = {
+                        scope.launch {
+                            keyStore.clearVaultKey()
+                            keyStore.clearSession()
+                            passkeyUnlock.clear()
+                            hasPasskey = false
+                            uiState = PairingUiState.Idle
+                        }
+                    }) {
+                        Text("Unpair this browser", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QrCodeCanvas(matrix: QrMatrix, modifier: Modifier = Modifier) {
+    Canvas(modifier.background(Color.White).border(1.dp, Color(0xFFE3E3E3)).padding(12.dp)) {
+        val quiet = 2
+        val total = matrix.size + quiet * 2
+        val cell = minOf(size.width, size.height) / total
+        val xOff = (size.width - cell * total) / 2f
+        val yOff = (size.height - cell * total) / 2f
+        for (y in 0 until matrix.size) {
+            for (x in 0 until matrix.size) {
+                if (matrix[x, y]) {
+                    drawRect(
+                        color = Color.Black,
+                        topLeft = Offset(xOff + (x + quiet) * cell, yOff + (y + quiet) * cell),
+                        size = Size(cell + 0.5f, cell + 0.5f),
+                    )
+                }
+            }
+        }
+    }
+}

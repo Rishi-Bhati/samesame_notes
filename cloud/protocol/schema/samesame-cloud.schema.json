@@ -16,6 +16,10 @@
       "type": "string",
       "enum": ["view", "edit"]
     },
+    "PairSessionStatus": {
+      "type": "string",
+      "enum": ["pending", "approved", "expired", "claimed"]
+    },
     "HealthResponse": {
       "type": "object",
       "additionalProperties": false,
@@ -90,6 +94,71 @@
         "deviceToken": { "type": "string" },
         "refreshToken": { "type": "string" },
         "expiresAt": { "type": "integer" },
+        "vaultEpoch": { "type": "integer", "minimum": 1 },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "PairSessionCreateRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["browserPublicKey", "deviceName", "platform"],
+      "properties": {
+        "browserPublicKey": { "type": "string", "minLength": 32, "description": "Base64url uncompressed ECDH P-256 public key" },
+        "deviceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "platform": { "$ref": "#/$defs/Platform" },
+        "ttlSeconds": { "type": "integer", "minimum": 30, "maximum": 600 }
+      }
+    },
+    "PairSessionCreateResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "pollToken", "expiresAt", "serverTime"],
+      "properties": {
+        "sessionId": { "type": "string" },
+        "pollToken": { "type": "string" },
+        "expiresAt": { "type": "integer" },
+        "serverTime": { "type": "integer" }
+      }
+    },
+    "PairSessionApproveRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["phonePublicKey", "encryptedVaultKey", "vaultKeyNonce"],
+      "properties": {
+        "phonePublicKey": { "type": "string", "minLength": 32, "description": "Base64url uncompressed ephemeral ECDH P-256 public key" },
+        "encryptedVaultKey": { "type": "string", "minLength": 16, "description": "Base64url AES-256-GCM ciphertext of the 32-byte vault key" },
+        "vaultKeyNonce": { "type": "string", "minLength": 12, "description": "Base64url 12-byte AES-GCM IV" }
+      }
+    },
+    "PairSessionApproveResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "sessionId", "deviceId", "deviceName", "platform", "approvedAt"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "sessionId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "platform": { "$ref": "#/$defs/Platform" },
+        "approvedAt": { "type": "integer" }
+      }
+    },
+    "PairSessionPollResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "status", "expiresAt"],
+      "properties": {
+        "sessionId": { "type": "string" },
+        "status": { "$ref": "#/$defs/PairSessionStatus" },
+        "expiresAt": { "type": "integer" },
+        "phonePublicKey": { "type": "string" },
+        "encryptedVaultKey": { "type": "string" },
+        "vaultKeyNonce": { "type": "string" },
+        "accountId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "deviceToken": { "type": "string" },
+        "refreshToken": { "type": "string" },
+        "tokenExpiresAt": { "type": "integer" },
         "vaultEpoch": { "type": "integer", "minimum": 1 },
         "serverTime": { "type": "integer" }
       }

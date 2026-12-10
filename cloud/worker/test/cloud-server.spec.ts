@@ -14,6 +14,9 @@ import type {
   NoteUpdatePushResponse,
   PairCodeCreateResponse,
   PairCompleteResponse,
+  PairSessionApproveResponse,
+  PairSessionCreateResponse,
+  PairSessionPollResponse,
   QuotaResponse,
   RoomServerMessage,
   ShareCreateResponse,
@@ -766,5 +769,111 @@ describe("SameSame Cloud Production Server", () => {
     expect(bytes.byteLength).toBe(3072);
     expect(bytes[0]).toBe(0x5a);
     expect(bytes[2048]).toBe(0xc3);
+  });
+
+  it("relays encrypted browser pairing session (create, poll pending, phone approve, one-time claim)", async () => {
+    const acct = uniqueAccount("bpair");
+    const phone = await bootstrapDevice(acct, "Phone Owner", "10.0.8.1");
+
+    // 1. Browser creates ephemeral pairing session
+    const browserPub = "B".repeat(87);
+    const createRes = await SELF.fetch("https://samesame.test/api/pair/session", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Account-Id": acct,
+        "CF-Connecting-IP": "10.0.8.2",
+      },
+      body: JSON.stringify({
+        browserPublicKey: browserPub,
+        deviceName: "Firefox on Linux",
+        platform: "web",
+        ttlSeconds: 300,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as PairSessionCreateResponse;
+    expect(created.sessionId).toMatch(/^ps_/);
+    expect(created.pollToken.length).toBeGreaterThanOrEqual(32);
+
+    // 2. Polling without or with wrong poll token is rejected
+    const badPoll = await SELF.fetch(`https://samesame.test/api/pair/session/${created.sessionId}`, {
+      headers: { "X-Account-Id": acct, "X-Pairing-Poll-Token": "wrong-token" },
+    });
+    expect(badPoll.status).toBe(401);
+
+    // 3. Valid poll before phone approval returns pending
+    const pendingRes = await SELF.fetch(`https://samesame.test/api/pair/session/${created.sessionId}`, {
+      headers: { "X-Account-Id": acct, "X-Pairing-Poll-Token": created.pollToken },
+    });
+    expect(pendingRes.status).toBe(200);
+    const pending = (await pendingRes.json()) as PairSessionPollResponse;
+    expect(pending.status).toBe("pending");
+    expect(pending.encryptedVaultKey).toBeUndefined();
+
+    // 4. Unauthenticated approve is rejected
+    const unauthApprove = await SELF.fetch(`https://samesame.test/api/pair/session/${created.sessionId}/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Account-Id": acct },
+      body: JSON.stringify({
+        phonePublicKey: "P".repeat(87),
+        encryptedVaultKey: "ciphertext-base64url-value",
+        vaultKeyNonce: "nonce-base64url",
+      }),
+    });
+    expect(unauthApprove.status).toBe(401);
+
+    // 5. Authenticated phone approves with opaque ciphertext
+    const phonePub = "P".repeat(87);
+    const approveRes = await SELF.fetch(`https://samesame.test/api/pair/session/${created.sessionId}/approve`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${phone.deviceToken}`,
+        "X-Account-Id": acct,
+      },
+      body: JSON.stringify({
+        phonePublicKey: phonePub,
+        encryptedVaultKey: "opaque-aead-ciphertext-blob",
+        vaultKeyNonce: "1234567890123456",
+      }),
+    });
+    expect(approveRes.status).toBe(200);
+    const approved = (await approveRes.json()) as PairSessionApproveResponse;
+    expect(approved.ok).toBe(true);
+    expect(approved.deviceName).toBe("Firefox on Linux");
+    expect(approved.platform).toBe("web");
+
+    // 6. Browser polls and receives encrypted vault key + issued session tokens once
+    const claimRes = await SELF.fetch(`https://samesame.test/api/pair/session/${created.sessionId}`, {
+      headers: { "X-Account-Id": acct, "X-Pairing-Poll-Token": created.pollToken },
+    });
+    expect(claimRes.status).toBe(200);
+    const claimed = (await claimRes.json()) as PairSessionPollResponse;
+    expect(claimed.status).toBe("approved");
+    expect(claimed.phonePublicKey).toBe(phonePub);
+    expect(claimed.encryptedVaultKey).toBe("opaque-aead-ciphertext-blob");
+    expect(claimed.vaultKeyNonce).toBe("1234567890123456");
+    expect(claimed.deviceId).toBe(approved.deviceId);
+    expect(claimed.deviceToken).toBeTruthy();
+    expect(claimed.refreshToken).toBeTruthy();
+
+    // 7. Second poll sees claimed and no secrets
+    const secondPoll = await SELF.fetch(`https://samesame.test/api/pair/session/${created.sessionId}`, {
+      headers: { "X-Account-Id": acct, "X-Pairing-Poll-Token": created.pollToken },
+    });
+    expect(secondPoll.status).toBe(200);
+    const secondBody = (await secondPoll.json()) as PairSessionPollResponse;
+    expect(secondBody.status).toBe("claimed");
+    expect(secondBody.encryptedVaultKey).toBeUndefined();
+    expect(secondBody.deviceToken).toBeUndefined();
+
+    // 8. Issued browser device token works against authenticated VaultDO routes
+    const devicesRes = await SELF.fetch("https://samesame.test/api/devices", {
+      headers: { Authorization: `Bearer ${claimed.deviceToken}`, "X-Account-Id": acct },
+    });
+    expect(devicesRes.status).toBe(200);
+    const devices = (await devicesRes.json()) as DeviceListResponse;
+    expect(devices.devices.some((d) => d.deviceId === approved.deviceId && d.platform === "web")).toBe(true);
   });
 });

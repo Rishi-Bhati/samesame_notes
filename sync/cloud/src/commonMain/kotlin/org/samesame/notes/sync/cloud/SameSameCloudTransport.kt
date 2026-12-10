@@ -62,6 +62,12 @@ import org.samesam.notes.cloud.protocol.PairCodeCreateRequest
 import org.samesam.notes.cloud.protocol.PairCodeCreateResponse
 import org.samesam.notes.cloud.protocol.PairCompleteRequest
 import org.samesam.notes.cloud.protocol.PairCompleteResponse
+import org.samesam.notes.cloud.protocol.PairSessionApproveRequest
+import org.samesam.notes.cloud.protocol.PairSessionApproveResponse
+import org.samesam.notes.cloud.protocol.PairSessionCreateRequest
+import org.samesam.notes.cloud.protocol.PairSessionCreateResponse
+import org.samesam.notes.cloud.protocol.PairSessionPollResponse
+import org.samesam.notes.cloud.protocol.PairSessionStatus
 import org.samesam.notes.cloud.protocol.Platform
 import org.samesam.notes.cloud.protocol.SnapshotUploadRequest
 import org.samesam.notes.cloud.protocol.SnapshotUploadResponse
@@ -79,6 +85,10 @@ import org.samesam.notes.cloud.protocol.VaultNotePushAck
 import org.samesam.notes.cloud.protocol.VaultServerError
 import org.samesame.notes.sync.api.AuthSession
 import org.samesame.notes.sync.api.BlobUploadResult
+import org.samesame.notes.sync.api.BrowserPairingApproval
+import org.samesame.notes.sync.api.BrowserPairingPollResult
+import org.samesame.notes.sync.api.BrowserPairingSession
+import org.samesame.notes.sync.api.BrowserPairingStatus
 import org.samesame.notes.sync.api.CatalogPullResult
 import org.samesame.notes.sync.api.CatalogPushResult
 import org.samesame.notes.sync.api.CatalogRecordRemote
@@ -240,6 +250,111 @@ class SameSameCloudTransport(
         )
         val res: PairCompleteResponse = postJson("/api/pair/complete", req, PairCompleteRequest.serializer(), PairCompleteResponse.serializer(), authenticated = false)
         return saveSessionFromPair(res)
+    }
+
+    override suspend fun createPairingSession(
+        browserPublicKey: String,
+        deviceName: String,
+        platform: SyncPlatform,
+        ttlSeconds: Long,
+    ): BrowserPairingSession {
+        val req = PairSessionCreateRequest(
+            browserPublicKey = browserPublicKey,
+            deviceName = deviceName,
+            platform = platform.toWire(),
+            ttlSeconds = ttlSeconds,
+        )
+        val res = postJson(
+            "/api/pair/session",
+            req,
+            PairSessionCreateRequest.serializer(),
+            PairSessionCreateResponse.serializer(),
+            authenticated = false,
+        )
+        return BrowserPairingSession(
+            sessionId = res.sessionId,
+            pollToken = res.pollToken,
+            expiresAtMs = res.expiresAt,
+        )
+    }
+
+    override suspend fun pollPairingSession(
+        sessionId: String,
+        pollToken: String,
+    ): BrowserPairingPollResult {
+        val response = executeHttp(authenticated = false) { session ->
+            httpClient.get("$baseUrl/api/pair/session/${sessionId.encodeURLPathPart()}") {
+                applyHeaders(session, authenticated = false)
+                header("X-Pairing-Poll-Token", pollToken)
+            }
+        }
+        val text = response.bodyAsText()
+        if (!response.status.isSuccess()) {
+            throw parseHttpError(response.status.value, text)
+        }
+        val res = json.decodeFromString(PairSessionPollResponse.serializer(), text)
+        val authSession = if (
+            res.status == PairSessionStatus.APPROVED &&
+            res.accountId != null &&
+            res.deviceId != null &&
+            res.deviceToken != null &&
+            res.refreshToken != null &&
+            res.tokenExpiresAt != null &&
+            res.vaultEpoch != null
+        ) {
+            AuthSession(
+                serverUrl = baseUrl,
+                accountId = res.accountId,
+                deviceId = res.deviceId,
+                deviceToken = res.deviceToken,
+                refreshToken = res.refreshToken,
+                expiresAtMs = res.tokenExpiresAt,
+                vaultEpoch = res.vaultEpoch,
+            )
+        } else {
+            null
+        }
+        return BrowserPairingPollResult(
+            sessionId = res.sessionId,
+            status = when (res.status) {
+                PairSessionStatus.PENDING -> BrowserPairingStatus.PENDING
+                PairSessionStatus.APPROVED -> BrowserPairingStatus.APPROVED
+                PairSessionStatus.EXPIRED -> BrowserPairingStatus.EXPIRED
+                PairSessionStatus.CLAIMED -> BrowserPairingStatus.CLAIMED
+            },
+            expiresAtMs = res.expiresAt,
+            phonePublicKey = res.phonePublicKey,
+            encryptedVaultKey = res.encryptedVaultKey,
+            vaultKeyNonce = res.vaultKeyNonce,
+            session = authSession,
+        )
+    }
+
+    override suspend fun approvePairingSession(
+        sessionId: String,
+        phonePublicKey: String,
+        encryptedVaultKey: String,
+        vaultKeyNonce: String,
+    ): BrowserPairingApproval {
+        val req = PairSessionApproveRequest(
+            phonePublicKey = phonePublicKey,
+            encryptedVaultKey = encryptedVaultKey,
+            vaultKeyNonce = vaultKeyNonce,
+        )
+        val res = postJson(
+            "/api/pair/session/${sessionId.encodeURLPathPart()}/approve",
+            req,
+            PairSessionApproveRequest.serializer(),
+            PairSessionApproveResponse.serializer(),
+            authenticated = true,
+        )
+        return BrowserPairingApproval(
+            sessionId = res.sessionId,
+            deviceId = res.deviceId,
+            deviceName = res.deviceName,
+            platform = res.platform.toDomain(),
+            approvedAtMs = res.approvedAt,
+        )
     }
 
     override suspend fun refreshSession(): AuthSession {

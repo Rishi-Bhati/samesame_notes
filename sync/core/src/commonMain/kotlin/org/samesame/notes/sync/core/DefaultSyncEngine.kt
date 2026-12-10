@@ -591,7 +591,7 @@ class DefaultSyncEngine(
         return freshKey to true
     }
 
-    private fun createCatalogOutboxItem(vaultKey: ByteArray, entry: CatalogEntry): OutboxItem.CatalogPush {
+    private suspend fun createCatalogOutboxItem(vaultKey: ByteArray, entry: CatalogEntry): OutboxItem.CatalogPush {
         val catalogKey = SyncCrypto.deriveCatalogKey(vaultKey)
         val encoded = json.encodeToString(CatalogEntry.serializer(), entry)
         val encrypted = SyncCrypto.encryptJsonString(catalogKey, encoded, aad = entry.recordId)
