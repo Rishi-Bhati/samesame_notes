@@ -1,0 +1,134 @@
+import java.io.File
+import java.util.Locale
+import org.gradle.api.tasks.Copy
+import org.gradle.api.tasks.Exec
+
+plugins {
+    alias(libs.plugins.samesame.kmp.library)
+    alias(libs.plugins.samesame.kmp.web)
+    alias(libs.plugins.kotlin.serialization)
+}
+
+// Loro text-CRDT implementation behind sync:text-crdt-api:
+// - Android + JVM: thin Rust JNI facade (native/ss_text_crdt over loro 1.20)
+// - wasmJs: loro-crdt npm Wasm package (1.20.0, wire-identical to Rust loro 1.20)
+// - Fallback: KotlinFallbackTextCrdtFactory when native libs are absent.
+
+val toolchainRoot = File(System.getenv("SAMESAME_TOOLCHAIN_ROOT") ?: "/mnt/data/Users/Open/tests/toolchains")
+val toolchainCargo = File(toolchainRoot, "cargo/bin/cargo")
+val cargoExecutable = if (toolchainCargo.canExecute()) toolchainCargo.absolutePath else "cargo"
+val cargoEnv: Map<String, String> = buildMap {
+    if (toolchainCargo.canExecute()) {
+        put("RUSTUP_HOME", File(toolchainRoot, "rustup").absolutePath)
+        put("CARGO_HOME", File(toolchainRoot, "cargo").absolutePath)
+        val tmpDir = File(toolchainRoot, "tmp")
+        tmpDir.mkdirs()
+        put("TMPDIR", tmpDir.absolutePath)
+        put("PATH", "${File(toolchainRoot, "cargo/bin").absolutePath}:${System.getenv("PATH").orEmpty()}")
+    }
+    val targetRoot = System.getenv("CARGO_TARGET_DIR")
+        ?: File("/mnt/data/Users/Open/tests/samesame-build/cargo-targets", rootProject.projectDir.name).absolutePath
+    put("CARGO_TARGET_DIR", targetRoot)
+}
+
+fun resolveHostLibSpec(): Triple<String, String, String> {
+    val os = System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT)
+    val arch = System.getProperty("os.arch").orEmpty().lowercase(Locale.ROOT)
+    val x64 = arch == "x86_64" || arch == "amd64"
+    val arm64 = arch == "aarch64" || arch == "arm64"
+    return when {
+        os.startsWith("windows") && x64 -> Triple("windows-x86_64", "ss_text_crdt.dll", "release/ss_text_crdt.dll")
+        os.contains("mac") && arm64 -> Triple("macos-aarch64", "libss_text_crdt.dylib", "release/libss_text_crdt.dylib")
+        os.contains("mac") && x64 -> Triple("macos-x86_64", "libss_text_crdt.dylib", "release/libss_text_crdt.dylib")
+        else -> Triple("linux-x86_64", "libss_text_crdt.so", "release/libss_text_crdt.so")
+    }
+}
+
+val nativeDir = rootProject.layout.projectDirectory.dir("native")
+val (hostPlatform, hostLibName, hostLibRelPath) = resolveHostLibSpec()
+val cargoTargetDirFile = File(cargoEnv["CARGO_TARGET_DIR"] ?: nativeDir.dir("target").asFile.absolutePath)
+val generatedJvmNativeDir = layout.buildDirectory.dir("generated/rust-jvm-resources")
+val generatedAndroidJniLibsDir = layout.buildDirectory.dir("generated/rust-android-jnilibs")
+
+val cargoBuildTextCrdtHost = tasks.register<Exec>("cargoBuildTextCrdtHost") {
+    workingDir(nativeDir.asFile)
+    executable = cargoExecutable
+    environment(cargoEnv)
+    args("build", "--release", "-p", "ss_text_crdt")
+    inputs.dir(nativeDir.dir("ss_text_crdt/src"))
+    inputs.file(nativeDir.dir("ss_text_crdt").file("Cargo.toml"))
+    inputs.file(nativeDir.file("Cargo.toml"))
+    outputs.file(File(cargoTargetDirFile, hostLibRelPath))
+}
+
+val copyTextCrdtJvmNative = tasks.register<Copy>("copyTextCrdtJvmNative") {
+    dependsOn(cargoBuildTextCrdtHost)
+    from(File(cargoTargetDirFile, hostLibRelPath))
+    into(generatedJvmNativeDir.map { it.dir("native/$hostPlatform") })
+}
+
+fun findAndroidNdkDir(): File? {
+    val envNdk = System.getenv("ANDROID_NDK_HOME") ?: System.getenv("ANDROID_NDK_ROOT")
+    if (!envNdk.isNullOrBlank() && File(envNdk).isDirectory) return File(envNdk)
+    val sdkNdkParent = File("/home/rishi/Android/Sdk/ndk")
+    return sdkNdkParent.listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }
+}
+
+val buildTextCrdtAndroidNative = tasks.register<Exec>("buildTextCrdtAndroidNative") {
+    group = "build"
+    description = "Cross-compiles libss_text_crdt.so for arm64-v8a, armeabi-v7a, and x86_64 via cargo-ndk."
+    workingDir(nativeDir.asFile)
+    executable = cargoExecutable
+    val ndkDir = findAndroidNdkDir()
+    val androidEnv = cargoEnv.toMutableMap().apply {
+        if (ndkDir != null) {
+            put("ANDROID_NDK_HOME", ndkDir.absolutePath)
+        }
+    }
+    environment(androidEnv)
+    val outDir = generatedAndroidJniLibsDir.get().asFile
+    args(
+        "ndk",
+        "-t", "arm64-v8a",
+        "-t", "armeabi-v7a",
+        "-t", "x86_64",
+        "-o", outDir.absolutePath,
+        "build", "--release", "-p", "ss_text_crdt",
+    )
+    inputs.dir(nativeDir.dir("ss_text_crdt/src"))
+    inputs.file(nativeDir.dir("ss_text_crdt").file("Cargo.toml"))
+    inputs.file(nativeDir.file("Cargo.toml"))
+    outputs.dir(generatedAndroidJniLibsDir)
+}
+
+kotlin {
+    sourceSets {
+        commonMain.dependencies {
+            api(projects.sync.textCrdtApi)
+            implementation(libs.kotlinx.serialization.json)
+        }
+        val desktopMain by getting {
+            resources.srcDir(generatedJvmNativeDir)
+        }
+        val androidHostTest by getting {
+            resources.srcDir(generatedJvmNativeDir)
+        }
+        val wasmJsMain by getting {
+            dependencies {
+                implementation(npm("loro-crdt", "1.20.0"))
+            }
+        }
+    }
+}
+
+tasks.named("desktopProcessResources").configure {
+    dependsOn(copyTextCrdtJvmNative)
+}
+tasks.matching { it.name == "processAndroidHostTestJavaRes" || it.name == "androidHostTestProcessResources" }.configureEach {
+    dependsOn(copyTextCrdtJvmNative)
+}
+tasks.matching { it.name == "testAndroidHostTest" }.configureEach {
+    dependsOn(copyTextCrdtJvmNative)
+    val nativeLibDir = generatedJvmNativeDir.get().dir("native/$hostPlatform").asFile.absolutePath
+    (this as org.gradle.api.tasks.testing.Test).jvmArgs("-Djava.library.path=$nativeLibDir")
+}

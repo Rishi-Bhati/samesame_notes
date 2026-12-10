@@ -75,6 +75,9 @@ include(":sync:api")
 include(":sync:core")
 include(":sync:cloud")
 include(":sync:android")
+// Text CRDT seam and Loro implementation (Android + JVM + wasmJs; C7I).
+include(":sync:text-crdt-api")
+include(":sync:text-crdt-loro")
 
 // Self-host Cloudflare deployer (cloud-and-web.md 8).
 include(":cloud:deployer:deployer-api")
