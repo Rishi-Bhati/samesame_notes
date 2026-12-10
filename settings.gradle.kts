@@ -74,6 +74,7 @@ include(":sync:records")
 include(":sync:api")
 include(":sync:core")
 include(":sync:cloud")
+include(":sync:android")
 
 include(":feature:notes")
 include(":feature:notes-android")

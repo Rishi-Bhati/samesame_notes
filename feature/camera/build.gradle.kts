@@ -15,4 +15,6 @@ dependencies {
     implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.activity.compose)
     implementation(libs.kotlinx.coroutines.core)
+    // Sync pairing QR codes (show and scan).
+    api(libs.zxing.core)
 }

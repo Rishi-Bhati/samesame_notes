@@ -1,0 +1,217 @@
+package org.samesame.notes.sync.android
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.samesame.notes.core.data.sync.NoteSyncGateway
+import org.samesame.notes.core.data.sync.SyncNoteMeta
+import org.samesame.notes.sync.api.CatalogEntry
+import org.samesame.notes.sync.api.SyncEngine
+import org.samesame.notes.sync.api.SyncStatus
+import java.util.logging.Level
+import java.util.logging.Logger
+
+/** Where background sync runs are scheduled (Android: WorkManager). */
+interface SyncScheduler {
+    /** Periodic catch-up while sync is on. */
+    fun schedulePeriodic()
+
+    /** A one-off run when the network is back (outbox still holds changes). */
+    fun scheduleRetry()
+
+    fun cancelAll()
+}
+
+/**
+ * The save-sync triggers on Android (cloud-and-web.md 5.4):
+ * - local changes (catalog rows change on every autosave, rename, move, favourite, Recycle bin) are pushed in one batch
+ *   after [quietMs] without changes; closing the editor pushes that note at once;
+ * - pull on start, on app foreground and on live vault events (inside the engine);
+ * - remote records that wait (editor open, blobs missing) are applied as soon as possible;
+ * - WorkManager: periodic pull and a network-constrained retry while the outbox is not empty.
+ */
+@OptIn(FlowPreview::class)
+class SyncCoordinator(
+    private val engines: StateFlow<SyncEngine?>,
+    private val startController: suspend () -> Unit,
+    private val gateway: NoteSyncGateway,
+    private val store: GatewayLocalNoteStore,
+    private val scheduler: SyncScheduler,
+    private val scope: CoroutineScope,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    private val quietMs: Long = 2_000L,
+) {
+    private val work = Mutex()
+    private var started = false
+
+    private val batcher = DirtyBatcher(scope, quietMs) { ids -> engines.value?.let { publish(it, ids) } }
+
+    fun start() {
+        if (started) return
+        started = true
+        scope.launch {
+            runCatching { startController() }
+            engines.collectLatest { engine ->
+                if (engine == null) {
+                    scheduler.cancelAll()
+                    return@collectLatest
+                }
+                scheduler.schedulePeriodic()
+                coroutineScope { watch(engine) }
+            }
+        }
+    }
+
+    private fun CoroutineScope.watch(engine: SyncEngine) {
+        // Local changes: compare each catalog emission with what was last published.
+        launch {
+            var previous: Map<String, SyncNoteMeta>? = null
+            gateway.observeCatalog().collect { list ->
+                val now = list.associateBy { it.id }
+                val changed = if (previous == null) changedSincePublished(now) else diff(previous!!, now)
+                previous = now
+                batcher.add(changed)
+            }
+        }
+        launch {
+            gateway.editorClosed.collect { id ->
+                batcher.add(listOf(id))
+                batcher.flushNow()
+                applyPending(engine)
+            }
+        }
+        launch { store.pendingChanged.debounce(PENDING_QUIET_MS).collect { applyPending(engine) } }
+        launch {
+            engine.status.collect { status ->
+                if (status is SyncStatus.Offline && status.pendingUpdates > 0) scheduler.scheduleRetry()
+            }
+        }
+    }
+
+    /** App came to the foreground: catch up. */
+    fun onForeground() {
+        val engine = engines.value ?: return
+        scope.launch {
+            batcher.flushNow()
+            runCatching { engine.syncNow() }
+            applyPending(engine)
+        }
+    }
+
+    /**
+     * One full run for the background worker: publish what changed, pull and push, apply what waits. Returns false
+     * when the work should be retried later (offline, changes still queued).
+     */
+    suspend fun runOnce(): Boolean {
+        runCatching { startController() }
+        val engine = engines.value ?: return true
+        val catalog = gateway.observeCatalog().first().associateBy { it.id }
+        publish(engine, changedSincePublished(catalog))
+        runCatching { engine.syncNow() }
+        applyPending(engine)
+        val status = engine.status.value
+        return !(status is SyncStatus.Offline && status.pendingUpdates > 0)
+    }
+
+    private suspend fun changedSincePublished(catalog: Map<String, SyncNoteMeta>): Set<String> {
+        val out = LinkedHashSet<String>()
+        for ((id, meta) in catalog) if (store.publishedModifiedAt(id) != meta.modifiedAt) out += id
+        // Deleted for good while sync was not running.
+        for (entry in store.listCatalogEntries()) if (!entry.deleted && entry.recordId !in catalog) out += entry.recordId
+        return out
+    }
+
+    /** Pushes the local state of [ids] (content first, then the catalog facts). */
+    internal suspend fun publish(engine: SyncEngine, ids: Set<String>) = work.withLock {
+        for (id in ids) {
+            try {
+                publishOne(engine, id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Offline or unreadable note: it stays unpublished and is tried again on the next change, start or run.
+                log.log(Level.FINE, "Sync: note not published yet", e)
+            }
+        }
+        runCatching { engine.flushOutbox() }
+    }
+
+    private suspend fun publishOne(engine: SyncEngine, id: String) {
+        val meta = gateway.meta(id)
+        if (meta == null) {
+            val entry = store.loadCatalogEntry(id)
+            if (entry != null && !entry.deleted) engine.enqueueCatalogChange(entry.copy(deleted = true, updatedAtMs = nowMs()))
+            return
+        }
+        // Catalog facts first, so the entry the engine makes for a new note keeps folder and favourite.
+        val existing = store.loadCatalogEntry(id)
+        val wanted = (existing ?: CatalogEntry(recordId = id)).copy(
+            title = meta.title,
+            folderId = meta.folderId,
+            pinned = meta.favorite,
+            locked = meta.locked,
+            deleted = meta.trashed,
+        )
+        if (existing == null || !existing.sameFacts(wanted)) engine.enqueueCatalogChange(wanted.copy(updatedAtMs = nowMs()))
+        if (meta.locked) {
+            // Never decrypted: the encrypted container is the blob.
+            val container = gateway.readLockedContainer(id)
+            if (container != null) {
+                val blobId = engine.uploadBlob(id, container)
+                store.rememberBlob(id, GatewayLocalNoteStore.LOCKED_KEY, blobId)
+            }
+        } else if (!meta.trashed) {
+            val content = gateway.readContent(id)
+            for (path in content?.media.orEmpty()) {
+                val key = GatewayLocalNoteStore.MEDIA_PREFIX + path
+                if (store.knownBlob(id, key) != null) continue
+                val bytes = gateway.readMedia(id, path) ?: continue
+                store.rememberBlob(id, key, engine.uploadBlob(id, bytes))
+            }
+        }
+        if (!meta.trashed) {
+            val records = store.loadNoteRecords(id)
+            if (records != null) engine.enqueueNoteChange(id, records)
+        }
+        store.markPublished(id, meta.modifiedAt)
+    }
+
+    /** Downloads the blobs waiting records need and writes them into the notes. */
+    internal suspend fun applyPending(engine: SyncEngine) = work.withLock {
+        for (id in store.pendingNotes()) {
+            try {
+                for (blobId in store.missingBlobs(id)) engine.downloadBlob(id, blobId)
+                store.applyPending(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log.log(Level.FINE, "Sync: remote change not applied yet", e)
+            }
+        }
+        runCatching { store.trimBlobs() }
+    }
+
+    private companion object {
+        const val PENDING_QUIET_MS = 300L
+        val log: Logger = Logger.getLogger("SameSameSync")
+
+        fun diff(before: Map<String, SyncNoteMeta>, after: Map<String, SyncNoteMeta>): Set<String> {
+            val out = LinkedHashSet<String>()
+            for ((id, meta) in after) if (before[id] != meta) out += id
+            for (id in before.keys) if (id !in after) out += id
+            return out
+        }
+
+        fun CatalogEntry.sameFacts(other: CatalogEntry) =
+            title == other.title && folderId == other.folderId && pinned == other.pinned && locked == other.locked &&
+                deleted == other.deleted
+    }
+}
