@@ -28,25 +28,27 @@ interface PdfDocStore {
 
 @Singleton
 internal class DefaultPdfDocStore @Inject constructor(@param:ApplicationContext private val context: Context) : PdfDocStore {
-    override suspend fun write(uri: Uri, source: File) = withContext(Dispatchers.IO) {
-        val resolver = context.contentResolver
-        var stream: OutputStream? = null
-        try {
-            stream = resolver.openOutputStream(uri, "wt")
-        } catch (s: SecurityException) {
-            throw s
-        } catch (_: Exception) {
-            // The provider has no "wt" mode: fall back to "w" and truncate by hand below.
-        }
-        if (stream != null) {
-            stream.use { out -> source.inputStream().use { it.copyTo(out) } }
-            return@withContext
-        }
-        val pfd = resolver.openFileDescriptor(uri, "w") ?: throw FileNotFoundException("Can't write $uri")
-        pfd.use { fd ->
-            FileOutputStream(fd.fileDescriptor).use { out ->
-                runCatching { out.channel.truncate(0) }
-                source.inputStream().use { it.copyTo(out) }
+    override suspend fun write(uri: Uri, source: File) {
+        withContext(Dispatchers.IO) {
+            val resolver = context.contentResolver
+            var stream: OutputStream? = null
+            try {
+                stream = resolver.openOutputStream(uri, "wt")
+            } catch (s: SecurityException) {
+                throw s
+            } catch (_: Exception) {
+                // The provider has no "wt" mode: fall back to "w" and truncate by hand below.
+            }
+            if (stream != null) {
+                stream.use { out -> source.inputStream().use { it.copyTo(out) } }
+                return@withContext
+            }
+            val pfd = resolver.openFileDescriptor(uri, "w") ?: throw FileNotFoundException("Can't write $uri")
+            pfd.use { fd ->
+                FileOutputStream(fd.fileDescriptor).use { out ->
+                    runCatching { out.channel.truncate(0) }
+                    source.inputStream().use { it.copyTo(out) }
+                }
             }
         }
     }
