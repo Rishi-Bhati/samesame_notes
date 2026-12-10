@@ -11,6 +11,10 @@ kotlin {
             api(projects.core.ink)
             api(projects.core.document)
             api(projects.web.storageApi)
+            // Read-only projection of synced notes (sync/WebSyncLocalStore): needs the record model and the
+            // sync state snapshot; the sync engine itself stays in web:app's composition root.
+            api(projects.sync.api)
+            api(projects.sync.core)
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.serialization.json)
         }

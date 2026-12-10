@@ -18,6 +18,8 @@ import kotlinx.coroutines.launch
 import org.samesame.notes.sync.core.pairing.BrowserPasskeyPrfUnlock
 import org.samesame.notes.sync.core.storage.BrowserIndexedDbKeyStore
 import org.samesame.notes.web.library.BlobNoteLibrary
+import org.samesame.notes.web.library.sync.WebSyncLocalStore
+import org.samesame.notes.web.library.sync.WebSyncedNoteLibrary
 import org.samesame.notes.web.storage.InMemoryBlobStore
 import org.samesame.notes.web.storage.opfs.OpfsBlobStore
 import org.samesame.notes.web.storage.opfs.isOpfsAvailable
@@ -82,9 +84,15 @@ fun App() {
     }
 
     LaunchedEffect(Unit) {
+        // A revocation survives the reload (localStorage flag): show the banner and the "Pair again" action
+        // instead of silently falling back to the generic "Not paired" state. Runs before the library loads so
+        // a wipe that was cut short finishes before any synced note can be listed.
+        val revoked = syncController.restoreRevokedState()
         library.load()
         publishText("ready", "1")
-        launch { syncController.startIfPaired() }
+        if (!revoked) {
+            launch { syncController.startIfPaired() }
+        }
         val deepLink = startupNoteUrl()
         if (deepLink.isNotEmpty()) {
             val bytes = runCatching { fetchBytes(deepLink) }.getOrNull()
