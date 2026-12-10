@@ -1,10 +1,13 @@
 package org.samesame.notes.feature.settings
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -62,6 +65,7 @@ import org.samesame.notes.core.designsystem.theme.SameSameTheme
 import org.samesame.notes.core.designsystem.theme.cappedSp
 import org.samesame.notes.feature.camera.QrScanner
 import org.samesame.notes.feature.camera.qrCodeBitmap
+import org.samesame.notes.feature.settings.selfhost.SelfHostWizardViewModel
 import org.samesame.notes.sync.api.DeviceInfo
 import org.samesame.notes.sync.api.PairingInviteInfo
 import org.samesame.notes.sync.api.SyncController
@@ -232,14 +236,28 @@ private fun defaultDeviceName(): String =
 @Composable
 internal fun SyncPage(
     onBack: () -> Unit,
+    onOpenSelfHostWizard: () -> Unit = {},
     viewModel: SyncViewModel = hiltViewModel(),
+    selfHostViewModel: SelfHostWizardViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
     val setup by viewModel.setup.collectAsStateWithLifecycle()
     val status by viewModel.status.collectAsStateWithLifecycle()
     val ui by viewModel.ui.collectAsStateWithLifecycle()
+    val selfHostState by selfHostViewModel.state.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        selfHostViewModel.refreshSyncSummary()
+        selfHostViewModel.checkForCloudUpdate()
+    }
 
     var serverUrlDraft by rememberSaveable(setup.serverUrl) { mutableStateOf(setup.serverUrl) }
+    LaunchedEffect(selfHostState.deployedCloud?.url) {
+        val deployedUrl = selfHostState.deployedCloud?.url
+        if (!deployedUrl.isNullOrBlank() && serverUrlDraft.isBlank()) {
+            serverUrlDraft = deployedUrl
+        }
+    }
     var showServerDialog by rememberSaveable { mutableStateOf(false) }
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var showJoinManualDialog by rememberSaveable { mutableStateOf(false) }
@@ -327,7 +345,8 @@ internal fun SyncPage(
                         summary = stringResource(R.string.feature_settings_sync_self_host_summary),
                         enabled = !ui.busy,
                         onClick = {
-                            Toast.makeText(context, R.string.feature_settings_sync_self_host_soon, Toast.LENGTH_SHORT).show()
+                            selfHostViewModel.startNewWizard()
+                            onOpenSelfHostWizard()
                         },
                     )
                 }
@@ -438,6 +457,60 @@ internal fun SyncPage(
                         enabled = !ui.busy,
                         onClick = { showTurnOffDialog = true },
                     )
+                }
+            }
+            val deployedCloud = selfHostState.deployedCloud
+            if (deployedCloud != null) {
+                SectionHeader(stringResource(R.string.feature_settings_sync_your_cloud_section))
+                GroupCard {
+                    SettingsRow(
+                        title = deployedCloud.url.removePrefix("https://"),
+                        summary = buildString {
+                            append("Server ${deployedCloud.serverVersion}")
+                            if (deployedCloud.pairedAsOwner) append(" · Paired as owner")
+                            if (selfHostState.updateAvailable) append(" · Update available (${selfHostState.bundledVersion})")
+                        },
+                        onClick = {
+                            try {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(deployedCloud.url)))
+                            } catch (_: ActivityNotFoundException) {
+                                Toast.makeText(context, deployedCloud.url, Toast.LENGTH_LONG).show()
+                            }
+                        },
+                    )
+                    RowDivider()
+                    SettingsRow(
+                        title = stringResource(R.string.feature_settings_sync_update_cloud),
+                        summary = when {
+                            selfHostState.checkingUpdate -> stringResource(R.string.feature_settings_sync_checking_update)
+                            selfHostState.updateAvailable -> stringResource(
+                                R.string.feature_settings_sync_update_available_summary,
+                                selfHostState.bundledVersion,
+                            )
+                            else -> stringResource(R.string.feature_settings_sync_up_to_date_summary, deployedCloud.serverVersion)
+                        },
+                        enabled = !ui.busy,
+                        onClick = {
+                            selfHostViewModel.startUpdateMyCloud()
+                            onOpenSelfHostWizard()
+                        },
+                    )
+                    if (selfHostState.hasStoredToken) {
+                        RowDivider()
+                        SettingsRow(
+                            title = stringResource(R.string.feature_settings_sync_remove_key),
+                            summary = stringResource(R.string.feature_settings_sync_remove_key_summary),
+                            enabled = !ui.busy,
+                            onClick = {
+                                selfHostViewModel.removeStoredToken()
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.feature_settings_sync_key_removed_toast),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            },
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(24.dp))

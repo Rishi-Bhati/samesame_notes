@@ -11,6 +11,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.samesame.notes.feature.settings.selfhost.SelfHostWizardPage
 import org.samesame.notes.feature.settings.update.LatestRelease
 import org.samesame.notes.feature.settings.update.UpdateChecker
 import org.samesame.notes.feature.settings.update.UpdateResult
@@ -96,22 +97,41 @@ import org.samesame.notes.core.designsystem.theme.fixedSp
 @Serializable
 data class SettingsKey(val openSync: Boolean = false) : NavKey
 
+<<<<<<< HEAD
 internal enum class Page { Main, Style, Toolbar, About, Privacy, Licences, Unlock, Export, Font, Backup, Sync }
+=======
+internal enum class Page { Main, Style, Toolbar, About, Privacy, Licences, Unlock, Export, Font, Backup, Sync, SelfHostWizard }
+>>>>>>> origin/feat/cloud-c4-wizard
 
 @Composable
 fun SettingsRoute(onBack: () -> Unit, openSync: Boolean = false, viewModel: SettingsViewModel = hiltViewModel()) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val update = viewModel::update
+<<<<<<< HEAD
     var page by rememberSaveable { mutableStateOf(if (openSync) Page.Sync else Page.Main) }
     val parent = if (page == Page.Licences) Page.About else Page.Main
     BackHandler(enabled = page != Page.Main && !(openSync && page == Page.Sync)) { page = parent }
+=======
+    var page by rememberSaveable { mutableStateOf(Page.Main) }
+    val parent = when (page) {
+        Page.Licences -> Page.About
+        Page.SelfHostWizard -> Page.Sync
+        else -> Page.Main
+    }
+    BackHandler(enabled = page != Page.Main) { page = parent }
+>>>>>>> origin/feat/cloud-c4-wizard
     val bulk = hiltViewModel<BulkTransferViewModel>()
     val importNotes = rememberImportLauncher(bulk)
     when (page) {
         Page.Main -> MainPage(settings, update, onBack = onBack, onOpen = { page = it }, onImport = importNotes)
         Page.Export -> ExportNotesPage(bulk, onBack = { page = parent })
         Page.Backup -> BackupPage(onBack = { page = parent })
+<<<<<<< HEAD
         Page.Sync -> SyncPage(onBack = { if (openSync) onBack() else page = parent })
+=======
+        Page.Sync -> SyncSettingsPage(onBack = { page = parent }, onOpenWizard = { page = Page.SelfHostWizard })
+        Page.SelfHostWizard -> SelfHostWizardPage(onFinish = { page = Page.Sync })
+>>>>>>> origin/feat/cloud-c4-wizard
         Page.Unlock -> UnlockMethodsPage(onBack = { page = parent })
         Page.Style -> StylePage(settings, update, onBack = { page = parent })
         Page.Toolbar -> ToolbarPage(settings, update, onBack = { page = parent })

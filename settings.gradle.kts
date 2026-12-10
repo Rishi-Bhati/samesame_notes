@@ -76,6 +76,12 @@ include(":sync:core")
 include(":sync:cloud")
 include(":sync:android")
 
+// Self-host Cloudflare deployer (cloud-and-web.md 8).
+include(":cloud:deployer:deployer-api")
+include(":cloud:deployer:deployer-cloudflare")
+include(":cloud:deployer:deployer-fake")
+include(":cloud:deployer:deployer-jvm")
+
 include(":feature:notes")
 include(":feature:notes-android")
 include(":feature:composer")
