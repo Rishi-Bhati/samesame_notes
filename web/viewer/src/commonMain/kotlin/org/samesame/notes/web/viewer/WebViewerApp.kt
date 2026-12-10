@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -64,11 +65,15 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,6 +86,7 @@ import org.samesame.notes.core.designsystem.component.rememberPushDrawerState
 import org.samesame.notes.core.designsystem.icon.AppIcons
 import org.samesame.notes.core.designsystem.theme.FolderColors
 import org.samesame.notes.core.designsystem.theme.SameSameTheme
+import org.samesame.notes.core.designsystem.tooltip.TooltipOverlayHost
 import org.samesame.notes.core.document.bundle.NoteBundle
 import org.samesame.notes.core.document.bundle.NoteBundleException
 import org.samesame.notes.core.model.document.TemplateRef
@@ -95,6 +101,7 @@ import org.samesame.notes.web.library.export.ExportOptions
 import org.samesame.notes.web.library.export.ExportedFile
 import org.samesame.notes.web.library.export.NoteExporter
 import org.samesame.notes.web.library.export.WebExportFormat
+import org.samesame.notes.web.library.ui.FolderDeletePrompt
 import org.samesame.notes.web.storage.StoragePersistence
 
 /** Width of the tablet drawer (matches Android/desktop `TabletDrawerWidth`). */
@@ -235,6 +242,21 @@ fun WebViewerApp(
         }
     }
 
+    fun deleteFolder(folderId: String) {
+        val snapshot = catalog
+        val folder = snapshot.folders.firstOrNull { it.id == folderId } ?: return
+        val noteCount = snapshot.notes.count { it.folderId == folderId }
+        scope.launch {
+            try {
+                library.deleteFolder(folderId)
+                if ((filter as? LibraryFilter.Folder)?.folderId == folderId) filter = LibraryFilter.All
+                statusBanner = FolderDeletePrompt.doneBanner(folder.name, noteCount)
+            } catch (e: Exception) {
+                statusBanner = "Couldn't delete folder \u201C${folder.name}\u201D: ${e.message ?: e::class.simpleName}"
+            }
+        }
+    }
+
     LaunchedEffect(incomingFiles) {
         if (incomingFiles.isNotEmpty()) {
             val batch = incomingFiles.toList()
@@ -263,166 +285,163 @@ fun WebViewerApp(
             library.query(search = searchQuery, filter = filter, sort = sort)
         }
 
-        BoxWithConstraints(Modifier.fillMaxSize().background(colors.background)) {
-            val wide = maxWidth >= DockedSidebarMinWindow
-            val compact = maxWidth < 600.dp
-            val docked = wide && sidebarPinned && openBundle == null
+        // Tooltips are drawn in-window (no Popup layer) so the browser accessibility tree stays complete (WEB-4).
+        TooltipOverlayHost(Modifier.fillMaxSize()) {
+            BoxWithConstraints(Modifier.fillMaxSize().background(colors.background)) {
+                val wide = maxWidth >= DockedSidebarMinWindow
+                val compact = maxWidth < 600.dp
+                val docked = wide && sidebarPinned && openBundle == null
 
-            Row(Modifier.fillMaxSize()) {
-                if (docked) {
-                    WebSidebar(
-                        catalog = catalog,
-                        filter = filter,
-                        persistence = persistence,
-                        pinned = sidebarPinned,
-                        showPin = true,
-                        syncConnected = syncConnected,
-                        syncRevoked = syncRevoked,
-                        syncStatusLabel = syncStatusLabel,
-                        onOpenSync = onOpenSync,
-                        onSyncNow = onSyncNow,
-                        onPickFilter = { filter = it; searching = false; searchQuery = "" },
-                        onTogglePin = { sidebarPinned = !sidebarPinned },
-                        onCreateFolder = { name, color -> scope.launch { library.createFolder(name, color) } },
-                        onDeleteFolder = { fid ->
-                            scope.launch {
-                                library.deleteFolder(fid)
-                                if ((filter as? LibraryFilter.Folder)?.folderId == fid) filter = LibraryFilter.All
-                            }
-                        },
-                        modifier = Modifier.width(TabletDrawerWidth).fillMaxHeight(),
-                    )
-                }
-
-                Box(Modifier.weight(1f).fillMaxHeight()) {
-                    val active = openBundle
-                    if (active != null) {
-                        val latestEntry = catalog.notes.firstOrNull { it.id == active.first.id } ?: active.first
-                        ReadOnlyNoteScreen(
-                            entry = latestEntry,
-                            bundle = active.second,
-                            darkTheme = darkTheme,
-                            compact = compact,
-                            pdfPageRenderer = pdfPageRenderer,
-                            noteExporter = resolvedExporter,
-                            onReadRawBundle = { library.readRawBundle(latestEntry.id) },
-                            onDownloadFile = onDownloadFile,
-                            onBack = { openBundle = null },
-                            onToggleDark = { updateDarkTheme(!darkTheme) },
-                            onToggleFavourite = { scope.launch { library.toggleFavourite(latestEntry.id) } },
+                Row(Modifier.fillMaxSize()) {
+                    if (docked) {
+                        WebSidebar(
+                            catalog = catalog,
+                            filter = filter,
+                            persistence = persistence,
+                            pinned = sidebarPinned,
+                            showPin = true,
+                            syncConnected = syncConnected,
+                            syncRevoked = syncRevoked,
+                            syncStatusLabel = syncStatusLabel,
+                            onOpenSync = onOpenSync,
+                            onSyncNow = onSyncNow,
+                            onPickFilter = { filter = it; searching = false; searchQuery = "" },
+                            onTogglePin = { sidebarPinned = !sidebarPinned },
+                            onCreateFolder = { name, color -> scope.launch { library.createFolder(name, color) } },
+                            onDeleteFolder = { fid ->
+                                deleteFolder(fid)
+                            },
+                            modifier = Modifier.width(TabletDrawerWidth).fillMaxHeight(),
                         )
-                    } else {
-                        AppPushDrawer(
-                            state = drawerState,
-                            drawerWidth = TabletDrawerWidth,
-                            gesturesEnabled = false,
-                            drawerContent = {
-                                WebSidebar(
+                    }
+
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        val active = openBundle
+                        if (active != null) {
+                            val latestEntry = catalog.notes.firstOrNull { it.id == active.first.id } ?: active.first
+                            ReadOnlyNoteScreen(
+                                entry = latestEntry,
+                                bundle = active.second,
+                                darkTheme = darkTheme,
+                                compact = compact,
+                                pdfPageRenderer = pdfPageRenderer,
+                                noteExporter = resolvedExporter,
+                                onReadRawBundle = { library.readRawBundle(latestEntry.id) },
+                                onDownloadFile = onDownloadFile,
+                                onBack = { openBundle = null },
+                                onToggleDark = { updateDarkTheme(!darkTheme) },
+                                onToggleFavourite = { scope.launch { library.toggleFavourite(latestEntry.id) } },
+                            )
+                        } else {
+                            AppPushDrawer(
+                                state = drawerState,
+                                drawerWidth = TabletDrawerWidth,
+                                gesturesEnabled = false,
+                                drawerContent = {
+                                    WebSidebar(
+                                        catalog = catalog,
+                                        filter = filter,
+                                        persistence = persistence,
+                                        pinned = sidebarPinned,
+                                        showPin = wide,
+                                        syncConnected = syncConnected,
+                                        syncRevoked = syncRevoked,
+                                        syncStatusLabel = syncStatusLabel,
+                                        onOpenSync = onOpenSync?.let { fn -> { scope.launch { drawerState.close() }; fn() } },
+                                        onSyncNow = onSyncNow,
+                                        onPickFilter = {
+                                            filter = it
+                                            searching = false
+                                            searchQuery = ""
+                                            scope.launch { drawerState.close() }
+                                        },
+                                        onTogglePin = {
+                                            sidebarPinned = !sidebarPinned
+                                            scope.launch { drawerState.close() }
+                                        },
+                                        onCreateFolder = { name, color -> scope.launch { library.createFolder(name, color) } },
+                                        onDeleteFolder = { fid ->
+                                            deleteFolder(fid)
+                                        },
+                                        modifier = Modifier.width(TabletDrawerWidth).fillMaxHeight(),
+                                    )
+                                },
+                            ) {
+                                NotesListScreen(
                                     catalog = catalog,
+                                    notes = displayedNotes,
                                     filter = filter,
-                                    persistence = persistence,
-                                    pinned = sidebarPinned,
-                                    showPin = wide,
+                                    sort = sort,
+                                    searchQuery = searchQuery,
+                                    searching = searching,
+                                    gridView = gridView,
+                                    darkTheme = darkTheme,
+                                    compact = compact,
+                                    showMenuButton = !docked,
+                                    statusBanner = statusBanner,
+                                    loadingNote = loadingNote,
+                                    importingFiles = importingFiles,
                                     syncConnected = syncConnected,
                                     syncRevoked = syncRevoked,
                                     syncStatusLabel = syncStatusLabel,
-                                    onOpenSync = onOpenSync?.let { fn -> { scope.launch { drawerState.close() }; fn() } },
+                                    onOpenSync = onOpenSync,
+                                    onDismissSyncRevoked = onDismissSyncRevoked,
                                     onSyncNow = onSyncNow,
-                                    onPickFilter = {
-                                        filter = it
-                                        searching = false
-                                        searchQuery = ""
-                                        scope.launch { drawerState.close() }
+                                    onDismissBanner = { statusBanner = null },
+                                    onOpenMenu = {
+                                        if (wide) sidebarPinned = true
+                                        else scope.launch { drawerState.open() }
                                     },
-                                    onTogglePin = {
-                                        sidebarPinned = !sidebarPinned
-                                        scope.launch { drawerState.close() }
+                                    onToggleSearch = {
+                                        searching = !searching
+                                        if (!searching) searchQuery = ""
                                     },
-                                    onCreateFolder = { name, color -> scope.launch { library.createFolder(name, color) } },
-                                    onDeleteFolder = { fid ->
+                                    onSearchQueryChange = { searchQuery = it },
+                                    onSortChange = ::updateSort,
+                                    onToggleViewMode = { updateGridView(!gridView) },
+                                    onToggleDark = { updateDarkTheme(!darkTheme) },
+                                    onImportClick = {
+                                        scope.launch { importFiles(onPickFiles(), openSingle = true) }
+                                    },
+                                    onOpenSample = {
                                         scope.launch {
-                                            library.deleteFolder(fid)
-                                            if ((filter as? LibraryFilter.Folder)?.folderId == fid) filter = LibraryFilter.All
+                                            val sample = onLoadSample()
+                                            if (sample != null) importFiles(listOf(sample), openSingle = true)
+                                            else statusBanner = "Could not load sample.ssnote"
                                         }
                                     },
-                                    modifier = Modifier.width(TabletDrawerWidth).fillMaxHeight(),
+                                    onOpenNote = ::openEntry,
+                                    onToggleFavourite = { id -> scope.launch { library.toggleFavourite(id) } },
+                                    onMoveNote = { id, fid -> scope.launch { library.moveNote(id, fid) } },
+                                    onDeleteNote = { id -> scope.launch { library.deleteNote(id) } },
                                 )
-                            },
-                        ) {
-                            NotesListScreen(
-                                catalog = catalog,
-                                notes = displayedNotes,
-                                filter = filter,
-                                sort = sort,
-                                searchQuery = searchQuery,
-                                searching = searching,
-                                gridView = gridView,
-                                darkTheme = darkTheme,
-                                compact = compact,
-                                showMenuButton = !docked,
-                                statusBanner = statusBanner,
-                                loadingNote = loadingNote,
-                                importingFiles = importingFiles,
-                                syncConnected = syncConnected,
-                                syncRevoked = syncRevoked,
-                                syncStatusLabel = syncStatusLabel,
-                                onOpenSync = onOpenSync,
-                                onDismissSyncRevoked = onDismissSyncRevoked,
-                                onSyncNow = onSyncNow,
-                                onDismissBanner = { statusBanner = null },
-                                onOpenMenu = {
-                                    if (wide) sidebarPinned = true
-                                    else scope.launch { drawerState.open() }
-                                },
-                                onToggleSearch = {
-                                    searching = !searching
-                                    if (!searching) searchQuery = ""
-                                },
-                                onSearchQueryChange = { searchQuery = it },
-                                onSortChange = ::updateSort,
-                                onToggleViewMode = { updateGridView(!gridView) },
-                                onToggleDark = { updateDarkTheme(!darkTheme) },
-                                onImportClick = {
-                                    scope.launch { importFiles(onPickFiles(), openSingle = true) }
-                                },
-                                onOpenSample = {
-                                    scope.launch {
-                                        val sample = onLoadSample()
-                                        if (sample != null) importFiles(listOf(sample), openSingle = true)
-                                        else statusBanner = "Could not load sample.ssnote"
-                                    }
-                                },
-                                onOpenNote = ::openEntry,
-                                onToggleFavourite = { id -> scope.launch { library.toggleFavourite(id) } },
-                                onMoveNote = { id, fid -> scope.launch { library.moveNote(id, fid) } },
-                                onDeleteNote = { id -> scope.launch { library.deleteNote(id) } },
-                            )
+                            }
                         }
                     }
                 }
-            }
 
-            if (isDraggingFiles) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(colors.scrim.copy(alpha = 0.65f))
-                        .padding(32.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = colors.card,
-                        modifier = Modifier.border(2.dp, colors.accent, RoundedCornerShape(24.dp)),
+                if (isDraggingFiles) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(colors.scrim.copy(alpha = 0.65f))
+                            .padding(32.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Column(
-                            Modifier.padding(horizontal = 40.dp, vertical = 32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = colors.card,
+                            modifier = Modifier.border(2.dp, colors.accent, RoundedCornerShape(24.dp)),
                         ) {
-                            Icon(AppIcons.SaveAlt, contentDescription = null, modifier = Modifier.size(40.dp), tint = colors.accent)
-                            Text("Drop .ssnote files to import", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-                            Text("Notes are stored locally in your browser", fontSize = 14.sp, color = colors.textSecondary)
+                            Column(
+                                Modifier.padding(horizontal = 40.dp, vertical = 32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(AppIcons.SaveAlt, contentDescription = null, modifier = Modifier.size(40.dp), tint = colors.accent)
+                                Text("Drop .ssnote files to import", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                                Text("Notes are stored locally in your browser", fontSize = 14.sp, color = colors.textSecondary)
+                            }
                         }
                     }
                 }
@@ -453,8 +472,21 @@ private fun WebSidebar(
     var addingFolder by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
     var selectedColorIndex by remember { mutableIntStateOf(0) }
+    var pendingFolderDelete by remember { mutableStateOf<CatalogFolder?>(null) }
     val favCount = catalog.notes.count { it.favourite }
     val lockedCount = catalog.notes.count { it.locked }
+
+    pendingFolderDelete?.let { folder ->
+        FolderDeleteDialog(
+            folderName = folder.name,
+            noteCount = catalog.notes.count { it.folderId == folder.id },
+            onConfirm = {
+                pendingFolderDelete = null
+                onDeleteFolder(folder.id)
+            },
+            onDismiss = { pendingFolderDelete = null },
+        )
+    }
 
     Surface(
         modifier = modifier,
@@ -616,15 +648,11 @@ private fun WebSidebar(
                     )
                     Text(count.toString(), fontSize = 13.sp, color = colors.textSecondary)
                     Spacer(Modifier.width(4.dp))
-                    Icon(
-                        imageVector = AppIcons.Trash,
+                    ChromeIconButton(
+                        icon = AppIcons.Trash,
                         contentDescription = "Delete folder",
-                        tint = colors.textSecondary.copy(alpha = 0.7f),
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .clickable { onDeleteFolder(folder.id) }
-                            .padding(5.dp),
+                        onClick = { pendingFolderDelete = folder },
+                        tint = colors.textSecondary,
                     )
                 }
             }
@@ -1322,6 +1350,7 @@ private fun ReadOnlyNoteScreen(
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
     val scrollScope = rememberCoroutineScope()
+    val density = LocalDensity.current
     val pages = bundle.document.pages
     val bodyText = bundle.document.body.text.replace('\uFFFC', ' ').trim()
     val markdownText = bundle.document.markdown?.content?.trim().orEmpty()
@@ -1360,11 +1389,43 @@ private fun ReadOnlyNoteScreen(
         }
     }
 
-    LaunchedEffect(bundle.noteId) {
+    // Keyboard scrolling (WEB-4 item 1): the note body keeps keyboard focus. Every chip/toolbar action, closing a menu
+    // or dialog, and any click on the page hands focus back to it, and the screen-level key handler below still
+    // scrolls if focus ended up on a chip or button anyway.
+    fun focusBody() {
         runCatching { focusRequester.requestFocus() }
+    }
+
+    fun handleScrollKey(key: Key, includeSpace: Boolean): Boolean {
+        val action: (suspend () -> Unit)? = when (key) {
+            Key.PageDown -> { { listState.animateScrollBy(NoteScrollPage) } }
+            Key.Spacebar -> if (includeSpace) { { listState.animateScrollBy(NoteScrollPage) } } else null
+            Key.PageUp -> { { listState.animateScrollBy(-NoteScrollPage) } }
+            Key.DirectionDown -> { { listState.animateScrollBy(NoteScrollLine) } }
+            Key.DirectionUp -> { { listState.animateScrollBy(-NoteScrollLine) } }
+            Key.MoveHome -> { { listState.animateScrollToItem(0) } }
+            Key.MoveEnd -> {
+                {
+                    val last = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                    listState.animateScrollToItem(last)
+                }
+            }
+            else -> null
+        }
+        if (action == null) return false
+        scrollScope.launch { action() }
+        return true
+    }
+
+    LaunchedEffect(bundle.noteId) {
+        focusBody()
+    }
+    LaunchedEffect(overflowMenuOpen, saveAsDialogOpen) {
+        if (!overflowMenuOpen && !saveAsDialogOpen) focusBody()
     }
     LaunchedEffect(selectedPage) {
         listState.scrollToItem(0)
+        focusBody()
     }
 
     val mediaImages = remember(bundle.noteId) {
@@ -1373,7 +1434,15 @@ private fun ReadOnlyNoteScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(colors.background)) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            // Focus sits on a chip or toolbar button: scroll keys still scroll the note (Space keeps pressing buttons).
+            .onPreviewKeyEvent { ev ->
+                ev.type == KeyEventType.KeyDown && handleScrollKey(ev.key, includeSpace = false)
+            },
+    ) {
         // Full-window note top bar; adapts cleanly to narrow (390px) viewports without overflow.
         Surface(color = colors.card, shadowElevation = 1.dp) {
             Row(
@@ -1412,30 +1481,30 @@ private fun ReadOnlyNoteScreen(
                     ChromeIconButton(
                         icon = AppIcons.Remove,
                         contentDescription = "Zoom out",
-                        onClick = { zoom = (zoom - 0.15f).coerceAtLeast(0.5f) },
+                        onClick = { zoom = (zoom - 0.15f).coerceAtLeast(0.5f); focusBody() },
                         tint = colors.textPrimary,
                     )
                     Text(
                         text = "${(zoom * 100).toInt()}%",
                         fontSize = 12.sp,
                         color = colors.textSecondary,
-                        modifier = Modifier.clickable { zoom = 1f }.padding(horizontal = 4.dp),
+                        modifier = Modifier.clickable { zoom = 1f; focusBody() }.padding(horizontal = 4.dp),
                     )
                     ChromeIconButton(
                         icon = AppIcons.Add,
                         contentDescription = "Zoom in",
-                        onClick = { zoom = (zoom + 0.15f).coerceAtMost(2.5f) },
+                        onClick = { zoom = (zoom + 0.15f).coerceAtMost(2.5f); focusBody() },
                         tint = colors.textPrimary,
                     )
                 }
                 ChromeIconButton(
                     icon = if (entry.favourite) AppIcons.StarFilled else AppIcons.Star,
                     contentDescription = "Favourite",
-                    onClick = onToggleFavourite,
+                    onClick = { onToggleFavourite(); focusBody() },
                     tint = if (entry.favourite) Color(0xFFE5A100) else colors.textPrimary,
                 )
                 OutlinedButton(
-                    onClick = onToggleDark,
+                    onClick = { onToggleDark(); focusBody() },
                     shape = RoundedCornerShape(18.dp),
                     contentPadding = PaddingValues(horizontal = if (compact) 8.dp else 12.dp, vertical = 6.dp),
                 ) {
@@ -1516,9 +1585,9 @@ private fun ReadOnlyNoteScreen(
                     .padding(horizontal = if (compact) 10.dp else 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                PageChip("All (${pages.size})", selected = selectedPage == -1) { selectedPage = -1 }
+                PageChip("All (${pages.size})", selected = selectedPage == -1) { selectedPage = -1; focusBody() }
                 pages.forEachIndexed { idx, _ ->
-                    PageChip("Page ${idx + 1}", selected = selectedPage == idx) { selectedPage = idx }
+                    PageChip("Page ${idx + 1}", selected = selectedPage == idx) { selectedPage = idx; focusBody() }
                 }
             }
         }
@@ -1535,38 +1604,34 @@ private fun ReadOnlyNoteScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                // Clicking anywhere on the page gives the body keyboard focus back (observed, not consumed).
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.type == PointerEventType.Press) focusBody()
+                        }
+                    }
+                }
+                // Mouse wheel / trackpad fallback (WEB-4 item 5): if no scrollable consumed a wheel event, scroll here.
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Final)
+                            if (event.type != PointerEventType.Scroll) continue
+                            val unconsumed = event.changes.filterNot { it.isConsumed }
+                            if (unconsumed.isEmpty()) continue
+                            val dy = unconsumed.sumOf { it.scrollDelta.y.toDouble() }.toFloat()
+                            if (dy == 0f) continue
+                            unconsumed.forEach { it.consume() }
+                            scrollScope.launch { listState.scrollBy(wheelDeltaToPx(dy, density.density)) }
+                        }
+                    }
+                }
                 .focusRequester(focusRequester)
                 .focusable()
                 .onPreviewKeyEvent { ev ->
-                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    when (ev.key) {
-                        Key.PageDown, Key.Spacebar -> {
-                            scrollScope.launch { listState.animateScrollBy(480f) }
-                            true
-                        }
-                        Key.PageUp -> {
-                            scrollScope.launch { listState.animateScrollBy(-480f) }
-                            true
-                        }
-                        Key.DirectionDown -> {
-                            scrollScope.launch { listState.animateScrollBy(140f) }
-                            true
-                        }
-                        Key.DirectionUp -> {
-                            scrollScope.launch { listState.animateScrollBy(-140f) }
-                            true
-                        }
-                        Key.MoveHome -> {
-                            scrollScope.launch { listState.animateScrollToItem(0) }
-                            true
-                        }
-                        Key.MoveEnd -> {
-                            val last = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                            scrollScope.launch { listState.animateScrollToItem(last) }
-                            true
-                        }
-                        else -> false
-                    }
+                    ev.type == KeyEventType.KeyDown && handleScrollKey(ev.key, includeSpace = true)
                 },
             contentPadding = PaddingValues(
                 horizontal = if (compact) 10.dp else 20.dp,
@@ -1654,6 +1719,60 @@ private fun ReadOnlyNoteScreen(
                 onSelect = ::runExport,
                 onDismiss = { if (!exporting) saveAsDialogOpen = false },
             )
+        }
+    }
+}
+
+/** Confirmation before deleting a folder (the web catalog has no Trash: its notes move to All notes). */
+@Composable
+private fun FolderDeleteDialog(
+    folderName: String,
+    noteCount: Int,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = SameSameTheme.colors
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = colors.card,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 380.dp)
+                .border(1.dp, colors.divider, RoundedCornerShape(22.dp)),
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = FolderDeletePrompt.TITLE,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                )
+                Text(
+                    text = FolderDeletePrompt.message(folderName, noteCount),
+                    fontSize = 14.sp,
+                    color = colors.textSecondary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    ) { Text(FolderDeletePrompt.CANCEL, fontSize = 13.sp) }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = onConfirm,
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    ) { Text(FolderDeletePrompt.CONFIRM, fontSize = 13.sp) }
+                }
+            }
         }
     }
 }
@@ -1803,6 +1922,16 @@ private fun PageChip(label: String, selected: Boolean, onClick: () -> Unit) {
             .padding(horizontal = 12.dp, vertical = 6.dp),
     )
 }
+
+/** Keyboard scroll steps in the note view (px): PageDown/Space and arrow keys. */
+private const val NoteScrollPage = 480f
+private const val NoteScrollLine = 140f
+
+/**
+ * Converts a Compose wheel delta (desktop/web report "lines", about 1 per notch; trackpads give fractions) into pixels
+ * for the fallback wheel handler: 64 dp per line, the same order as the browser's own line scroll.
+ */
+internal fun wheelDeltaToPx(deltaLines: Float, density: Float): Float = deltaLines * 64f * density
 
 private fun LibrarySort.label(): String = when (this) {
     LibrarySort.ModifiedNewest -> "Newest first"
