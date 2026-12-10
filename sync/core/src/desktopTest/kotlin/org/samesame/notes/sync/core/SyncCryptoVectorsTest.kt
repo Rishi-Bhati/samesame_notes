@@ -1,6 +1,7 @@
 package org.samesame.notes.sync.core
 
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertThrows
@@ -66,7 +67,7 @@ class SyncCryptoVectorsTest {
     }
 
     @Test
-    fun matchesTypeScriptCryptoVectorsByteForByte() {
+    fun matchesTypeScriptCryptoVectorsByteForByte() = runBlocking {
         val v = loadVectors()
 
         // 1. Base64url + Hex encoding
@@ -106,11 +107,13 @@ class SyncCryptoVectorsTest {
 
         // Wrong AAD must fail authentication
         assertThrows(Exception::class.java) {
-            SyncCrypto.decryptJsonString(
-                key = catalogKey,
-                payload = EncryptedPayload(v.catalogJsonWithAad.ciphertext, v.catalogJsonWithAad.nonce),
-                aad = "wrong-note-id",
-            )
+            runBlocking {
+                SyncCrypto.decryptJsonString(
+                    key = catalogKey,
+                    payload = EncryptedPayload(v.catalogJsonWithAad.ciphertext, v.catalogJsonWithAad.nonce),
+                    aad = "wrong-note-id",
+                )
+            }
         }
 
         // 4. Keyed-hash blob ID + binary blob encryption matches crypto.ts byte-for-byte
@@ -131,7 +134,7 @@ class SyncCryptoVectorsTest {
     }
 
     @Test
-    fun noteKeyWrappingBindsToNoteIdAad() {
+    fun noteKeyWrappingBindsToNoteIdAad() = runBlocking {
         val vaultKey = SyncCrypto.generateRandomKey()
         val noteKey = SyncCrypto.generateRandomKey()
 
@@ -140,8 +143,11 @@ class SyncCryptoVectorsTest {
         assertThat(unwrapped).isEqualTo(noteKey)
 
         assertThrows(Exception::class.java) {
-            SyncCrypto.unwrapNoteKey(vaultKey, "note-other", wrapped)
+            runBlocking {
+                SyncCrypto.unwrapNoteKey(vaultKey, "note-other", wrapped)
+            }
         }
+        Unit
     }
 
     @Test

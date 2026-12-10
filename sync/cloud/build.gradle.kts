@@ -1,5 +1,6 @@
 plugins {
     alias(libs.plugins.samesame.kmp.library)
+    alias(libs.plugins.samesame.kmp.web)
     alias(libs.plugins.kotlin.serialization)
 }
 
@@ -21,6 +22,9 @@ kotlin {
         }
         getByName("jvmSharedMain").dependencies {
             implementation(libs.ktor.client.cio)
+        }
+        getByName("wasmJsMain").dependencies {
+            implementation(libs.ktor.client.js)
         }
         getByName("desktopTest").dependencies {
             implementation(projects.sync.core)

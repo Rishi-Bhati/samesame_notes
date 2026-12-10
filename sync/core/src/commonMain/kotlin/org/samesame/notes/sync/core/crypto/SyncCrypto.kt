@@ -33,34 +33,20 @@ object SyncCrypto {
      * RFC 5869 HKDF-SHA256 with fixed salt `"samesame-cloud-v1"` and [info] UTF-8 bytes.
      * Matches WebCrypto `deriveSubkey(masterKeyBytes, info, "aes-gcm" | "hmac")` in `cloud/client/src/crypto.ts`.
      */
-    fun deriveSubkey(masterKeyBytes: ByteArray, info: String, lengthBytes: Int = KEY_BYTES): ByteArray {
-        require(lengthBytes in 1..(255 * 32)) { "Invalid HKDF output length: $lengthBytes" }
-        val prk = CryptoPrimitives.hmacSha256(SALT_BYTES, masterKeyBytes)
-        val infoBytes = info.encodeToByteArray()
-        val out = ByteArray(lengthBytes)
-        var offset = 0
-        var counter = 1
-        var prev = ByteArray(0)
-        while (offset < lengthBytes) {
-            val input = ByteArray(prev.size + infoBytes.size + 1)
-            prev.copyInto(input, 0)
-            infoBytes.copyInto(input, prev.size)
-            input[input.lastIndex] = counter.toByte()
-            prev = CryptoPrimitives.hmacSha256(prk, input)
-            val take = minOf(prev.size, lengthBytes - offset)
-            prev.copyInto(out, offset, 0, take)
-            offset += take
-            counter += 1
-        }
-        return out
-    }
+    suspend fun deriveSubkey(masterKeyBytes: ByteArray, info: String, lengthBytes: Int = KEY_BYTES): ByteArray =
+        CryptoPrimitives.hkdfSha256(
+            ikm = masterKeyBytes,
+            salt = SALT_BYTES,
+            info = info.encodeToByteArray(),
+            lengthBytes = lengthBytes,
+        )
 
-    fun deriveCatalogKey(vaultKey: ByteArray): ByteArray = deriveSubkey(vaultKey, INFO_CATALOG_KEY)
-    fun deriveNoteKeyWrapKey(vaultKey: ByteArray): ByteArray = deriveSubkey(vaultKey, INFO_NOTE_KEY_WRAP)
-    fun deriveBlobKey(noteKey: ByteArray): ByteArray = deriveSubkey(noteKey, INFO_BLOB_ENC)
-    fun deriveBlobMacKey(noteKey: ByteArray): ByteArray = deriveSubkey(noteKey, INFO_BLOB_MAC)
+    suspend fun deriveCatalogKey(vaultKey: ByteArray): ByteArray = deriveSubkey(vaultKey, INFO_CATALOG_KEY)
+    suspend fun deriveNoteKeyWrapKey(vaultKey: ByteArray): ByteArray = deriveSubkey(vaultKey, INFO_NOTE_KEY_WRAP)
+    suspend fun deriveBlobKey(noteKey: ByteArray): ByteArray = deriveSubkey(noteKey, INFO_BLOB_ENC)
+    suspend fun deriveBlobMacKey(noteKey: ByteArray): ByteArray = deriveSubkey(noteKey, INFO_BLOB_MAC)
 
-    fun wrapNoteKey(
+    suspend fun wrapNoteKey(
         vaultKey: ByteArray,
         noteId: String,
         noteKey: ByteArray,
@@ -75,7 +61,7 @@ object SyncCrypto {
         )
     }
 
-    fun unwrapNoteKey(vaultKey: ByteArray, noteId: String, wrapped: WrappedKey): ByteArray {
+    suspend fun unwrapNoteKey(vaultKey: ByteArray, noteId: String, wrapped: WrappedKey): ByteArray {
         val wrapKey = deriveNoteKeyWrapKey(vaultKey)
         val iv = Encoding.fromBase64Url(wrapped.nonce)
         val ct = Encoding.fromBase64Url(wrapped.ciphertext)
@@ -88,7 +74,7 @@ object SyncCrypto {
      * Encrypts a UTF-8 JSON string using AES-256-GCM with optional AAD (recordId or noteId).
      * Matches `encryptJson` in `cloud/client/src/crypto.ts`.
      */
-    fun encryptJsonString(
+    suspend fun encryptJsonString(
         key: ByteArray,
         json: String,
         aad: String? = null,
@@ -105,7 +91,7 @@ object SyncCrypto {
     /**
      * Decrypts an [EncryptedPayload] produced by [encryptJsonString] or `crypto.ts` `encryptJson`.
      */
-    fun decryptJsonString(key: ByteArray, payload: EncryptedPayload, aad: String? = null): String {
+    suspend fun decryptJsonString(key: ByteArray, payload: EncryptedPayload, aad: String? = null): String {
         val iv = Encoding.fromBase64Url(payload.nonce)
         val ct = Encoding.fromBase64Url(payload.ciphertext)
         val aadBytes = if (!aad.isNullOrEmpty()) aad.encodeToByteArray() else null
@@ -117,7 +103,7 @@ object SyncCrypto {
      * Encrypts binary blob bytes as `iv (12 bytes) || ciphertext+tag`.
      * Matches `encryptBytes` in `cloud/client/src/crypto.ts`.
      */
-    fun encryptBytes(
+    suspend fun encryptBytes(
         key: ByteArray,
         plaintext: ByteArray,
         iv: ByteArray = CryptoPrimitives.randomBytes(IV_BYTES),
@@ -133,7 +119,7 @@ object SyncCrypto {
     /**
      * Decrypts binary blob bytes produced by [encryptBytes] or `crypto.ts` `encryptBytes`.
      */
-    fun decryptBytes(key: ByteArray, blob: ByteArray): ByteArray {
+    suspend fun decryptBytes(key: ByteArray, blob: ByteArray): ByteArray {
         require(blob.size >= IV_BYTES + 16) { "Encrypted blob too short: ${blob.size}" }
         val iv = blob.copyOfRange(0, IV_BYTES)
         val ct = blob.copyOfRange(IV_BYTES, blob.size)
@@ -144,6 +130,6 @@ object SyncCrypto {
      * Computes a deterministic keyed-hash blob ID (`hex(HMAC-SHA256(hmacKey, plaintext))`).
      * Matches `computeKeyedBlobId` in `cloud/client/src/crypto.ts` byte-for-byte.
      */
-    fun computeKeyedBlobId(hmacKey: ByteArray, plaintext: ByteArray): String =
+    suspend fun computeKeyedBlobId(hmacKey: ByteArray, plaintext: ByteArray): String =
         Encoding.toHex(CryptoPrimitives.hmacSha256(hmacKey, plaintext))
 }

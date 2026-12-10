@@ -1,5 +1,6 @@
 plugins {
     alias(libs.plugins.samesame.kmp.library)
+    alias(libs.plugins.samesame.kmp.web)
     alias(libs.plugins.kotlin.serialization)
 }
 

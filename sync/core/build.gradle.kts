@@ -1,5 +1,6 @@
 plugins {
     alias(libs.plugins.samesame.kmp.library)
+    alias(libs.plugins.samesame.kmp.web)
     alias(libs.plugins.kotlin.serialization)
 }
 
@@ -12,6 +13,9 @@ kotlin {
             api(projects.sync.records)
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.serialization.json)
+        }
+        commonTest.dependencies {
+            implementation(libs.kotlinx.coroutines.test)
         }
     }
 }
