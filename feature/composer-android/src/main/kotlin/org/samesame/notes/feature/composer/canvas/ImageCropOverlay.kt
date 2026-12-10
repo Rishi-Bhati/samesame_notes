@@ -49,6 +49,8 @@ import kotlin.math.abs
 internal fun BoxScope.ImageCropOverlay(
     frame: ObjectFrame,
     pageOrigin: Offset,
+    /** The virtual rotation of the page (null = upright): the frame is in its unrotated content space. */
+    turn: PageTurn?,
     viewport: Viewport,
     crop: CropFraction,
     onCropChange: (CropFraction) -> Unit,
@@ -58,12 +60,14 @@ internal fun BoxScope.ImageCropOverlay(
     val latestCrop by rememberUpdatedState(crop)
     val latestFrame by rememberUpdatedState(frame)
     val latestOrigin by rememberUpdatedState(pageOrigin)
+    val latestTurn by rememberUpdatedState(turn)
     val change by rememberUpdatedState(onCropChange)
     val accent = ObjectChrome.accent
     // Crop corner in fractions -> view px, through the (rotated) frame and the viewport.
     fun toView(f: ObjectFrame, origin: Offset, fx: Float, fy: Float): Offset {
         val p = f.toWorld((fx - 0.5f) * f.w, (fy - 0.5f) * f.h)
-        return viewport.docToView(Offset(origin.x + p.x, origin.y + p.y))
+        val onPage = Offset(p.x, p.y).let { q -> turn?.toPage(q) ?: q }
+        return viewport.docToView(Offset(origin.x + onPage.x, origin.y + onPage.y))
     }
     val path = remember { Path() }
     // The top bar is a sibling above the gesture layer: siblings don't share touches, so Done / Cancel never reach
@@ -75,9 +79,10 @@ internal fun BoxScope.ImageCropOverlay(
                 val down = awaitFirstDown(requireUnconsumed = false)
                 down.consume()
                 val f = latestFrame
-                val scale = viewport.scale
+                val scale = viewport.scale * (latestTurn?.scale ?: 1f)
                 fun fraction(view: Offset): Pt {
-                    val d = viewport.viewToDoc(view) - latestOrigin
+                    val onPage = viewport.viewToDoc(view) - latestOrigin
+                    val d = latestTurn?.toContent(onPage) ?: onPage
                     val l = f.toLocal(Pt(d.x, d.y))
                     return Pt(l.x / f.w + 0.5f, l.y / f.h + 0.5f)
                 }
@@ -176,6 +181,8 @@ private fun CropBarButton(label: String, enabled: Boolean, onClick: () -> Unit) 
 internal fun BoxScope.LassoCropOverlay(
     frame: ObjectFrame,
     pageOrigin: Offset,
+    /** The virtual rotation of the page (null = upright): the frame is in its unrotated content space. */
+    turn: PageTurn?,
     viewport: Viewport,
     outline: List<Pt>,
     drawing: Boolean,
@@ -186,11 +193,13 @@ internal fun BoxScope.LassoCropOverlay(
 ) {
     val latestFrame by rememberUpdatedState(frame)
     val latestOrigin by rememberUpdatedState(pageOrigin)
+    val latestTurn by rememberUpdatedState(turn)
     val change by rememberUpdatedState(onOutlineChange)
     val accent = ObjectChrome.accent
     fun toView(f: ObjectFrame, origin: Offset, fx: Float, fy: Float): Offset {
         val p = f.toWorld((fx - 0.5f) * f.w, (fy - 0.5f) * f.h)
-        return viewport.docToView(Offset(origin.x + p.x, origin.y + p.y))
+        val onPage = Offset(p.x, p.y).let { q -> turn?.toPage(q) ?: q }
+        return viewport.docToView(Offset(origin.x + onPage.x, origin.y + onPage.y))
     }
     val path = remember { Path() }
     // The top bar is a sibling above the gesture layer: siblings don't share touches, so Done / Cancel never reach the
@@ -202,7 +211,8 @@ internal fun BoxScope.LassoCropOverlay(
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val f = latestFrame
                 fun fraction(view: Offset): Pt {
-                    val d = viewport.viewToDoc(view) - latestOrigin
+                    val onPage = viewport.viewToDoc(view) - latestOrigin
+                    val d = latestTurn?.toContent(onPage) ?: onPage
                     val l = f.toLocal(Pt(d.x, d.y))
                     return LassoCrop.clamp(Pt(l.x / f.w + 0.5f, l.y / f.h + 0.5f))
                 }
