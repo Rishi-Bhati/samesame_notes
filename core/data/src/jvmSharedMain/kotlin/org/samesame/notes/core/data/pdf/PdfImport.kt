@@ -24,6 +24,9 @@ class PdfImportException(val reason: PdfImportError, cause: Throwable? = null) :
  */
 fun interface PdfPasswordSource {
     suspend fun unlock(file: java.io.File): java.io.File?
+
+    /** Same as [unlock], carrying the file's display name for multi-file prompts. */
+    suspend fun unlock(file: java.io.File, displayName: String?): java.io.File? = unlock(file)
 }
 
 /** The pages of one PDF as the importer sees them; the Android implementation wraps `PdfRenderer`. */

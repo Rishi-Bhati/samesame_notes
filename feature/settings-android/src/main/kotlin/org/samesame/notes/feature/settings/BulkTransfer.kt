@@ -31,6 +31,7 @@ import org.samesame.notes.core.model.Note
 import org.samesame.notes.core.model.NoteFilter
 import org.samesame.notes.core.model.NoteId
 import org.samesame.notes.core.model.SortOrder
+import org.samesame.notes.feature.share.pdf.PdfPasswordPrompt
 import java.io.IOException
 import javax.inject.Inject
 
@@ -58,20 +59,29 @@ class BulkTransferViewModel @Inject constructor(
     private val _state = MutableStateFlow<BulkState>(BulkState.Idle)
     val state: StateFlow<BulkState> = _state.asStateFlow()
 
+    /** Asks for the password of protected PDFs during bulk import, with Skip / Skip all. */
+    val pdfPasswords: PdfPasswordPrompt = PdfPasswordPrompt(context, allowSkipAll = true)
+
     fun toggle(id: NoteId) { _selection.value = _selection.value.toggle(id) }
     fun toggleAll(selectable: List<NoteId>) { _selection.value = _selection.value.toggleAll(selectable) }
     fun retain(selectable: List<NoteId>) { _selection.value = _selection.value.retain(selectable) }
 
     fun importUris(uris: List<Uri>) {
         if (uris.isEmpty() || _state.value is BulkState.Running) return
+        pdfPasswords.resetBulk()
         _state.value = BulkState.Running(importing = true, done = 0, total = uris.size, name = "")
         viewModelScope.launch {
             val sources = withContext(Dispatchers.IO) { uris.map { it.toSource() } }
-            val summary = importer.importAll(sources) { done, total, name ->
+            val summary = importer.importAll(sources, pdfPasswords = pdfPasswords) { done, total, name ->
                 _state.value = BulkState.Running(importing = true, done = done, total = total, name = name)
             }
             _state.value = BulkState.Finished(importing = true, lines = BulkSummary.of(summary))
         }
+    }
+
+    override fun onCleared() {
+        pdfPasswords.cancelPending()
+        super.onCleared()
     }
 
     suspend fun linkedFilesBytes(ids: List<NoteId>): Long = transfer.linkedFilesBytes(ids)

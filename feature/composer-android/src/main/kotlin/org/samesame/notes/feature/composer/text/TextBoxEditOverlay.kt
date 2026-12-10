@@ -38,23 +38,26 @@ import org.samesame.notes.feature.composer.canvas.DocumentLayout
 import org.samesame.notes.feature.composer.canvas.Viewport
 import org.samesame.notes.feature.composer.canvas.drawObjectChrome
 
-/** Where the box of [this] sits on page [pageIndex] while it is edited (upright, centred where the turned box is). */
+/** Where the box of [this] sits on page [pageIndex] while it is edited (turned with the page). */
 internal fun TextBoxEditor.placement(layout: DocumentLayout, pageIndex: Int): BoxPlacement =
     BoxPlacement.of(layout, pageIndex, rect.left, rect.top, rect.width, height)
 
-/** The box rect of [editor] in view px on page [pageIndex] of [layout]. */
-internal fun TextBoxEditor.viewRect(viewport: Viewport, layout: DocumentLayout, pageIndex: Int): androidx.compose.ui.geometry.Rect {
-    val p = placement(layout, pageIndex)
-    val tl = viewport.docToView(p.topLeft)
-    val s = viewport.scale * p.scale
-    return androidx.compose.ui.geometry.Rect(tl.x, tl.y, tl.x + rect.width * s, tl.y + height * s)
+/** True when [viewPoint] (view px) lands inside the (possibly rotated) box of [this] on [pageIndex]. */
+internal fun TextBoxEditor.containsViewPoint(
+    viewport: Viewport,
+    layout: DocumentLayout,
+    pageIndex: Int,
+    viewPoint: Offset,
+): Boolean {
+    val local = placement(layout, pageIndex).toLocal(viewport.viewToDoc(viewPoint))
+    return local.x in 0f..rect.width && local.y in 0f..height
 }
 
 /**
  * The inline editor over a text box: draws the box outline and its text with a caret, takes the IME, caret and selection
  * gestures and the selection handles. A tap outside the box calls [onOutsideTap] (the host ends the edit); drags outside
  * are left to the canvas (scroll, zoom). Fills the canvas overlay; the text lives in the box's local space, mapped by
- * the viewport.
+ * the viewport and the page's virtual rotation.
  */
 @Composable
 internal fun BoxScope.TextBoxEditOverlay(
@@ -70,7 +73,7 @@ internal fun BoxScope.TextBoxEditOverlay(
     val placement = editor.placement(layout, pageIndex)
     val scale = viewport.scale * placement.scale
     val topLeft = viewport.docToView(placement.topLeft)
-    SideEffect { state.transform = ViewTransform(scale, topLeft.x, topLeft.y) }
+    SideEffect { state.transform = ViewTransform(scale, topLeft.x, topLeft.y, placement.rotationDeg.toFloat()) }
     RichTextCaretBlink(state)
     RichTextToolbarEffect(state) { coords }
     val outsideTap by rememberUpdatedState(onOutsideTap)
@@ -86,7 +89,7 @@ internal fun BoxScope.TextBoxEditOverlay(
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     val e = current
                     if (e.state.handleAt(down.position) != null) return@awaitEachGesture
-                    if (e.viewRect(latestViewport, latestLayout, latestIndex).contains(down.position)) return@awaitEachGesture
+                    if (e.containsViewPoint(latestViewport, latestLayout, latestIndex, down.position)) return@awaitEachGesture
                     val slop = viewConfiguration.touchSlop
                     val tapped = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                         while (true) {
@@ -112,9 +115,11 @@ internal fun BoxScope.TextBoxEditOverlay(
             val h = editor.height
             // the reference's edit chrome: outline, 8 hollow handles and the rotate handle (not interactive while typing).
             val wv = editor.rect.width * t.scale; val hv = h * t.scale
-            drawObjectChrome(ObjectFrame(t.translateX + wv / 2f, t.translateY + hv / 2f, wv, hv, 0f), rotatable = true, dark = dark)
+            val center = t.docToView(editor.rect.width / 2f, h / 2f)
+            drawObjectChrome(ObjectFrame(center.x, center.y, wv, hv, t.rotationDeg), rotatable = true, dark = dark)
             withTransform({
                 translate(t.translateX, t.translateY)
+                if (t.rotationDeg != 0f) rotate(t.rotationDeg, Offset.Zero)
                 scale(t.scale, t.scale, Offset.Zero)
             }) {
                 drawIntoCanvas { state.engine.drawPage(it.nativeCanvas, 0, state.decorations(), inPageSpace = true) }

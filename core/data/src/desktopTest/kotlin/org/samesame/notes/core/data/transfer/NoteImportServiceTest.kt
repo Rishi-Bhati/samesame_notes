@@ -181,4 +181,43 @@ class NoteImportServiceTest {
         service.importAll(listOf(src("a.sdocx", "A"), src("b.sdocx", "B"))) { done, total, name -> seen += "$done/$total $name" }
         assertThat(seen).containsExactly("0/2 a.sdocx", "1/2 b.sdocx", "2/2 ").inOrder()
     }
+
+    @Test fun bulkImportUnlocksAndSkipsProtectedPdfsWithDisplayNames() = runBlocking<Unit> {
+        val calls = Calls()
+        val service = NoteImportService(repo(calls), tmp.newFolder("import"))
+        val promptedNames = ArrayList<String?>()
+        var skipAll = false
+        val passwords = object : PdfPasswordSource {
+            override suspend fun unlock(file: File): File? = unlock(file, null)
+            override suspend fun unlock(file: File, displayName: String?): File? {
+                val content = file.readText()
+                if (content != "secret") return file // open PDF passes through even after Skip all
+                promptedNames += displayName
+                return when (displayName) {
+                    "unlock-me.pdf" -> File(file.parentFile, "unlocked.pdf").also { it.writeText("opened") }
+                    "skip-one.pdf" -> null
+                    "skip-all-trigger.pdf" -> {
+                        skipAll = true
+                        null
+                    }
+                    else -> if (skipAll) null else file
+                }
+            }
+        }
+        val summary = service.importAll(
+            listOf(
+                src("unlock-me.pdf", "secret"),
+                src("skip-one.pdf", "secret"),
+                src("plain.pdf", "open"),
+                src("skip-all-trigger.pdf", "secret"),
+                src("after-skip-all.pdf", "secret"),
+                src("still-open.pdf", "open2"),
+            ),
+            pdfPasswords = passwords,
+        )
+        assertThat(summary.imported).hasSize(3)
+        assertThat(summary.failures).containsExactly(ImportFailure.CANCELLED, 3)
+        assertThat(calls.made).containsExactly("importPdf:opened", "importPdf:open", "importPdf:open2").inOrder()
+        assertThat(promptedNames).containsExactly("unlock-me.pdf", "skip-one.pdf", "skip-all-trigger.pdf", "after-skip-all.pdf").inOrder()
+    }
 }

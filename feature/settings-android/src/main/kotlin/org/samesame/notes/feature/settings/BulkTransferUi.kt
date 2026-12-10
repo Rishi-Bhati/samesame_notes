@@ -57,6 +57,7 @@ import org.samesame.notes.core.export.ExportFormat
 import org.samesame.notes.core.model.Note
 import org.samesame.notes.feature.share.SaveAsFileDialog
 import org.samesame.notes.feature.share.TransferProgressDialog
+import org.samesame.notes.feature.share.pdf.PdfPasswordPromptHost
 
 /** Settings > Import notes: the system multi-file picker; every picked file is imported (see [BulkTransferViewModel]). */
 @Composable
@@ -69,9 +70,13 @@ internal fun rememberImportLauncher(viewModel: BulkTransferViewModel): () -> Uni
     return { picker.launch(arrayOf("*/*")) }
 }
 
-/** Progress and result dialogs of a bulk run, shown over whichever Settings page is open. */
+/** Progress, password prompt and result dialogs of a bulk run, shown over whichever Settings page is open. */
 @Composable
 internal fun BulkTransferOverlay(viewModel: BulkTransferViewModel) {
+    if (viewModel.pdfPasswords.isPrompting) {
+        PdfPasswordPromptHost(viewModel.pdfPasswords)
+        return
+    }
     when (val s = viewModel.state.collectAsStateWithLifecycle().value) {
         BulkState.Idle -> Unit
         is BulkState.Running -> TransferProgressDialog(

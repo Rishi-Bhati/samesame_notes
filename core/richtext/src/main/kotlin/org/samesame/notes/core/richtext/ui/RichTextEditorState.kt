@@ -40,8 +40,13 @@ import org.samesame.notes.core.richtext.input.KeyStyle
 import org.samesame.notes.core.richtext.input.RichTextKeyHandler
 import org.samesame.notes.core.richtext.input.RichTextInputConnection
 import org.samesame.notes.core.richtext.layout.ColumnSlice
+import org.samesame.notes.core.richtext.layout.PuPoint
 import org.samesame.notes.core.richtext.layout.TextPageGeometry
 import org.samesame.notes.core.richtext.layout.ViewTransform
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** Which selection handle is shown / dragged. */
@@ -473,23 +478,46 @@ class RichTextEditorState(
 
     // ---------------------------------------------------------------- geometry helpers (view px)
 
-    private fun toDoc(p: Offset) = transform.viewToDoc(p.x, p.y)
+    private fun toDoc(p: Offset): PuPoint {
+        val d = transform.viewToDoc(p.x, p.y)
+        return geometry.displayToText(d.x, d.y)
+    }
 
     fun caretInView(offset: Int): Pair<Offset, Offset> {
         val c: CaretGeometry = engine.textCaret(offset)
+        val top = geometry.textToDisplay(c.pageIndex, c.x, c.top)
+        val bot = geometry.textToDisplay(c.pageIndex, c.x, c.bottom)
         val t = transform
-        return Offset(t.docToViewX(c.x), t.docToViewY(c.top)) to Offset(t.docToViewX(c.x), t.docToViewY(c.bottom))
+        val a = t.docToView(top.x, top.y)
+        val b = t.docToView(bot.x, bot.y)
+        return Offset(a.x, a.y) to Offset(b.x, b.y)
+    }
+
+    /** Clockwise rotation in degrees of the text at [offset] on screen (page turn + view transform). */
+    fun caretRotationDeg(offset: Int): Float {
+        val page = engine.textCaret(offset).pageIndex
+        return ((transform.rotationDeg + geometry.pageRotation(page)) % 360f + 360f) % 360f
+    }
+
+    /** True when a drag [delta] (view px) moves along the text's forward reading direction past [slop]. */
+    internal fun isGhostSwipeForward(delta: Offset, slop: Float): Boolean {
+        val rot = caretRotationDeg(body.selection.min)
+        val local = rotateOffset(delta.x, delta.y, -rot)
+        return local.x > slop && abs(local.y) < local.x * 0.6f
     }
 
     /** Centre of a handle's body in view px. */
     internal fun handleCenter(h: SelectionHandle): Offset {
         val sel = body.selection
         val r = handleRadius
-        return when (h) {
-            SelectionHandle.Insertion -> caretInView(sel.min).second.let { Offset(it.x, it.y + r * sqrt(2f)) }
-            SelectionHandle.Start -> caretInView(sel.min).second.let { Offset(it.x - r, it.y + r) }
-            SelectionHandle.End -> caretInView(sel.max).second.let { Offset(it.x + r, it.y + r) }
+        val offset = if (h == SelectionHandle.End) sel.max else sel.min
+        val anchor = caretInView(offset).second
+        val (dx, dy) = when (h) {
+            SelectionHandle.Insertion -> 0f to r * sqrt(2f)
+            SelectionHandle.Start -> -r to r
+            SelectionHandle.End -> r to r
         }
+        return anchor + rotateOffset(dx, dy, caretRotationDeg(offset))
     }
 
     internal fun visibleHandles(): List<SelectionHandle> {
@@ -505,8 +533,19 @@ class RichTextEditorState(
     fun selectionRectInView(): Rect {
         val sel = body.selection
         val r = engine.selectionBounds(sel.min, sel.max)
+        val page = engine.caret(sel.min).pageIndex
+        val dr = geometry.textRectToDisplay(page, r)
         val t = transform
-        return Rect(t.docToViewX(r.left), t.docToViewY(r.top), t.docToViewX(r.right), t.docToViewY(r.bottom))
+        val p0 = t.docToView(dr.left, dr.top)
+        val p1 = t.docToView(dr.right, dr.top)
+        val p2 = t.docToView(dr.right, dr.bottom)
+        val p3 = t.docToView(dr.left, dr.bottom)
+        return Rect(
+            minOf(p0.x, p1.x, p2.x, p3.x),
+            minOf(p0.y, p1.y, p2.y, p3.y),
+            maxOf(p0.x, p1.x, p2.x, p3.x),
+            maxOf(p0.y, p1.y, p2.y, p3.y),
+        )
     }
 
     // ---------------------------------------------------------------- gestures (view px)
@@ -631,7 +670,7 @@ class RichTextEditorState(
         val sel = body.selection
         val anchor = caretInView(if (h == SelectionHandle.End) sel.max else sel.min)
         // Keep the finger's offset to the caret's mid-line so the text under the finger stays visible.
-        val mid = Offset(anchor.first.x, (anchor.first.y + anchor.second.y) / 2f)
+        val mid = Offset((anchor.first.x + anchor.second.x) / 2f, (anchor.first.y + anchor.second.y) / 2f)
         dragTouchOffset = p - mid
         toolbarVisible = false
         magnifierCenter = mid
@@ -652,7 +691,7 @@ class RichTextEditorState(
             SelectionHandle.End -> body.selection.max
             else -> body.selection.min
         }
-        magnifierCenter = caretCenter(moved).let { Offset(target.x, it.y) }
+        magnifierCenter = caretCenter(moved)
     }
 
     fun endHandleDrag() {
@@ -663,7 +702,7 @@ class RichTextEditorState(
 
     private fun caretCenter(offset: Int): Offset {
         val (a, b) = caretInView(offset)
-        return Offset(a.x, (a.y + b.y) / 2f)
+        return Offset((a.x + b.x) / 2f, (a.y + b.y) / 2f)
     }
 
     /** Hides handles and toolbar (e.g. on scroll start or mode switch). */
@@ -875,6 +914,20 @@ class RichTextEditorState(
             columnTop = slice.columnTop,
             firstBaseline = engine.layout.getLineBaseline(slice.firstLine).toFloat(),
         )
+    }
+}
+
+/** Rotates ([dx], [dy]) clockwise by [degrees] (exact for quarter turns). */
+internal fun rotateOffset(dx: Float, dy: Float, degrees: Float): Offset = when (((degrees % 360f) + 360f) % 360f) {
+    0f -> Offset(dx, dy)
+    90f -> Offset(-dy, dx)
+    180f -> Offset(-dx, -dy)
+    270f -> Offset(dy, -dx)
+    else -> {
+        val rad = degrees * (PI / 180.0)
+        val c = cos(rad).toFloat()
+        val s = sin(rad).toFloat()
+        Offset(dx * c - dy * s, dx * s + dy * c)
     }
 }
 
