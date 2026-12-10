@@ -4,6 +4,7 @@ import java.util.Locale
 import javax.inject.Inject
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.MapProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Copy
@@ -82,8 +83,8 @@ abstract class BuildTextCrdtAndroidNativeTask : DefaultTask() {
     @get:Input abstract val cargoBin: Property<String>
     @get:Input abstract val envVars: MapProperty<String, String>
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val crateSrcDir: DirectoryProperty
-    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val crateCargoToml: Property<File>
-    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val workspaceCargoToml: Property<File>
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val crateCargoToml: RegularFileProperty
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val workspaceCargoToml: RegularFileProperty
     @get:OutputDirectory abstract val outputJniLibsDir: DirectoryProperty
 
     @TaskAction
@@ -142,8 +143,8 @@ val buildTextCrdtAndroidNative = tasks.register<BuildTextCrdtAndroidNativeTask>(
     }
     envVars.set(androidEnv)
     crateSrcDir.set(nativeDir.dir("ss_text_crdt/src"))
-    crateCargoToml.set(nativeDir.dir("ss_text_crdt").file("Cargo.toml").asFile)
-    workspaceCargoToml.set(nativeDir.file("Cargo.toml").asFile)
+    crateCargoToml.set(nativeDir.dir("ss_text_crdt").file("Cargo.toml"))
+    workspaceCargoToml.set(nativeDir.file("Cargo.toml"))
     outputJniLibsDir.set(generatedAndroidJniLibsDir)
 }
 
