@@ -113,6 +113,13 @@
             </intent-filter>
         </activity>
 
+        <!-- A PDF from another app, viewed and annotated in place: started only by ShareReceiveActivity, never exported. -->
+        <activity
+            android:name=".PdfDocActivity"
+            android:exported="false"
+            android:theme="@style/Theme.SameSame"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation" />
+
         <!-- The markdown notes and library files editor: started only internally, never exported. -->
         <activity
             android:name=".NoteTextDocActivity"

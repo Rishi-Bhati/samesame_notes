@@ -202,7 +202,7 @@ fun FileViewerRoute(
                 ViewerKind.Pdf -> {
                     BackHandler(onBack = onClose)
                     PdfViewer(
-                        file = file, uri = uri, passwordPrompt = passwordPrompt, bar = bar,
+                        key = file.sha256, uri = uri, passwordPrompt = passwordPrompt, bar = bar,
                         onPageCount = { viewModel.learned(file, pageCount = it) },
                         onOpenWith = { openWith(file) },
                         onAnnotate = { viewModel.annotateAsNote(file) { context.contentResolver.openInputStream(uri) ?: throw java.io.FileNotFoundException() } },
@@ -251,7 +251,7 @@ fun FileViewerRoute(
 }
 
 @Composable
-private fun BusyOverlay() {
+internal fun BusyOverlay() {
     Box(
         Modifier.fillMaxSize().background(SameSameTheme.colors.scrim).pointerInput(Unit) { detectTapGestures { } },
         contentAlignment = Alignment.Center,
