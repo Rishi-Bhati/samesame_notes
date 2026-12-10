@@ -137,3 +137,6 @@ include(":web:storage-opfs")
 include(":web:library")
 include(":web:viewer")
 include(":web:app")
+
+// CLI tools for multi-writer sync testing (C7J).
+include(":tools:sync-cli")
