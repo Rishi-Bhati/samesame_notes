@@ -16,6 +16,7 @@ class UrlConnectionHttpTransport(
 ) : HttpTransport {
 
     override fun execute(request: HttpRequest): HttpResponse {
+        val body = request.body
         val conn = (URL(request.url).openConnection() as HttpURLConnection).apply {
             requestMethod = request.method
             connectTimeout = connectTimeoutMillis
@@ -25,14 +26,14 @@ class UrlConnectionHttpTransport(
             for ((k, v) in request.headers) {
                 setRequestProperty(k, v)
             }
-            if (request.body != null) {
+            if (body != null) {
                 doOutput = true
-                setFixedLengthStreamingMode(request.body.size)
+                setFixedLengthStreamingMode(body.size)
             }
         }
         try {
-            if (request.body != null) {
-                conn.outputStream.use { it.write(request.body) }
+            if (body != null) {
+                conn.outputStream.use { it.write(body) }
             }
             val status = conn.responseCode
             val stream = if (status in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
