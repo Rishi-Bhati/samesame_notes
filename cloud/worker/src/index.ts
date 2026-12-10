@@ -132,6 +132,31 @@ async function resolveAuthenticatedVaultAccountId(env: Env, request: Request, fa
   return fallback;
 }
 
+// Headers the Durable Objects trust as Worker-verified facts. A client must never be able to set them:
+// they are dropped from every incoming request and only re-added by the Worker after it checked auth.
+// (SEC-1 S1: a client-sent X-Skip-Vault-Notify hid notes from quota, account deletion and epoch fan-out.)
+const INTERNAL_HEADERS = [
+  "X-Auth-Mode",
+  "X-Account-Id",
+  "X-Device-Id",
+  "X-Vault-Epoch",
+  "X-Note-Id",
+  "X-Share-Id",
+  "X-Share-Secret",
+  "X-Skip-Vault-Notify",
+  "X-Note-Bytes",
+  "X-Server-Mode",
+];
+
+/** Decodes a path segment; null for malformed percent-encoding (SEC-1 S7: was an uncaught URIError -> 500). */
+function decodePathSegment(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
 function forwardToDO(
   stub: DurableObjectStub,
   request: Request,
@@ -141,6 +166,9 @@ function forwardToDO(
   const incomingUrl = new URL(request.url);
   const targetUrl = new URL(internalPath + incomingUrl.search, "https://do.internal");
   const headers = new Headers(request.headers);
+  for (const name of INTERNAL_HEADERS) {
+    headers.delete(name);
+  }
   if (extraHeaders) {
     for (const [k, v] of Object.entries(extraHeaders)) {
       headers.set(k, v);
@@ -152,6 +180,10 @@ function forwardToDO(
     body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
   };
   return stub.fetch(new Request(targetUrl.toString(), init));
+}
+
+function invalidPath(): Response {
+  return errorResponse(400, "INVALID_PATH", "Malformed percent-encoding in path");
 }
 
 function withVersionHeaders(res: Response, serverVersion: string, minClientVersion: string): Response {
@@ -453,7 +485,8 @@ export default {
     // NoteRoomDO share management routes (owner-only, stateless device token verified in Worker)
     const shareListMatch = path.match(/^\/api\/notes\/([^/]+)\/shares$/);
     if (shareListMatch) {
-      const noteId = decodeURIComponent(shareListMatch[1]);
+      const noteId = decodePathSegment(shareListMatch[1]);
+      if (noteId === null) return withVersionHeaders(invalidPath(), serverVersion, minClientVersion);
       const auth = await verifyStatelessDevice(env, request);
       if (!auth.ok) return withVersionHeaders(auth.response, serverVersion, minClientVersion);
       const roomStub = getNoteRoomStub(env, auth.device.accountId, noteId);
@@ -472,8 +505,9 @@ export default {
 
     const shareItemMatch = path.match(/^\/api\/notes\/([^/]+)\/shares\/([^/]+)$/);
     if (shareItemMatch) {
-      const noteId = decodeURIComponent(shareItemMatch[1]);
-      const shareId = decodeURIComponent(shareItemMatch[2]);
+      const noteId = decodePathSegment(shareItemMatch[1]);
+      const shareId = decodePathSegment(shareItemMatch[2]);
+      if (noteId === null || shareId === null) return withVersionHeaders(invalidPath(), serverVersion, minClientVersion);
       const auth = await verifyStatelessDevice(env, request);
       if (!auth.ok) return withVersionHeaders(auth.response, serverVersion, minClientVersion);
       const roomStub = getNoteRoomStub(env, auth.device.accountId, noteId);
@@ -493,7 +527,8 @@ export default {
     // NoteRoomDO HTTP routes (stateless owner token OR guest share token)
     const noteMatch = path.match(/^\/api\/notes\/([^/]+)\/(updates|snapshot|stats)$/);
     if (noteMatch) {
-      const noteId = decodeURIComponent(noteMatch[1]);
+      const noteId = decodePathSegment(noteMatch[1]);
+      if (noteId === null) return withVersionHeaders(invalidPath(), serverVersion, minClientVersion);
       const action = noteMatch[2];
       const shareTokenRaw = extractShareToken(request);
       if (shareTokenRaw && action !== "stats") {
@@ -538,7 +573,8 @@ export default {
     // NoteRoomDO WebSocket route (stateless owner token OR guest share token)
     const wsNoteMatch = path.match(/^\/ws\/note\/([^/]+)$/);
     if (method === "GET" && wsNoteMatch) {
-      const noteId = decodeURIComponent(wsNoteMatch[1]);
+      const noteId = decodePathSegment(wsNoteMatch[1]);
+      if (noteId === null) return withVersionHeaders(invalidPath(), serverVersion, minClientVersion);
       const shareTokenRaw = extractShareToken(request);
       if (shareTokenRaw) {
         const parsedShare = decodeShareToken(shareTokenRaw);

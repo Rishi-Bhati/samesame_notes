@@ -252,8 +252,8 @@ describe("SameSame Cloud Production Server", () => {
     expect(badRes.status).toBe(401);
 
     const wsResA = await SELF.fetch(
-      `https://samesame.test/ws/vault?accountId=${acct}&token=${encodeURIComponent(devA.deviceToken)}`,
-      { headers: { Upgrade: "websocket" } }
+      `https://samesame.test/ws/vault?accountId=${acct}`,
+      { headers: { Upgrade: "websocket", Authorization: `Bearer ${devA.deviceToken}` } }
     );
     expect(wsResA.status).toBe(101);
     const wsA = wsResA.webSocket!;
@@ -331,12 +331,12 @@ describe("SameSame Cloud Production Server", () => {
     const { paired: devB } = await pairSecondDevice(acct, devA.deviceToken, "Desktop B");
 
     const wsResA = await SELF.fetch(
-      `https://samesame.test/ws/vault?accountId=${acct}&token=${encodeURIComponent(devA.deviceToken)}`,
-      { headers: { Upgrade: "websocket" } }
+      `https://samesame.test/ws/vault?accountId=${acct}`,
+      { headers: { Upgrade: "websocket", Authorization: `Bearer ${devA.deviceToken}` } }
     );
     const wsResB = await SELF.fetch(
-      `https://samesame.test/ws/vault?accountId=${acct}&token=${encodeURIComponent(devB.deviceToken)}`,
-      { headers: { Upgrade: "websocket" } }
+      `https://samesame.test/ws/vault?accountId=${acct}`,
+      { headers: { Upgrade: "websocket", Authorization: `Bearer ${devB.deviceToken}` } }
     );
     expect(wsResA.status).toBe(101);
     expect(wsResB.status).toBe(101);
@@ -438,8 +438,8 @@ describe("SameSame Cloud Production Server", () => {
     const { paired: devB } = await pairSecondDevice(acct, devA.deviceToken, "Desktop B");
 
     const vaultWsResB = await SELF.fetch(
-      `https://samesame.test/ws/vault?accountId=${acct}&token=${encodeURIComponent(devB.deviceToken)}`,
-      { headers: { Upgrade: "websocket" } }
+      `https://samesame.test/ws/vault?accountId=${acct}`,
+      { headers: { Upgrade: "websocket", Authorization: `Bearer ${devB.deviceToken}` } }
     );
     const vaultWsB = vaultWsResB.webSocket!;
     vaultWsB.accept();
@@ -451,8 +451,8 @@ describe("SameSame Cloud Production Server", () => {
     });
 
     const roomWsResA = await SELF.fetch(
-      `https://samesame.test/ws/note/note-coalesce?accountId=${acct}&token=${encodeURIComponent(devA.deviceToken)}`,
-      { headers: { Upgrade: "websocket" } }
+      `https://samesame.test/ws/note/note-coalesce?accountId=${acct}`,
+      { headers: { Upgrade: "websocket", Authorization: `Bearer ${devA.deviceToken}` } }
     );
     const roomWsA = roomWsResA.webSocket!;
     roomWsA.accept();

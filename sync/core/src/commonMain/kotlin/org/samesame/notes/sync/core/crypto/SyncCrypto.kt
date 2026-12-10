@@ -132,4 +132,19 @@ object SyncCrypto {
      */
     suspend fun computeKeyedBlobId(hmacKey: ByteArray, plaintext: ByteArray): String =
         Encoding.toHex(CryptoPrimitives.hmacSha256(hmacKey, plaintext))
+
+    /**
+     * True when [blobId] is the keyed hash of [plaintext]. Downloads must check this: blob ciphertext carries no AAD,
+     * so without it a server could hand back another blob of the same note under this id (SEC-1 K2).
+     */
+    suspend fun verifyKeyedBlobId(hmacKey: ByteArray, plaintext: ByteArray, blobId: String): Boolean =
+        constantTimeEquals(computeKeyedBlobId(hmacKey, plaintext).encodeToByteArray(), blobId.lowercase().encodeToByteArray())
+
+    /** Compares without an early exit on the first differing byte (length is not secret). */
+    fun constantTimeEquals(a: ByteArray, b: ByteArray): Boolean {
+        if (a.size != b.size) return false
+        var diff = 0
+        for (i in a.indices) diff = diff or (a[i].toInt() xor b[i].toInt())
+        return diff == 0
+    }
 }

@@ -57,17 +57,18 @@ export function errorResponse(
   return jsonResponse(payload, status, extraHeaders);
 }
 
+function isWebSocketUpgrade(request: Request): boolean {
+  return request.headers.get("Upgrade")?.toLowerCase() === "websocket";
+}
+
 export function extractBearerToken(request: Request): string | null {
   const authHeader = request.headers.get("Authorization");
   if (authHeader && authHeader.startsWith("Bearer ")) {
     const token = authHeader.slice(7).trim();
     if (token.length > 0) return token;
   }
-  const url = new URL(request.url);
-  const queryToken = url.searchParams.get("token");
-  if (queryToken && queryToken.trim().length > 0) {
-    return queryToken.trim();
-  }
+  // Device tokens are never accepted in query strings (neither HTTP nor WS upgrades);
+  // browser WS clients authenticate via first-message auth instead (WEB-2 + SEC-2).
   return null;
 }
 
@@ -81,6 +82,7 @@ export function extractShareToken(request: Request): string | null {
     if (token.length > 0) return token;
   }
 
+  if (!isWebSocketUpgrade(request)) return null;
   const url = new URL(request.url);
   const queryShare = url.searchParams.get("shareToken")?.trim();
   if (queryShare && queryShare.length > 0) return queryShare;
