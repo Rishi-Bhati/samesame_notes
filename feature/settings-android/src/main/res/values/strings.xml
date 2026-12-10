@@ -275,7 +275,9 @@
     <string name="feature_settings_sync_camera_unavailable">Camera is not available on this device.</string>
     <string name="feature_settings_sync_error_title">Sync error</string>
     <string name="feature_settings_sync_err_network">Couldn\'t reach the sync server. Check your connection and server URL.</string>
-    <string name="feature_settings_sync_err_setup_code">That setup code is invalid or has already been used.</string>
+    <string name="feature_settings_sync_err_setup_code">That setup code is not right. Check it and try again.</string>
+    <string name="feature_settings_sync_working">Working…</string>
+    <string name="feature_settings_sync_err_setup_code_used">This cloud already has an owner. Pair this device from one of your other devices.</string>
     <string name="feature_settings_sync_err_pairing_code">That pairing code is invalid or expired.</string>
     <string name="feature_settings_sync_err_recovery_words">The recovery words are invalid. Check spelling and order.</string>
     <string name="feature_settings_sync_err_wrong_vault">Those credentials don\'t match this vault.</string>

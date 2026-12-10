@@ -144,10 +144,12 @@ class SyncSetupTest {
         var approveError: SyncTransportException? = null
         var revokeError: SyncTransportException? = null
         var refreshCalls = 0
+        var bootstrapError: Exception? = null
 
         override suspend fun connect() = Unit
         override suspend fun disconnect() = Unit
         override suspend fun bootstrap(setupCode: String, deviceName: String, platform: SyncPlatform): AuthSession {
+            bootstrapError?.let { throw it }
             val session = AuthSession(serverUrl, accountId, "dev-owner", "tok", "ref", 999_999L, 1L)
             keyStore.saveSession(session)
             return session
@@ -422,6 +424,111 @@ class SyncSetupTest {
             // Second remove (ALREADY_REVOKED) succeeds idempotently without throwing
             controller.removeDevice("dev-web-1")
             assertThat(controller.listDevices().map { it.deviceId }).containsExactly("dev-owner")
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    private fun controllerWith(
+        scope: CoroutineScope,
+        keyStore: KeyStore = InMemoryKeyStore(),
+        settingsStore: InMemorySyncSettingsStore = InMemorySyncSettingsStore(),
+        stateStore: InMemorySyncStateStore = InMemorySyncStateStore(),
+        onVaultReset: suspend () -> Unit = {},
+        configure: (FakeTransport) -> Unit = {},
+    ) = DefaultSyncController(
+        keyStore = keyStore,
+        settingsStore = settingsStore,
+        stateStore = stateStore,
+        transportFactory = SyncTransportFactory { url, acct, ks -> FakeTransport(url, acct, ks).also(configure) },
+        engineFactory = { NoOpEngine() },
+        platform = SyncPlatform.ANDROID,
+        scope = scope,
+        defaultServerUrl = "https://samesame-dev.rishibhati.in",
+        onVaultReset = onVaultReset,
+    )
+
+    @Test
+    fun usedSetupCodeMapsToSetupCodeUsed(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            for (code in listOf("SETUP_CODE_USED", "SETUP_CODE_CONSUMED", "ALREADY_BOOTSTRAPPED")) {
+                val controller = controllerWith(scope) { it.bootstrapError = SyncTransportException(409, code, "used") }
+                val ex = assertThrows(SyncSetupException::class.java) {
+                    runBlocking { controller.createVault("https://own.example.com", "SETUP-1", "Pixel") }
+                }
+                assertThat(ex.error).isEqualTo(SyncSetupError.SetupCodeUsed)
+            }
+            val wrong = controllerWith(scope) { it.bootstrapError = SyncTransportException(401, "INVALID_SETUP_CODE", "bad") }
+            val ex = assertThrows(SyncSetupException::class.java) {
+                runBlocking { wrong.createVault("https://own.example.com", "SETUP-1", "Pixel") }
+            }
+            assertThat(ex.error).isEqualTo(SyncSetupError.SetupCode)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun moveToCloudKeepsVaultKeyAndSwitchesCloud(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val keyStore = InMemoryKeyStore()
+            val settingsStore = InMemorySyncSettingsStore()
+            val stateStore = InMemorySyncStateStore()
+            var resets = 0
+            val created = mutableListOf<FakeTransport>()
+            var failNextBootstrap: Exception? = null
+            val controller = controllerWith(scope, keyStore, settingsStore, stateStore, onVaultReset = { resets++ }) { t ->
+                created += t
+                failNextBootstrap?.let { t.bootstrapError = it }
+            }
+
+            val words = controller.createVault("https://samesame-dev.rishibhati.in", "SETUP-1", "Pixel")
+            controller.confirmRecoveryKit()
+            val oldAccount = controller.setup.value.accountId!!
+            keyStore.saveWrappedNoteKey("note-1", WrappedKey("ct", "iv"))
+            val resetsBefore = resets
+
+            // The new cloud refuses (code used): nothing changes, still on the old cloud.
+            failNextBootstrap = SyncTransportException(409, "SETUP_CODE_USED", "used")
+            val ex = assertThrows(SyncSetupException::class.java) {
+                runBlocking { controller.moveToCloud("https://own.example.com", "OWN-1", "Pixel") }
+            }
+            assertThat(ex.error).isEqualTo(SyncSetupError.SetupCodeUsed)
+            assertThat(controller.setup.value.enabled).isTrue()
+            assertThat(controller.setup.value.serverUrl).isEqualTo("https://samesame-dev.rishibhati.in")
+            assertThat(controller.setup.value.accountId).isEqualTo(oldAccount)
+            assertThat(keyStore.loadSession()?.serverUrl).isEqualTo("https://samesame-dev.rishibhati.in")
+            assertThat(keyStore.loadWrappedNoteKey("note-1")).isNotNull()
+            assertThat(resets).isEqualTo(resetsBefore)
+
+            // Moving to the same cloud is refused.
+            failNextBootstrap = null
+            assertThrows(SyncSetupException::class.java) {
+                runBlocking { controller.moveToCloud("samesame-dev.rishibhati.in/", "X", "Pixel") }
+            }
+
+            // The move: new cloud and vault id, same vault key (recovery words unchanged), old per-vault state gone.
+            controller.moveToCloud("own.example.com", "OWN-1", "Pixel")
+            val setup = controller.setup.value
+            assertThat(setup.enabled).isTrue()
+            assertThat(setup.serverUrl).isEqualTo("https://own.example.com")
+            assertThat(setup.accountId).isNotEqualTo(oldAccount)
+            assertThat(setup.recoveryKitConfirmed).isTrue()
+            assertThat(RecoveryCode.encode(keyStore.loadVaultKey()!!)).isEqualTo(words)
+            assertThat(keyStore.loadSession()?.serverUrl).isEqualTo("https://own.example.com")
+            assertThat(keyStore.listWrappedNoteKeys()).isEmpty()
+            assertThat(resets).isEqualTo(resetsBefore + 1)
+            assertThat(created.last().bootstrapError).isNull()
+            assertThat(controller.engine.value).isNotNull()
+
+            // Not possible while sync is off.
+            controller.turnOff()
+            val off = assertThrows(SyncSetupException::class.java) {
+                runBlocking { controller.moveToCloud("https://other.example.com", "OWN-2", "Pixel") }
+            }
+            assertThat(off.error).isEqualTo(SyncSetupError.Other)
         } finally {
             scope.cancel()
         }

@@ -28,8 +28,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,11 +48,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -368,6 +376,21 @@ internal fun SyncPage(
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding(),
         ) {
+            if (ui.busy) {
+                // Creating or joining talks to the server for a few seconds: show it, so a tap never looks ignored.
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text(
+                        stringResource(R.string.feature_settings_sync_working),
+                        fontSize = cappedSp(14f),
+                        color = SameSameTheme.colors.textSecondary,
+                    )
+                }
+            }
             if (!setup.enabled) {
                 SectionHeader(stringResource(R.string.feature_settings_sync_cloud_section))
                 GroupCard {
@@ -924,16 +947,33 @@ private fun CreateVaultDialog(
     var serverUrl by rememberSaveable { mutableStateOf(initialServerUrl) }
     var setupCode by rememberSaveable { mutableStateOf("") }
     var deviceName by rememberSaveable { mutableStateOf(initialDeviceName) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val canCreate = serverUrl.isNotBlank() && setupCode.isNotBlank()
+    // One tap on Create must work while the keyboard is up: the action itself closes the keyboard (so the dialog doesn't
+    // jump under the finger first), the code field has no autocorrect (no pending composition to commit), and the
+    // keyboard's Done key submits as well.
+    val submit = {
+        if (canCreate) {
+            keyboard?.hide()
+            focusManager.clearFocus(force = true)
+            onConfirm(serverUrl.trim(), setupCode.trim(), deviceName.trim())
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.feature_settings_sync_create_vault)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 OutlinedTextField(
                     value = serverUrl,
                     onValueChange = { serverUrl = it },
                     label = { Text(stringResource(R.string.feature_settings_sync_server_url)) },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -941,6 +981,12 @@ private fun CreateVaultDialog(
                     onValueChange = { setupCode = it },
                     label = { Text(stringResource(R.string.feature_settings_sync_setup_code)) },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Characters,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -948,15 +994,14 @@ private fun CreateVaultDialog(
                     onValueChange = { deviceName = it },
                     label = { Text(stringResource(R.string.feature_settings_sync_device_name)) },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         },
         confirmButton = {
-            TextButton(
-                enabled = serverUrl.isNotBlank() && setupCode.isNotBlank(),
-                onClick = { onConfirm(serverUrl.trim(), setupCode.trim(), deviceName.trim()) },
-            ) {
+            TextButton(enabled = canCreate, onClick = submit) {
                 Text(stringResource(R.string.feature_settings_sync_create_action))
             }
         },
@@ -1165,6 +1210,7 @@ private fun platformLabel(platform: SyncPlatform): String = when (platform) {
 private fun errorMessage(error: SyncSetupError, detail: String?): String = when (error) {
     SyncSetupError.Network -> stringResource(R.string.feature_settings_sync_err_network)
     SyncSetupError.SetupCode -> stringResource(R.string.feature_settings_sync_err_setup_code)
+    SyncSetupError.SetupCodeUsed -> stringResource(R.string.feature_settings_sync_err_setup_code_used)
     SyncSetupError.PairingCode -> stringResource(R.string.feature_settings_sync_err_pairing_code)
     SyncSetupError.RecoveryWords -> stringResource(R.string.feature_settings_sync_err_recovery_words)
     SyncSetupError.WrongVault -> stringResource(R.string.feature_settings_sync_err_wrong_vault)
