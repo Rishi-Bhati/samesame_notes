@@ -11,6 +11,7 @@ plugins {
 // Production output: <build dir>/dist/wasmJs/productionExecutable (index.html, samesame.js, the two wasm files,
 // manifest.webmanifest, sw.js). For offline: python3 web/app/tools/precache.py <that dir> writes precache.json.
 kotlin {
+    @OptIn(org.jetbrains.kotlin.gradle.ExperimentalWasmDsl::class)
     wasmJs {
         outputModuleName.set("samesame")
         browser {
@@ -20,8 +21,9 @@ kotlin {
     }
 
     sourceSets {
-        wasmJsMain.resources.srcDir(rootProject.layout.projectDirectory.dir("core/document/src/desktopTest/resources/fixtures/ssnote"))
-        wasmJsMain.dependencies {
+        val wasmJsMain by getting {
+            resources.srcDir(rootProject.layout.projectDirectory.dir("core/document/src/desktopTest/resources/fixtures/ssnote"))
+            dependencies {
             implementation(projects.core.model)
             implementation(projects.core.ink)
             implementation(projects.core.document)
@@ -40,6 +42,7 @@ kotlin {
             implementation(libs.compose.mp.material3)
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.serialization.json)
+            }
         }
     }
 }
