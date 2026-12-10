@@ -49,11 +49,21 @@ import {
   DEFAULT_RATE_LIMIT_WINDOW_MS,
   DEFAULT_TOKEN_TTL_SECONDS,
   type Env,
+  getServerMode,
   parsePositiveInt,
   type VaultSocketAttachment,
   type VerifiedDevice,
 } from "../env.js";
-import { CORS_HEADERS, errorResponse, extractBearerToken, extractClientIp, jsonResponse } from "../http.js";
+import { createZipStream, type ZipEntryInput } from "../export/zip.js";
+import {
+  CORS_HEADERS,
+  DEFAULT_SERVER_VERSION,
+  errorResponse,
+  extractBearerToken,
+  extractClientIp,
+  jsonResponse,
+  PROTOCOL_VERSION,
+} from "../http.js";
 import type { BlobStore } from "../storage/BlobStore.js";
 import { R2BlobStore } from "../storage/R2BlobStore.js";
 import { SqliteBlobStore } from "../storage/SqliteBlobStore.js";
@@ -372,6 +382,9 @@ export class VaultDO extends DurableObject<Env> {
     if (method === "POST" && path === "/internal/notify/note-changed") {
       return this.handleNotifyNoteChanged(request);
     }
+    if (method === "POST" && path === "/internal/hosted/register-device") {
+      return this.handleHostedRegisterDevice(request);
+    }
 
     const authResult = await this.authenticate(request);
     if (!authResult.ok) {
@@ -417,6 +430,12 @@ export class VaultDO extends DurableObject<Env> {
     }
     if (method === "GET" && path === "/internal/quota") {
       return this.handleQuota(auth.accountId);
+    }
+    if (method === "GET" && path === "/internal/account") {
+      return this.handleGetAccount(auth);
+    }
+    if ((method === "GET" || method === "POST") && path === "/internal/account/export") {
+      return this.handleExportAccount(auth);
     }
     if (method === "DELETE" && path === "/internal/account") {
       return this.handleDeleteAccount(request, auth);
@@ -1038,6 +1057,298 @@ export class VaultDO extends DurableObject<Env> {
         "Content-Type": "application/octet-stream",
         "Content-Length": String(res.contentLength),
         "Cache-Control": "private, immutable",
+        ...CORS_HEADERS,
+      },
+    });
+  }
+
+  private async handleHostedRegisterDevice(request: Request): Promise<Response> {
+    if (!this.env.TOKEN_SECRET?.trim()) {
+      return errorResponse(503, "SERVER_MISCONFIGURED", "Server TOKEN_SECRET is not configured");
+    }
+
+    let body: {
+      accountId?: string;
+      email?: string;
+      displayName?: string | null;
+      createdAt?: number;
+      deviceName?: string;
+      platform?: Platform;
+      publicKey?: string;
+    };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+
+    const accountId = body.accountId?.trim() || request.headers.get("X-Account-Id")?.trim() || "";
+    const email = body.email?.trim() || "";
+    const deviceName = body.deviceName?.trim() || "Web Browser";
+    const platform: Platform = body.platform && VALID_PLATFORMS.has(body.platform) ? body.platform : "web";
+    if (!accountId || !email) {
+      return errorResponse(400, "INVALID_REQUEST", "accountId and email are required");
+    }
+
+    const deviceId = randomId("dev");
+    const refreshToken = randomToken(32);
+    const refreshTokenHash = await sha256Hex(refreshToken);
+    const now = Date.now();
+    const createdAt = typeof body.createdAt === "number" && body.createdAt > 0 ? body.createdAt : now;
+    const vaultEpoch = this.getVaultEpoch();
+
+    this.ctx.storage.transactionSync(() => {
+      this.setMeta("account_id", accountId);
+      this.setMeta("email", email);
+      if (body.displayName && body.displayName.trim()) {
+        this.setMeta("display_name", body.displayName.trim().slice(0, 120));
+      }
+      if (this.getMeta("account_created_at") === null) {
+        this.setMeta("account_created_at", String(createdAt));
+      }
+      if (this.getMeta("vault_seq") === null) this.setMeta("vault_seq", "0");
+      if (this.getMeta("vault_epoch") === null) this.setMeta("vault_epoch", String(vaultEpoch));
+      this.sql.exec(
+        `INSERT INTO devices (device_id, device_name, platform, public_key, refresh_token_hash, created_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        deviceId,
+        deviceName.slice(0, 120),
+        platform,
+        body.publicKey ?? null,
+        refreshTokenHash,
+        now,
+        now
+      );
+    });
+
+    const { deviceToken, expiresAt } = await this.issueDeviceToken(accountId, deviceId, vaultEpoch, now);
+    const resp: PairCompleteResponse = {
+      accountId,
+      deviceId,
+      deviceToken,
+      refreshToken,
+      expiresAt,
+      vaultEpoch,
+      serverTime: now,
+    };
+    return jsonResponse(resp, 201);
+  }
+
+  private async handleGetAccount(auth: VerifiedDevice): Promise<Response> {
+    const blobBytes = await this.blobStore.getTotalBlobBytes(auth.accountId);
+    const catalogBytes = this.getCatalogBytes();
+    const noteBytes = this.getNoteBytes();
+    const activeDevices = this.sql
+      .exec<{ c: number }>("SELECT COUNT(*) AS c FROM devices WHERE revoked_at IS NULL")
+      .toArray()[0].c;
+    const earliestDevice = this.sql
+      .exec<{ min_created: number | null }>("SELECT MIN(created_at) AS min_created FROM devices")
+      .toArray()[0]?.min_created;
+    const createdAtRaw = this.getMeta("account_created_at");
+    const createdAt = createdAtRaw ? Number(createdAtRaw) : earliestDevice ?? Date.now();
+
+    return jsonResponse({
+      accountId: auth.accountId,
+      mode: getServerMode(this.env),
+      email: this.getMeta("email"),
+      displayName: this.getMeta("display_name"),
+      createdAt,
+      vaultEpoch: this.getVaultEpoch(),
+      deviceCount: activeDevices,
+      usage: {
+        usedBytes: blobBytes + catalogBytes + noteBytes,
+        maxAccountBytes: this.getMaxAccountBytes(),
+        maxBlobBytes: this.getMaxBlobBytes(),
+        blobBytes,
+        catalogBytes,
+        noteBytes,
+        blobStore: this.blobStore.kind,
+      },
+    });
+  }
+
+  private async handleExportAccount(auth: VerifiedDevice): Promise<Response> {
+    const encoder = new TextEncoder();
+    const exportedAt = Date.now();
+    const exportDate = new Date(exportedAt);
+    const serverVersion = this.env.SERVER_VERSION?.trim() || DEFAULT_SERVER_VERSION;
+
+    const catalogRows = this.sql
+      .exec<{
+        record_id: string;
+        seq: number;
+        ciphertext: string;
+        nonce: string;
+        hlc: string;
+        deleted: number;
+        device_id: string;
+        updated_at: number;
+      }>(
+        `SELECT record_id, seq, ciphertext, nonce, hlc, deleted, device_id, updated_at
+         FROM catalog_records
+         ORDER BY seq ASC`
+      )
+      .toArray();
+
+    const catalogRecords: CatalogRecordEnvelope[] = catalogRows.map((r) => ({
+      recordId: r.record_id,
+      seq: r.seq,
+      ciphertext: r.ciphertext,
+      nonce: r.nonce,
+      hlc: r.hlc,
+      deleted: r.deleted === 1,
+      deviceId: r.device_id,
+      updatedAt: r.updated_at,
+    }));
+
+    const noteIdSet = new Set<string>();
+    for (const r of this.sql.exec<{ note_id: string }>("SELECT note_id FROM known_notes ORDER BY note_id ASC").toArray()) {
+      noteIdSet.add(r.note_id);
+    }
+    for (const r of this.sql.exec<{ note_id: string }>("SELECT DISTINCT note_id FROM blob_manifests").toArray()) {
+      noteIdSet.add(r.note_id);
+    }
+    const noteIds = Array.from(noteIdSet).sort();
+
+    const blobRows = this.sql
+      .exec<{
+        blob_id: string;
+        note_id: string;
+        total_size: number;
+        chunk_size: number;
+        total_chunks: number;
+        created_at: number;
+      }>(
+        `SELECT blob_id, note_id, total_size, chunk_size, total_chunks, created_at
+         FROM blob_manifests
+         WHERE complete = 1
+         ORDER BY created_at ASC`
+      )
+      .toArray();
+
+    const vaultSeq = this.getVaultSeq();
+    const vaultEpoch = this.getVaultEpoch();
+    const email = this.getMeta("email");
+    const env = this.env;
+    const blobStore = this.blobStore;
+
+    async function* generateEntries(): AsyncGenerator<ZipEntryInput> {
+      const manifest = {
+        format: "samesame-encrypted-vault-export",
+        version: 1,
+        encrypted: true,
+        exportedAt,
+        accountId: auth.accountId,
+        ...(email ? { email } : {}),
+        serverVersion,
+        protocolVersion: PROTOCOL_VERSION,
+        vaultSeq,
+        vaultEpoch,
+        catalogCount: catalogRecords.length,
+        noteCount: noteIds.length,
+        blobCount: blobRows.length,
+      };
+      yield {
+        name: "manifest.json",
+        data: encoder.encode(JSON.stringify(manifest, null, 2)),
+        mtime: exportDate,
+      };
+
+      yield {
+        name: "catalog.json",
+        data: encoder.encode(JSON.stringify({ vaultSeq, records: catalogRecords }, null, 2)),
+        mtime: exportDate,
+      };
+
+      for (const noteId of noteIds) {
+        const stub = env.NOTE_ROOM_DO.get(env.NOTE_ROOM_DO.idFromName(`${auth.accountId}:${noteId}`));
+        const updates: NotePullResponse["updates"] = [];
+        let snapshot: NotePullResponse["snapshot"] | undefined;
+        let latestSeq = 0;
+        let cursor = 0;
+        let hasMore = true;
+
+        while (hasMore) {
+          const doRes = await stub.fetch(`https://note.internal/internal/updates?cursor=${cursor}&limit=1000`, {
+            method: "GET",
+            headers: {
+              "X-Auth-Mode": "owner",
+              "X-Account-Id": auth.accountId,
+              "X-Device-Id": auth.deviceId,
+              "X-Note-Id": noteId,
+              "X-Vault-Epoch": String(vaultEpoch),
+            },
+          });
+          if (!doRes.ok) break;
+          const pulled = (await doRes.json()) as NotePullResponse;
+          if (snapshot === undefined && pulled.snapshot) {
+            snapshot = pulled.snapshot;
+          }
+          latestSeq = pulled.latestSeq;
+          updates.push(...pulled.updates);
+          const lastUpdateSeq =
+            pulled.updates.length > 0 ? pulled.updates[pulled.updates.length - 1].seq : cursor;
+          hasMore = pulled.hasMore && lastUpdateSeq > cursor;
+          cursor = lastUpdateSeq;
+        }
+
+        const safeNoteName = noteId.replace(/[^a-zA-Z0-9._-]/g, "_");
+        yield {
+          name: `notes/${safeNoteName}.json`,
+          data: encoder.encode(
+            JSON.stringify(
+              {
+                noteId,
+                latestSeq,
+                ...(snapshot ? { snapshot } : {}),
+                updates,
+              },
+              null,
+              2
+            )
+          ),
+          mtime: exportDate,
+        };
+      }
+
+      for (const blob of blobRows) {
+        const blobRes = await blobStore.getBlob(auth.accountId, blob.blob_id);
+        if (!blobRes.ok) continue;
+        const safeBlobName = blob.blob_id.replace(/[^a-zA-Z0-9._-]/g, "_");
+        yield {
+          name: `blobs/${safeBlobName}.meta.json`,
+          data: encoder.encode(
+            JSON.stringify(
+              {
+                blobId: blob.blob_id,
+                noteId: blob.note_id,
+                totalSize: blob.total_size,
+                chunkSize: blob.chunk_size,
+                totalChunks: blob.total_chunks,
+                createdAt: blob.created_at,
+              },
+              null,
+              2
+            )
+          ),
+          mtime: exportDate,
+        };
+        yield {
+          name: `blobs/${safeBlobName}.bin`,
+          data: blobRes.data,
+          mtime: exportDate,
+        };
+      }
+    }
+
+    const safeAccount = auth.accountId.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const zipStream = createZipStream(generateEntries());
+    return new Response(zipStream, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition": `attachment; filename="samesame-vault-${safeAccount}.zip"`,
+        "Cache-Control": "no-store",
         ...CORS_HEADERS,
       },
     });
