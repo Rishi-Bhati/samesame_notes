@@ -9,6 +9,7 @@ import org.samesame.notes.core.model.document.PageLayout
 import org.samesame.notes.core.model.document.PageSpec
 import org.samesame.notes.core.model.document.TemplateRef
 import org.samesame.notes.core.model.document.ScrollDirection
+import org.samesame.notes.core.richtext.layout.PuPoint
 import org.samesame.notes.core.richtext.layout.PuRect
 import org.samesame.notes.core.richtext.layout.StackedPageGeometry
 import org.samesame.notes.core.richtext.layout.TextPageGeometry
@@ -59,6 +60,19 @@ class DocumentLayout(
 
     private val geometry = StackedPageGeometry(
         heights = List(pageCount) { i -> Limits.PAGE_WIDTH_PU * (pageRatios.getOrNull(i) ?: layout.ratio.heightOverWidth) },
+        defaultHeight = defaultPageSize.height,
+        gap = this.gapPu,
+        continuous = isInfinite,
+        horizontal = horizontal,
+    )
+
+    /** Unrotated content-space page stack for body text pagination and layout (same as [geometry] when nothing is rotated). */
+    private val textGeometry: StackedPageGeometry = if (turns.isEmpty()) geometry else StackedPageGeometry(
+        heights = List(pageCount) { i ->
+            val t = turns.getOrNull(i)
+            val ratio = if (t != null && t.first != 0) t.second else (pageRatios.getOrNull(i) ?: layout.ratio.heightOverWidth)
+            Limits.PAGE_WIDTH_PU * ratio
+        },
         defaultHeight = defaultPageSize.height,
         gap = this.gapPu,
         continuous = isInfinite,
@@ -148,9 +162,9 @@ class DocumentLayout(
 
     override val continuous: Boolean get() = isInfinite
 
-    override fun pageRect(index: Int): PuRect = geometry.pageRect(index)
+    override fun pageRect(index: Int): PuRect = textGeometry.pageRect(index)
 
-    override fun contentRect(index: Int): PuRect = geometry.contentRect(index)
+    override fun contentRect(index: Int): PuRect = textGeometry.contentRect(index)
 
     override fun linePitch(index: Int): Float? = lineSpacings.getOrNull(index)
 
@@ -162,11 +176,45 @@ class DocumentLayout(
     override fun firstRuleOffset(index: Int): Float {
         val p = lineSpacings.getOrNull(index) ?: return 0f
         if (layout.mode != PageMode.Infinite) return p
-        val top = geometry.pageRect(index).top
+        val top = textGeometry.pageRect(index).top
         return if (top <= 0f) p else ceil(top / p) * p - top
     }
 
-    override val nextPageContentHeight: Float get() = geometry.nextPageContentHeight
+    override val nextPageContentHeight: Float get() = textGeometry.nextPageContentHeight
+
+    override fun pageRotation(index: Int): Int = rotationOf(index)
+
+    override fun displayToText(x: Float, y: Float): PuPoint {
+        if (turns.isEmpty() || pageCount == 0) return PuPoint(x, y)
+        val doc = Offset(x, y)
+        val page = pageAt(doc) ?: run {
+            var best = 0
+            var bestD = Float.MAX_VALUE
+            for (i in 0 until pageCount) {
+                val d = geometry.pageRect(i).distanceSq(x, y)
+                if (d < bestD) {
+                    bestD = d
+                    best = i
+                    if (d == 0f) break
+                }
+            }
+            best
+        }
+        val local = docToPage(page, doc)
+        val tr = textGeometry.pageRect(page)
+        return PuPoint(tr.left + local.x, tr.top + local.y)
+    }
+
+    override fun textToDisplay(pageIndex: Int, x: Float, y: Float): PuPoint {
+        if (turns.isEmpty() || pageCount == 0) return PuPoint(x, y)
+        val tr = textGeometry.pageRect(pageIndex)
+        if (pageIndex !in 0 until pageCount) {
+            val dr = geometry.pageRect(pageIndex)
+            return PuPoint(dr.left + (x - tr.left), dr.top + (y - tr.top))
+        }
+        val disp = pageToDoc(pageIndex, Offset(x - tr.left, y - tr.top))
+        return PuPoint(disp.x, disp.y)
+    }
 
     // Value equality so the text engine does not re-paginate when an equal layout is rebuilt.
     override fun equals(other: Any?): Boolean =

@@ -83,10 +83,8 @@ fun Modifier.richTextGestures(state: RichTextEditorState): Modifier = pointerInp
                 if (ch.isConsumed) return@withTimeoutOrNull 1
                 if (!ch.pressed) return@withTimeoutOrNull 0
                 if ((ch.position - down.position).getDistance() > slop) {
-                    // A short horizontal drag to the right that began on the ghost accepts it.
-                    val dx = ch.position.x - down.position.x
-                    val dy = ch.position.y - down.position.y
-                    if (ghostOnDown && dx > slop && kotlin.math.abs(dy) < dx * 0.6f) {
+                    // A short drag along the text's forward direction that began on the ghost accepts it.
+                    if (ghostOnDown && state.isGhostSwipeForward(ch.position - down.position, slop)) {
                         ch.consume()
                         return@withTimeoutOrNull 2
                     }
@@ -170,11 +168,13 @@ private fun DrawScope.drawHandles(state: RichTextEditorState) {
     val color = Color(state.colors.handle)
     val sel = state.body.selection
     for (h in handles) {
-        val anchor = state.caretInView(if (h == SelectionHandle.End) sel.max else sel.min).second
+        val offset = if (h == SelectionHandle.End) sel.max else sel.min
+        val anchor = state.caretInView(offset).second
+        val rot = state.caretRotationDeg(offset)
         when (h) {
-            SelectionHandle.End -> drawPath(teardrop(anchor, r, sharpTopLeft = true), color)
-            SelectionHandle.Start -> drawPath(teardrop(anchor, r, sharpTopLeft = false), color)
-            SelectionHandle.Insertion -> rotate(45f, pivot = anchor) { drawPath(teardrop(anchor, r, sharpTopLeft = true), color) }
+            SelectionHandle.End -> rotate(rot, pivot = anchor) { drawPath(teardrop(anchor, r, sharpTopLeft = true), color) }
+            SelectionHandle.Start -> rotate(rot, pivot = anchor) { drawPath(teardrop(anchor, r, sharpTopLeft = false), color) }
+            SelectionHandle.Insertion -> rotate(rot + 45f, pivot = anchor) { drawPath(teardrop(anchor, r, sharpTopLeft = true), color) }
         }
     }
 }

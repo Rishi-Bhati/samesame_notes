@@ -531,18 +531,24 @@ private class PageDrawer(
             textVersion = pageText.beginFrame()
             for (i in visible) {
                 val ps = lay.pageRects[i]
+                val turn = lay.turnOrNull(i)
+                val cs = lay.contentSize(i)
                 inPage(ps, org, sc) {
-                    clipRect(0f, 0f, ps.width, ps.height) {
-                        drawIntoCanvas { pageText.drawUnder(it.nativeCanvas, i) }
-                        replay(textLayer(this, i, pageText))
-                        drawIntoCanvas { pageText.drawOver(it.nativeCanvas, i) }
+                    inTurn(turn) {
+                        clipRect(0f, 0f, cs.width, cs.height) {
+                            drawIntoCanvas { pageText.drawUnder(it.nativeCanvas, i) }
+                            replay(textLayer(this, i, pageText))
+                            drawIntoCanvas { pageText.drawOver(it.nativeCanvas, i) }
+                        }
                     }
                 }
             }
         } else if (drawPageText != null) {
             for (i in visible) {
                 val ps = lay.pageRects[i]
-                inPage(ps, org, sc) { clipRect(0f, 0f, ps.width, ps.height) { drawPageText.invoke(this, i) } }
+                val turn = lay.turnOrNull(i)
+                val cs = lay.contentSize(i)
+                inPage(ps, org, sc) { inTurn(turn) { clipRect(0f, 0f, cs.width, cs.height) { drawPageText.invoke(this, i) } } }
             }
         }
         // 3. ink and floating objects (cached layers; the live selection layer is drawn straight)
@@ -650,7 +656,7 @@ private class PageDrawer(
     }
 
     private fun textKey(i: Int): LayerKey {
-        val pageSize = lay.pageSize(i)
+        val pageSize = lay.contentSize(i)
         // l3: the page sits on a light surface in a dark note (PDF page), its text is painted with the light colours.
         val light = if (darkAdjust && !adjustsForDark(d.pages[i], darkAdjust)) 1L else 0L
         return cache.key.set(l1 = textVersion, l2 = i.toLong(), l3 = light, width = pageSize.width.toInt(), height = pageSize.height.toInt() + 1)

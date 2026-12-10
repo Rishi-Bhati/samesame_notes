@@ -873,14 +873,18 @@ internal fun ComposerEditor(
         snapshotFlow { Triple(textState.revision, viewport.size, textState.isFocused) }.collect { (_, _, focused) ->
             if (!focused || !textState.enabled || viewport.size.height == 0) return@collect
             val c = textState.engine.caret(textState.body.selection.min)
+            val cr = latestLayout.textRectToDisplay(
+                c.pageIndex,
+                org.samesame.notes.core.richtext.layout.PuRect(c.x, c.top, c.x, c.bottom),
+            )
             val v = viewport.visibleDoc
             val margin = 48f
             if (latestLayout.horizontal) {
-                if (c.x > v.right - margin) viewport.scrollTo(Offset(c.x - v.width + margin, viewport.scroll.y))
-                else if (c.x < v.left + margin) viewport.scrollTo(Offset(c.x - margin, viewport.scroll.y))
+                if (cr.right > v.right - margin) viewport.scrollTo(Offset(cr.right - v.width + margin, viewport.scroll.y))
+                else if (cr.left < v.left + margin) viewport.scrollTo(Offset(cr.left - margin, viewport.scroll.y))
             } else {
-                if (c.bottom > v.bottom - margin) viewport.scrollTo(Offset(viewport.scroll.x, c.bottom - v.height + margin))
-                else if (c.top < v.top + margin) viewport.scrollTo(Offset(viewport.scroll.x, c.top - margin))
+                if (cr.bottom > v.bottom - margin) viewport.scrollTo(Offset(viewport.scroll.x, cr.bottom - v.height + margin))
+                else if (cr.top < v.top + margin) viewport.scrollTo(Offset(viewport.scroll.x, cr.top - margin))
             }
         }
     }
@@ -1034,7 +1038,8 @@ internal fun ComposerEditor(
         val el = session.objectAt(pageId, l.docToPage(index, d)) ?: return null
         val f = el.floating() ?: return null
         if (f.obj !is org.samesame.notes.core.model.document.ImageObject && f.obj !is PaintingObject) return null
-        if (f.wrap == TextWrap.Behind && textState.engine.isOnText(d.x, d.y)) return null
+        val td = l.displayToText(d.x, d.y)
+        if (f.wrap == TextWrap.Behind && textState.engine.isOnText(td.x, td.y)) return null
         return pageId to el
     }
 
@@ -1054,13 +1059,14 @@ internal fun ComposerEditor(
     fun inlineObjectAtView(p: Offset): Int? {
         if (body.length == 0) return null
         val d = viewport.viewToDoc(p)
+        val td = latestLayout.displayToText(d.x, d.y)
         return AnchorToText.objectOffsetAt(
-            hit = textState.engine.hitTest(d.x, d.y),
+            hit = textState.engine.hitTest(td.x, td.y),
             length = body.length,
             isObject = { inlineObjectIdAt(it) != null },
             contains = { o ->
                 val b = textState.engine.selectionBounds(o, o + 1)
-                d.x >= b.left && d.x <= b.right && d.y >= b.top && d.y <= b.bottom
+                td.x >= b.left && td.x <= b.right && td.y >= b.top && td.y <= b.bottom
             },
         )
     }
@@ -1072,7 +1078,8 @@ internal fun ComposerEditor(
      */
     fun viewTap(p: Offset) {
         val d = viewport.viewToDoc(p)
-        textState.engine.checkboxAt(d.x, d.y)?.let { body.toggleChecked(it, textState.moveCheckedToBottom); return }
+        val td = latestLayout.displayToText(d.x, d.y)
+        textState.engine.checkboxAt(td.x, td.y)?.let { body.toggleChecked(it, textState.moveCheckedToBottom); return }
         if (textState.onReadTap(p)) return
         if (lastViewDownStylus) {
             // A pen tap: edit in pen mode (handwriting), no caret / keyboard.
@@ -1259,11 +1266,15 @@ internal fun ComposerEditor(
         if (!easyPadOpen) return@LaunchedEffect
         snapshotFlow { viewport.size }.first { it.height > 0 }
         val c = textState.engine.caret(padCaret)
+        val cr = latestLayout.textRectToDisplay(
+            c.pageIndex,
+            org.samesame.notes.core.richtext.layout.PuRect(c.x, c.top, c.x, c.bottom),
+        )
         val v = viewport.visibleDoc
         val margin = 48f
         if (!latestLayout.horizontal) {
-            if (c.bottom > v.bottom - margin) viewport.scrollTo(Offset(viewport.scroll.x, c.bottom - v.height + margin))
-            else if (c.top < v.top + margin) viewport.scrollTo(Offset(viewport.scroll.x, c.top - margin))
+            if (cr.bottom > v.bottom - margin) viewport.scrollTo(Offset(viewport.scroll.x, cr.bottom - v.height + margin))
+            else if (cr.top < v.top + margin) viewport.scrollTo(Offset(viewport.scroll.x, cr.top - margin))
         }
     }
 
@@ -1337,12 +1348,16 @@ internal fun ComposerEditor(
         val range = (hit as? org.samesame.notes.feature.composer.search.SearchHit.Body)?.range ?: return
         // Bring the hit into view: vertical notes put it a third from the top, horizontal ones centre it.
         val c = textState.engine.caret(range.first)
+        val cr = latestLayout.textRectToDisplay(
+            c.pageIndex,
+            org.samesame.notes.core.richtext.layout.PuRect(c.x, c.top, c.x, c.bottom),
+        )
         val v = viewport.visibleDoc
         val margin = 48f
         if (latestLayout.horizontal) {
-            if (c.x < v.left + margin || c.x > v.right - margin) viewport.scrollTo(Offset(c.x - v.width / 2f, viewport.scroll.y))
-        } else if (c.top < v.top + margin || c.bottom > v.bottom - margin) {
-            viewport.scrollTo(Offset(viewport.scroll.x, c.top - v.height / 3f))
+            if (cr.left < v.left + margin || cr.right > v.right - margin) viewport.scrollTo(Offset((cr.left + cr.right) / 2f - v.width / 2f, viewport.scroll.y))
+        } else if (cr.top < v.top + margin || cr.bottom > v.bottom - margin) {
+            viewport.scrollTo(Offset(viewport.scroll.x, cr.top - v.height / 3f))
         }
     }
     var searchPending by remember { mutableStateOf(false) }
@@ -1900,13 +1915,13 @@ internal fun ComposerEditor(
         val (pageId, picked) = session.anchorableSelection() ?: return
         val pageIndex = doc.pages.indexOfFirst { it.id == pageId }
         if (pageIndex < 0 || pageIndex >= latestLayout.pageCount) return
-        val origin = latestLayout.pageOrigin(pageIndex)
+        val textOrigin = latestLayout.pageRect(pageIndex)
         session.clearSelection()
         session.group {
             // Lowest first: inserting an object only moves the text after it, so the higher ones still hit their spot.
             for ((id, f) in picked.sortedByDescending { it.second.rect.top }) {
-                val left = origin.x + f.rect.left
-                val top = origin.y + f.rect.top
+                val left = textOrigin.left + f.rect.left
+                val top = textOrigin.top + f.rect.top
                 val end = textState.engine.caret(body.length)
                 val feeds = AnchorToText.lineFeedsNeeded(end.bottom, top, end.bottom - end.top)
                 if (feeds > 0) body.replace(body.length, body.length, "\n".repeat(feeds))
@@ -1939,9 +1954,9 @@ internal fun ComposerEditor(
         val fileId = (f.obj as org.samesame.notes.core.model.document.ImageObject).libraryFileId ?: return
         val pageIndex = doc.pages.indexOfFirst { it.id == pageId }
         if (pageIndex < 0 || pageIndex >= latestLayout.pageCount) return
-        val origin = latestLayout.pageOrigin(pageIndex)
-        val left = origin.x + f.rect.left
-        val top = origin.y + f.rect.top
+        val textOrigin = latestLayout.pageRect(pageIndex)
+        val left = textOrigin.left + f.rect.left
+        val top = textOrigin.top + f.rect.top
         session.clearSelection()
         scope.launch {
             val run = controller.linkRunFor(org.samesame.notes.core.model.files.FileId(fileId))
@@ -1972,9 +1987,9 @@ internal fun ComposerEditor(
                 val caret = textState.engine.caret(offset)
                 val pageIndex = caret.pageIndex.coerceIn(0, doc.pages.size - 1)
                 val pageId = doc.pages.getOrNull(pageIndex)?.id ?: continue
-                val origin = latestLayout.pageOrigin(pageIndex)
+                val textOrigin = latestLayout.pageRect(pageIndex)
                 val b = textState.engine.selectionBounds(offset, offset + 1)
-                val floating = AnchorToText.floatingFor(obj, b.left - origin.x, b.top - origin.y, b.right - b.left)
+                val floating = AnchorToText.floatingFor(obj, b.left - textOrigin.left, b.top - textOrigin.top, b.right - b.left)
                 body.setSelection(offset, offset + 1)
                 body.replace(offset, offset + 1, "")
                 session.changeInlineObject(id, null)

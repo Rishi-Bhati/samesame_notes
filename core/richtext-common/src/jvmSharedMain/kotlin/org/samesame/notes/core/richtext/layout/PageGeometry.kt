@@ -22,15 +22,48 @@ data class PuRect(val left: Float, val top: Float, val right: Float, val bottom:
 data class PuPoint(val x: Float, val y: Float)
 
 /**
- * Document (pu) → view (px) transform for zoom and scroll: `view = doc * scale + translate`.
- * WP-G's `Viewport` maps onto this (no rotation is ever needed).
+ * Document (pu) → view (px) transform for zoom, scroll and optional clockwise rotation (degrees) around the translated
+ * origin: `view = translate + rotateCW(doc * scale, rotationDeg)`.
  */
-data class ViewTransform(val scale: Float = 1f, val translateX: Float = 0f, val translateY: Float = 0f) {
+data class ViewTransform(
+    val scale: Float = 1f,
+    val translateX: Float = 0f,
+    val translateY: Float = 0f,
+    val rotationDeg: Float = 0f,
+) {
+    private val normDeg: Float = ((rotationDeg % 360f) + 360f) % 360f
+
+    private fun cosSin(): Pair<Float, Float> = when (normDeg) {
+        0f -> 1f to 0f
+        90f -> 0f to 1f
+        180f -> -1f to 0f
+        270f -> 0f to -1f
+        else -> {
+            val rad = normDeg * (kotlin.math.PI / 180.0)
+            kotlin.math.cos(rad).toFloat() to kotlin.math.sin(rad).toFloat()
+        }
+    }
+
+    fun docToView(x: Float, y: Float): PuPoint {
+        if (normDeg == 0f) return PuPoint(x * scale + translateX, y * scale + translateY)
+        val (c, s) = cosSin()
+        val sx = x * scale
+        val sy = y * scale
+        return PuPoint(translateX + sx * c - sy * s, translateY + sx * s + sy * c)
+    }
+
+    fun viewToDoc(x: Float, y: Float): PuPoint {
+        if (normDeg == 0f) return PuPoint((x - translateX) / scale, (y - translateY) / scale)
+        val (c, s) = cosSin()
+        val dx = (x - translateX) / scale
+        val dy = (y - translateY) / scale
+        return PuPoint(dx * c + dy * s, -dx * s + dy * c)
+    }
+
     fun docToViewX(x: Float) = x * scale + translateX
     fun docToViewY(y: Float) = y * scale + translateY
     fun viewToDocX(x: Float) = (x - translateX) / scale
     fun viewToDocY(y: Float) = (y - translateY) / scale
-    fun viewToDoc(x: Float, y: Float) = PuPoint(viewToDocX(x), viewToDocY(y))
 }
 
 /**
@@ -47,10 +80,10 @@ interface TextPageGeometry {
     /** Infinite mode: pages are seamless segments and text is not pushed at page boundaries. */
     val continuous: Boolean
 
-    /** Page rect in document space. */
+    /** Page rect in text document space (unrotated content space for each page). */
     fun pageRect(index: Int): PuRect
 
-    /** Rect the body text may occupy on page [index], in document space. */
+    /** Rect the body text may occupy on page [index], in text document space. */
     fun contentRect(index: Int): PuRect
 
     /** Content height of a page that would be appended after the last one. */
@@ -67,6 +100,31 @@ interface TextPageGeometry {
 
     /** Distance from the page's top edge down to its first template rule, in pu. Defaults to one pitch. */
     fun firstRuleOffset(index: Int): Float = linePitch(index) ?: 0f
+
+    /**
+     * Maps a point in display document space (after any virtual page rotation) to text document space (where
+     * [pageRect]/[contentRect] live). Identity when no page is rotated.
+     */
+    fun displayToText(x: Float, y: Float): PuPoint = PuPoint(x, y)
+
+    /**
+     * Maps a point on page [pageIndex] from text document space to display document space: the inverse of
+     * [displayToText]. Identity when no page is rotated.
+     */
+    fun textToDisplay(pageIndex: Int, x: Float, y: Float): PuPoint = PuPoint(x, y)
+
+    /**
+     * Maps an axis-aligned box on page [pageIndex] from text document space to its bounding box in display document
+     * space (exact for quarter turns). Identity when no page is rotated.
+     */
+    fun textRectToDisplay(pageIndex: Int, rect: PuRect): PuRect {
+        val a = textToDisplay(pageIndex, rect.left, rect.top)
+        val b = textToDisplay(pageIndex, rect.right, rect.bottom)
+        return PuRect(minOf(a.x, b.x), minOf(a.y, b.y), maxOf(a.x, b.x), maxOf(a.y, b.y))
+    }
+
+    /** Clockwise virtual rotation of page [pageIndex] in degrees (0, 90, 180, 270). */
+    fun pageRotation(pageIndex: Int): Int = 0
 }
 
 enum class PageFlow { Vertical, Horizontal }
