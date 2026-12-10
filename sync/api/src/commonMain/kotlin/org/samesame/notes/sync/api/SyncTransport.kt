@@ -160,6 +160,25 @@ interface SyncTransport {
     suspend fun pairWithCode(code: String, deviceName: String, platform: SyncPlatform): AuthSession
     suspend fun refreshSession(): AuthSession
 
+    suspend fun createPairingSession(
+        browserPublicKey: String,
+        deviceName: String,
+        platform: SyncPlatform,
+        ttlSeconds: Long = 300,
+    ): BrowserPairingSession = throw UnsupportedOperationException("Browser pairing sessions are not supported by this transport")
+
+    suspend fun pollPairingSession(
+        sessionId: String,
+        pollToken: String,
+    ): BrowserPairingPollResult = throw UnsupportedOperationException("Browser pairing sessions are not supported by this transport")
+
+    suspend fun approvePairingSession(
+        sessionId: String,
+        phonePublicKey: String,
+        encryptedVaultKey: String,
+        vaultKeyNonce: String,
+    ): BrowserPairingApproval = throw UnsupportedOperationException("Browser pairing sessions are not supported by this transport")
+
     suspend fun listDevices(): List<DeviceInfo>
     suspend fun revokeDevice(deviceId: String): Long
 

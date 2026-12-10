@@ -1,0 +1,354 @@
+@file:OptIn(ExperimentalWasmJsInterop::class)
+
+package org.samesame.notes.sync.core.storage
+
+import kotlinx.coroutines.await
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import org.samesame.notes.sync.api.AuthSession
+import org.samesame.notes.sync.api.KeyStore
+import org.samesame.notes.sync.api.WrappedKey
+import org.samesame.notes.sync.core.crypto.toJsUint8Array
+import org.samesame.notes.sync.core.crypto.toKotlinByteArray
+import kotlin.js.ExperimentalWasmJsInterop
+import kotlin.js.JsAny
+import kotlin.js.JsString
+import kotlin.js.Promise
+
+private const val DB_NAME = "samesame-sync-keys"
+private const val WRAPPING_KEY_ID = "vault-wrap-v1"
+private const val VAULT_RECORD_KEY = "vault-key-wrapped"
+private const val SESSION_RECORD_KEY = "auth-session"
+private const val NOTE_KEYS_RECORD_KEY = "wrapped-note-keys"
+
+private fun jsHasIndexedDb(): Boolean = js("typeof globalThis.indexedDB !== 'undefined'")
+
+private fun jsIdbPutString(dbName: String, key: String, value: String): Promise<JsAny?> = js("""
+  new Promise((resolve, reject) => {
+    const req = globalThis.indexedDB.open(dbName, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains("kv")) db.createObjectStore("kv");
+      if (!db.objectStoreNames.contains("wrapping_keys")) db.createObjectStore("wrapping_keys");
+    };
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction("kv", "readwrite");
+      tx.objectStore("kv").put(value, key);
+      tx.oncomplete = () => { db.close(); resolve(null); };
+      tx.onerror = () => { db.close(); reject(tx.error); };
+    };
+  })
+""")
+
+private fun jsIdbGetString(dbName: String, key: String): Promise<JsString?> = js("""
+  new Promise((resolve, reject) => {
+    const req = globalThis.indexedDB.open(dbName, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains("kv")) db.createObjectStore("kv");
+      if (!db.objectStoreNames.contains("wrapping_keys")) db.createObjectStore("wrapping_keys");
+    };
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction("kv", "readonly");
+      const getReq = tx.objectStore("kv").get(key);
+      getReq.onsuccess = () => {
+        const v = getReq.result;
+        db.close();
+        resolve(typeof v === "string" ? v : null);
+      };
+      getReq.onerror = () => { db.close(); reject(getReq.error); };
+    };
+  })
+""")
+
+private fun jsIdbDelete(dbName: String, storeName: String, key: String): Promise<JsAny?> = js("""
+  new Promise((resolve, reject) => {
+    const req = globalThis.indexedDB.open(dbName, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains("kv")) db.createObjectStore("kv");
+      if (!db.objectStoreNames.contains("wrapping_keys")) db.createObjectStore("wrapping_keys");
+    };
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction(storeName, "readwrite");
+      tx.objectStore(storeName).delete(key);
+      tx.oncomplete = () => { db.close(); resolve(null); };
+      tx.onerror = () => { db.close(); reject(tx.error); };
+    };
+  })
+""")
+
+private fun jsWrapAndStoreVaultKey(dbName: String, wrapKeyId: String, vaultRecordKey: String, vaultKeyBytes: JsAny): Promise<JsAny?> = js("""
+  (async () => {
+    const openDb = () => new Promise((resolve, reject) => {
+      const req = globalThis.indexedDB.open(dbName, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("kv")) db.createObjectStore("kv");
+        if (!db.objectStoreNames.contains("wrapping_keys")) db.createObjectStore("wrapping_keys");
+      };
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => resolve(req.result);
+    });
+    const db = await openDb();
+    try {
+      let wrapKey = await new Promise((resolve, reject) => {
+        const tx = db.transaction("wrapping_keys", "readonly");
+        const r = tx.objectStore("wrapping_keys").get(wrapKeyId);
+        r.onsuccess = () => resolve(r.result || null);
+        r.onerror = () => reject(r.error);
+      });
+      if (!wrapKey) {
+        // Non-extractable WebCrypto AES-256-GCM key stored as a structured-cloned CryptoKey handle.
+        wrapKey = await globalThis.crypto.subtle.generateKey(
+          { name: "AES-GCM", length: 256 },
+          false,
+          ["encrypt", "decrypt"]
+        );
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction("wrapping_keys", "readwrite");
+          tx.objectStore("wrapping_keys").put(wrapKey, wrapKeyId);
+          tx.oncomplete = () => resolve(null);
+          tx.onerror = () => reject(tx.error);
+        });
+      }
+      const iv = new Uint8Array(12);
+      globalThis.crypto.getRandomValues(iv);
+      const aad = new TextEncoder().encode("samesame-browser-vault-v1");
+      const ct = new Uint8Array(await globalThis.crypto.subtle.encrypt(
+        { name: "AES-GCM", iv, additionalData: aad },
+        wrapKey,
+        vaultKeyBytes
+      ));
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction("kv", "readwrite");
+        tx.objectStore("kv").put({ iv: Array.from(iv), ct: Array.from(ct) }, vaultRecordKey);
+        tx.oncomplete = () => resolve(null);
+        tx.onerror = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
+    return null;
+  })()
+""")
+
+private fun jsLoadAndUnwrapVaultKey(dbName: String, wrapKeyId: String, vaultRecordKey: String): Promise<JsAny?> = js("""
+  (async () => {
+    const openDb = () => new Promise((resolve, reject) => {
+      const req = globalThis.indexedDB.open(dbName, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("kv")) db.createObjectStore("kv");
+        if (!db.objectStoreNames.contains("wrapping_keys")) db.createObjectStore("wrapping_keys");
+      };
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => resolve(req.result);
+    });
+    const db = await openDb();
+    try {
+      const wrapKey = await new Promise((resolve, reject) => {
+        const tx = db.transaction("wrapping_keys", "readonly");
+        const r = tx.objectStore("wrapping_keys").get(wrapKeyId);
+        r.onsuccess = () => resolve(r.result || null);
+        r.onerror = () => reject(r.error);
+      });
+      if (!wrapKey) return null;
+      const rec = await new Promise((resolve, reject) => {
+        const tx = db.transaction("kv", "readonly");
+        const r = tx.objectStore("kv").get(vaultRecordKey);
+        r.onsuccess = () => resolve(r.result || null);
+        r.onerror = () => reject(r.error);
+      });
+      if (!rec || !rec.iv || !rec.ct) return null;
+      const aad = new TextEncoder().encode("samesame-browser-vault-v1");
+      const plain = await globalThis.crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: new Uint8Array(rec.iv), additionalData: aad },
+        wrapKey,
+        new Uint8Array(rec.ct)
+      );
+      return new Uint8Array(plain);
+    } finally {
+      db.close();
+    }
+  })()
+""")
+
+/**
+ * Browser [KeyStore] backed by IndexedDB + a non-extractable WebCrypto AES-256-GCM wrapping key.
+ *
+ * When [rememberBrowser] is `false`, the vault key and session stay strictly in memory (cleared on tab close).
+ * When `true`, the vault key is encrypted under a non-extractable `CryptoKey` stored in IndexedDB so raw key
+ * material is never persisted in plaintext or localStorage.
+ */
+class BrowserIndexedDbKeyStore(
+    rememberBrowser: Boolean = false,
+    private val dbName: String = DB_NAME,
+) : KeyStore {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    var rememberBrowser: Boolean = rememberBrowser
+        private set
+
+    private var memoryVaultKey: ByteArray? = null
+    private var memorySession: AuthSession? = null
+    private val memoryWrappedNoteKeys = LinkedHashMap<String, WrappedKey>()
+
+    suspend fun setRememberBrowser(remember: Boolean) {
+        rememberBrowser = remember
+        if (!remember) {
+            clearPersistedStorage()
+        } else {
+            memoryVaultKey?.let { persistVaultKey(it) }
+            memorySession?.let { persistSession(it) }
+            if (memoryWrappedNoteKeys.isNotEmpty()) persistNoteKeys()
+        }
+    }
+
+    override suspend fun loadVaultKey(): ByteArray? {
+        memoryVaultKey?.let { return it.copyOf() }
+        if (!rememberBrowser || !jsHasIndexedDb()) return null
+        val loaded = runCatching {
+            jsLoadAndUnwrapVaultKey(dbName, WRAPPING_KEY_ID, VAULT_RECORD_KEY).await<JsAny?>()?.toKotlinByteArray()
+        }.getOrNull() ?: return null
+        memoryVaultKey = loaded.copyOf()
+        return loaded
+    }
+
+    override suspend fun saveVaultKey(key: ByteArray) {
+        memoryVaultKey = key.copyOf()
+        if (rememberBrowser) {
+            persistVaultKey(key)
+        }
+    }
+
+    override suspend fun clearVaultKey() {
+        memoryVaultKey = null
+        if (jsHasIndexedDb()) {
+            runCatching {
+                jsIdbDelete(dbName, "kv", VAULT_RECORD_KEY).await<JsAny?>()
+                jsIdbDelete(dbName, "wrapping_keys", WRAPPING_KEY_ID).await<JsAny?>()
+            }
+        }
+    }
+
+    override suspend fun loadSession(): AuthSession? {
+        memorySession?.let { return it }
+        if (!rememberBrowser || !jsHasIndexedDb()) return null
+        val raw = runCatching {
+            jsIdbGetString(dbName, SESSION_RECORD_KEY).await<JsString?>()?.toString()
+        }.getOrNull() ?: return null
+        val decoded = runCatching { json.decodeFromString(AuthSession.serializer(), raw) }.getOrNull()
+        memorySession = decoded
+        return decoded
+    }
+
+    override suspend fun saveSession(session: AuthSession) {
+        memorySession = session
+        if (rememberBrowser) {
+            persistSession(session)
+        }
+    }
+
+    override suspend fun clearSession() {
+        memorySession = null
+        if (jsHasIndexedDb()) {
+            runCatching { jsIdbDelete(dbName, "kv", SESSION_RECORD_KEY).await<JsAny?>() }
+        }
+    }
+
+    override suspend fun loadWrappedNoteKey(noteId: String): WrappedKey? {
+        ensureNoteKeysLoaded()
+        return memoryWrappedNoteKeys[noteId]
+    }
+
+    override suspend fun saveWrappedNoteKey(noteId: String, wrapped: WrappedKey) {
+        ensureNoteKeysLoaded()
+        memoryWrappedNoteKeys[noteId] = wrapped
+        if (rememberBrowser) persistNoteKeys()
+    }
+
+    override suspend fun removeWrappedNoteKey(noteId: String) {
+        ensureNoteKeysLoaded()
+        memoryWrappedNoteKeys.remove(noteId)
+        if (rememberBrowser) persistNoteKeys()
+    }
+
+    override suspend fun listWrappedNoteKeys(): Map<String, WrappedKey> {
+        ensureNoteKeysLoaded()
+        return memoryWrappedNoteKeys.toMap()
+    }
+
+    internal suspend fun putRawString(key: String, value: String) {
+        if (jsHasIndexedDb()) {
+            jsIdbPutString(dbName, key, value).await<JsAny?>()
+        }
+    }
+
+    internal suspend fun getRawString(key: String): String? {
+        if (!jsHasIndexedDb()) return null
+        return jsIdbGetString(dbName, key).await<JsString?>()?.toString()
+    }
+
+    internal suspend fun deleteRawString(key: String) {
+        if (jsHasIndexedDb()) {
+            jsIdbDelete(dbName, "kv", key).await<JsAny?>()
+        }
+    }
+
+    private suspend fun persistVaultKey(key: ByteArray) {
+        if (!jsHasIndexedDb()) return
+        jsWrapAndStoreVaultKey(dbName, WRAPPING_KEY_ID, VAULT_RECORD_KEY, key.toJsUint8Array()).await<JsAny?>()
+    }
+
+    private suspend fun persistSession(session: AuthSession) {
+        if (!jsHasIndexedDb()) return
+        val encoded = json.encodeToString(AuthSession.serializer(), session)
+        jsIdbPutString(dbName, SESSION_RECORD_KEY, encoded).await<JsAny?>()
+    }
+
+    private var noteKeysHydrated = false
+
+    private suspend fun ensureNoteKeysLoaded() {
+        if (noteKeysHydrated) return
+        noteKeysHydrated = true
+        if (!rememberBrowser || !jsHasIndexedDb()) return
+        val raw = runCatching {
+            jsIdbGetString(dbName, NOTE_KEYS_RECORD_KEY).await<JsString?>()?.toString()
+        }.getOrNull() ?: return
+        val decoded = runCatching {
+            json.decodeFromString(MapSerializer(String.serializer(), WrappedKey.serializer()), raw)
+        }.getOrNull() ?: return
+        memoryWrappedNoteKeys.putAll(decoded)
+    }
+
+    private suspend fun persistNoteKeys() {
+        if (!jsHasIndexedDb()) return
+        val encoded = json.encodeToString(
+            MapSerializer(String.serializer(), WrappedKey.serializer()),
+            memoryWrappedNoteKeys,
+        )
+        jsIdbPutString(dbName, NOTE_KEYS_RECORD_KEY, encoded).await<JsAny?>()
+    }
+
+    private suspend fun clearPersistedStorage() {
+        if (!jsHasIndexedDb()) return
+        runCatching {
+            jsIdbDelete(dbName, "kv", VAULT_RECORD_KEY).await<JsAny?>()
+            jsIdbDelete(dbName, "kv", SESSION_RECORD_KEY).await<JsAny?>()
+            jsIdbDelete(dbName, "kv", NOTE_KEYS_RECORD_KEY).await<JsAny?>()
+            jsIdbDelete(dbName, "wrapping_keys", WRAPPING_KEY_ID).await<JsAny?>()
+        }
+    }
+}
