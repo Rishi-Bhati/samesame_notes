@@ -31,7 +31,10 @@ import org.samesame.notes.sync.core.crypto.RecoveryCode
 import org.samesame.notes.sync.core.crypto.RecoveryWordlist
 import org.samesame.notes.sync.core.crypto.SyncCrypto
 import org.samesame.notes.sync.core.outbox.InMemorySyncStateStore
+import org.samesame.notes.sync.records.Hlc
 import org.samesame.notes.sync.records.HlcClock
+import org.samesame.notes.sync.records.LwwField
+import org.samesame.notes.sync.records.NoteHeaderRecord
 import org.samesame.notes.sync.records.NoteRecords
 
 /**
@@ -84,7 +87,7 @@ class SecurityReviewTest {
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
 
     private fun engine(server: HostileServer, keys: InMemoryKeyStore, local: InMemoryLocalNoteStore) =
-        DefaultSyncEngine(server, keys, local, InMemorySyncStateStore(), HlcClock("devA") { 1_000L }, { 1_000L })
+        DefaultSyncEngine(server, keys, local, InMemorySyncStateStore(), HlcClock("devA", { 1_000L }), { 1_000L })
 
     /** What an honest device would have pushed for [entry]: encrypted with the catalog key, AAD = record id. */
     private fun sealedRecord(vaultKey: ByteArray, entry: CatalogEntry, seq: Long, envelopeDeleted: Boolean = entry.deleted) =
@@ -107,8 +110,24 @@ class SecurityReviewTest {
         val keys = InMemoryKeyStore().apply { saveVaultKey(vaultKey) }
         keys.saveWrappedNoteKey(noteId, SyncCrypto.wrapNoteKey(vaultKey, noteId, SyncCrypto.generateRandomKey()))
         val local = InMemoryLocalNoteStore()
+        val hlc = Hlc(updatedAtMs, 0, "devA")
         local.saveCatalogEntry(CatalogEntry(recordId = noteId, title = "Diary", wrappedNoteKey = keys.loadWrappedNoteKey(noteId), updatedAtMs = updatedAtMs))
-        local.saveNoteRecords(noteId, NoteRecords(noteId = noteId))
+        local.saveNoteRecords(
+            noteId,
+            NoteRecords(
+                noteId = noteId,
+                header = NoteHeaderRecord(
+                    noteId = noteId,
+                    title = LwwField("Diary", hlc),
+                    layoutMode = LwwField("Paged", hlc),
+                    layoutRatio = LwwField("A4", hlc),
+                    layoutScroll = LwwField("Vertical", hlc),
+                    backgroundColor = LwwField(null, hlc),
+                    adjustForDarkMode = LwwField(true, hlc),
+                    markdownJson = LwwField(null, hlc),
+                ),
+            ),
+        )
         return Triple(keys, local, vaultKey)
     }
 
@@ -295,7 +314,7 @@ class SecurityReviewTest {
         val keys = InMemoryKeyStore().apply { saveVaultKey(vaultKey) }
         val server = HostileServer()
         val engine = DefaultSyncEngine(
-            server, keys, InMemoryLocalNoteStore(), InMemorySyncStateStore(), HlcClock("devA") { 1_000L }, { 1_000L },
+            server, keys, InMemoryLocalNoteStore(), InMemorySyncStateStore(), HlcClock("devA", { 1_000L }), { 1_000L },
             scope = backgroundScope,
         )
         engine.start()
