@@ -54,9 +54,11 @@ object ScrollBarGeometry {
  * `onElapsed` once the deadline passes. A scroll frame therefore only moves a Long; nothing is cancelled and relaunched
  * per frame. Main thread only ([poke] / [cancel] and [run] on the same dispatcher).
  */
+private val scrollBarClockStart = kotlin.time.TimeSource.Monotonic.markNow()
+
 class ScrollBarHideTimer(
     private val delayMs: Long,
-    private val now: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val now: () -> Long = { scrollBarClockStart.elapsedNow().inWholeMilliseconds },
 ) {
     private var deadline = NONE
     private val wake = Channel<Unit>(Channel.CONFLATED)

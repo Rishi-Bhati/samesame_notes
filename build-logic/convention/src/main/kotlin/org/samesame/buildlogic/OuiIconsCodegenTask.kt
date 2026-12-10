@@ -60,9 +60,11 @@ abstract class OuiIconsCodegenTask : DefaultTask() {
         }
         val out = outputDir.get().asFile
         out.deleteRecursively()
-        write(out, "jvmSharedMain", "OuiIcon.kt", commonSource(icons))
+        write(out, "commonMain", "OuiIcon.kt", commonSource(icons))
         write(out, "androidMain", "OuiIcon.android.kt", androidSource(icons))
-        write(out, "desktopMain", "OuiIcon.desktop.kt", desktopSource(icons))
+        val vectorSrc = desktopSource(icons)
+        write(out, "desktopMain", "OuiIcon.desktop.kt", vectorSrc)
+        write(out, "wasmJsMain", "OuiIcon.wasmJs.kt", vectorSrc)
     }
 
     private class Icon(val res: String, val enumName: String, val vector: String)

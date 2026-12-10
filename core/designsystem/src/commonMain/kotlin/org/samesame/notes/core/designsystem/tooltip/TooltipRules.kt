@@ -3,6 +3,9 @@ package org.samesame.notes.core.designsystem.tooltip
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
+import kotlin.time.TimeSource
+
+private val tooltipClockStart = TimeSource.Monotonic.markNow()
 
 /**
  * Tooltip timing (desktop-ux.md 5.6): a tooltip shows after [delayMs]; once one has shown, neighbours show
@@ -11,7 +14,7 @@ import androidx.compose.ui.unit.IntSize
 class TooltipWarmth(
     val delayMs: Long = DEFAULT_DELAY_MS,
     val warmMs: Long = DEFAULT_WARM_MS,
-    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val clock: () -> Long = { tooltipClockStart.elapsedNow().inWholeMilliseconds },
 ) {
     private var visible = 0
     private var lastHiddenAt: Long? = null
