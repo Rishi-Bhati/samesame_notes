@@ -16,7 +16,9 @@ val copyCloudWorkerBundle = tasks.register<Copy>("copyCloudWorkerBundle") {
 
 android {
     namespace = "org.samesame.notes.feature.settings"
-    sourceSets["main"].assets.srcDir(generatedCloudBundleAssetsDir)
+    sourceSets.named("main") {
+        assets.directories.add(generatedCloudBundleAssetsDir.get().asFile.absolutePath)
+    }
 }
 
 tasks.named("preBuild") {
@@ -32,8 +34,7 @@ dependencies {
     implementation(projects.platform.api)
     implementation(projects.feature.lockAndroid)
     implementation(projects.feature.shareAndroid)
-    // Settings > Sync: the sync:api interfaces only (bound in sync:android) and the camera feature's QR scanner.
-    implementation(projects.sync.api)
+    // Settings > Sync: camera feature's QR scanner.
     implementation(projects.feature.camera)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.work.runtime)
