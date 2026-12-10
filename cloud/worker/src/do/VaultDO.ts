@@ -60,6 +60,40 @@ import { SqliteBlobStore } from "../storage/SqliteBlobStore.js";
 
 const VALID_PLATFORMS = new Set<Platform>(["android", "desktop", "web", "jvm-test", "ts-test"]);
 
+// Catalog record field limits (SEC-1 S3). recordId and hlc are not counted in the quota, so they must stay short;
+// the ciphertext cap keeps one row well under the Durable Object SQLite row limit (~2 MB).
+export const MAX_CATALOG_RECORD_ID_CHARS = 256;
+export const MAX_CATALOG_NONCE_CHARS = 64;
+export const MAX_CATALOG_HLC_CHARS = 128;
+export const MAX_CATALOG_CIPHERTEXT_CHARS = 1024 * 1024;
+
+function catalogRecordProblem(
+  rec: Record<string, unknown> | null
+): { status: number; code: string; message: string } | null {
+  if (!rec || typeof rec !== "object") {
+    return { status: 400, code: "INVALID_RECORD", message: "record must be an object" };
+  }
+  const fields: Array<[string, number]> = [
+    ["recordId", MAX_CATALOG_RECORD_ID_CHARS],
+    ["nonce", MAX_CATALOG_NONCE_CHARS],
+    ["hlc", MAX_CATALOG_HLC_CHARS],
+    ["ciphertext", MAX_CATALOG_CIPHERTEXT_CHARS],
+  ];
+  for (const [name, max] of fields) {
+    const value = rec[name];
+    if (typeof value !== "string" || value.length === 0) {
+      return { status: 400, code: "INVALID_RECORD", message: "recordId, ciphertext, nonce, and hlc must be non-empty strings" };
+    }
+    if (value.length > max) {
+      return { status: 400, code: "INVALID_RECORD", message: `${name} is longer than ${max} characters` };
+    }
+  }
+  if (rec.expectedSeq !== undefined && !Number.isInteger(rec.expectedSeq)) {
+    return { status: 400, code: "INVALID_RECORD", message: "expectedSeq must be an integer" };
+  }
+  return null;
+}
+
 export class VaultDO extends DurableObject<Env> {
   private sql: SqlStorage;
   private blobStore: BlobStore;
@@ -785,6 +819,13 @@ export class VaultDO extends DurableObject<Env> {
   > {
     if (!Array.isArray(body.records)) {
       return { ok: false, status: 400, code: "INVALID_REQUEST", message: "records array is required" };
+    }
+    // SEC-1 S3: only short strings outside the quota-counted ciphertext; non-strings used to reach SQLite.
+    for (const rec of body.records as unknown as Array<Record<string, unknown>>) {
+      const bad = catalogRecordProblem(rec);
+      if (bad) {
+        return { ok: false, status: bad.status, code: bad.code, message: bad.message };
+      }
     }
 
     const incomingBytes = body.records.reduce(

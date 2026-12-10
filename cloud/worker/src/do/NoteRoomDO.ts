@@ -35,6 +35,39 @@ import { errorResponse, jsonResponse } from "../http.js";
 
 const VALID_SHARE_PERMISSIONS = new Set<SharePermission>(["view", "edit"]);
 
+// SEC-1 S4: field checks for updates, ops and snapshots. Durable Object SQLite rejects rows over ~2 MB with
+// SQLITE_TOOBIG (an uncaught 500), so payloads are capped below that with a clear 413.
+export const MAX_NOTE_PAYLOAD_CHARS = 1536 * 1024;
+const MAX_NOTE_ID_CHARS = 128;
+const MAX_NOTE_NONCE_CHARS = 64;
+
+function notePayloadProblem(
+  id: unknown,
+  ciphertext: unknown,
+  nonce: unknown,
+  expectedBaseSeq?: unknown
+): { status: number; code: string; message: string } | null {
+  if (
+    typeof id !== "string" ||
+    typeof ciphertext !== "string" ||
+    typeof nonce !== "string" ||
+    id.length === 0 ||
+    ciphertext.length === 0 ||
+    nonce.length === 0 ||
+    id.length > MAX_NOTE_ID_CHARS ||
+    nonce.length > MAX_NOTE_NONCE_CHARS
+  ) {
+    return { status: 400, code: "INVALID_REQUEST", message: "id, ciphertext and nonce must be non-empty short strings" };
+  }
+  if (expectedBaseSeq !== undefined && !Number.isInteger(expectedBaseSeq)) {
+    return { status: 400, code: "INVALID_REQUEST", message: "expectedBaseSeq must be an integer" };
+  }
+  if (ciphertext.length > MAX_NOTE_PAYLOAD_CHARS) {
+    return { status: 413, code: "PAYLOAD_TOO_LARGE", message: `ciphertext is longer than ${MAX_NOTE_PAYLOAD_CHARS} characters` };
+  }
+  return null;
+}
+
 export class NoteRoomDO extends DurableObject<Env> {
   private sql: SqlStorage;
 
@@ -581,9 +614,11 @@ export class NoteRoomDO extends DurableObject<Env> {
     } catch {
       return errorResponse(400, "BAD_JSON", "Invalid JSON body");
     }
-    if (!body.updateId || !body.ciphertext || !body.nonce) {
+    if (!body || !body.updateId || !body.ciphertext || !body.nonce) {
       return errorResponse(400, "INVALID_REQUEST", "updateId, ciphertext, and nonce are required");
     }
+    const bad = notePayloadProblem(body.updateId, body.ciphertext, body.nonce, body.expectedBaseSeq);
+    if (bad) return errorResponse(bad.status, bad.code, bad.message);
 
     const res = this.appendUpdate(
       noteId,
@@ -712,9 +747,11 @@ export class NoteRoomDO extends DurableObject<Env> {
     } catch {
       return errorResponse(400, "BAD_JSON", "Invalid JSON body");
     }
-    if (!body.snapshotId || !body.ciphertext || !body.nonce || !body.coversSeq || body.coversSeq < 1) {
+    if (!body || !body.snapshotId || !body.ciphertext || !body.nonce || !body.coversSeq || body.coversSeq < 1) {
       return errorResponse(400, "INVALID_REQUEST", "snapshotId, coversSeq >= 1, ciphertext, and nonce are required");
     }
+    const bad = notePayloadProblem(body.snapshotId, body.ciphertext, body.nonce, body.coversSeq);
+    if (bad) return errorResponse(bad.status, bad.code, bad.message);
 
     const now = Date.now();
     let err: Response | null = null;
@@ -863,6 +900,12 @@ export class NoteRoomDO extends DurableObject<Env> {
     }
 
     if (parsed.type === "presence") {
+      const bad = notePayloadProblem("presence", parsed.ciphertext, parsed.nonce);
+      if (bad) {
+        const err: RoomServerError = { type: "error", code: bad.code, message: bad.message };
+        ws.send(JSON.stringify(err));
+        return;
+      }
       const presenceMsg: RoomServerPresence = {
         type: "presence",
         noteId: att.noteId,
@@ -882,6 +925,13 @@ export class NoteRoomDO extends DurableObject<Env> {
           code: "READ_ONLY",
           message: "View-only share cannot send ops",
         };
+        ws.send(JSON.stringify(err));
+        return;
+      }
+
+      const bad = notePayloadProblem(parsed.updateId, parsed.ciphertext, parsed.nonce, parsed.expectedBaseSeq);
+      if (bad) {
+        const err: RoomServerError = { type: "error", code: bad.code, message: bad.message };
         ws.send(JSON.stringify(err));
         return;
       }
