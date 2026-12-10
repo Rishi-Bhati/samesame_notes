@@ -1135,7 +1135,8 @@ private fun RecoveryKitDialog(
     onDismiss: () -> Unit,
 ) {
     var step by rememberSaveable(words) { mutableStateOf(RecoveryDialogStep.ShowWords) }
-    val checkPositions = rememberSaveable(words) { RecoveryKitCheck.pickPositions(words.size) }
+    val checkPositionsArray = rememberSaveable(words) { RecoveryKitCheck.pickPositions(words.size).toIntArray() }
+    val checkPositions = remember(checkPositionsArray) { checkPositionsArray.toList() }
     var answer0 by rememberSaveable(words) { mutableStateOf("") }
     var answer1 by rememberSaveable(words) { mutableStateOf("") }
     var answer2 by rememberSaveable(words) { mutableStateOf("") }

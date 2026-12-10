@@ -223,7 +223,7 @@
     <string name="feature_settings_sync_recovery_show_again">Show words again</string>
     <string name="feature_settings_sync_recovery_skip">Skip for now</string>
     <string name="feature_settings_sync_recovery_skip_title">Skip recovery check?</string>
-    <string name="feature_settings_sync_recovery_skip_message">If you haven\'t saved your 24 recovery words and you lose this device, your notes can never be recovered. You can verify them anytime from Settings > Sync.</string>
+    <string name="feature_settings_sync_recovery_skip_message">If you haven\'t saved your 24 recovery words and you lose this device, your notes can never be recovered. You can verify them anytime from Settings &gt; Sync.</string>
     <string name="feature_settings_sync_recovery_skip_confirm">Skip anyway</string>
     <string name="feature_settings_sync_recovery_go_back">Go back</string>
     <string name="feature_settings_sync_status_section">Status</string>
