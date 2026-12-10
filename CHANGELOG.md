@@ -5,6 +5,74 @@ All notable user-facing changes to SameSame notes are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 pre-release alpha versions.
 
+## Unreleased (0.5.0-alpha)
+
+### PDF
+
+- Zooming into a PDF page loads sharp high-resolution tiles (including on rotated pages).
+- Long-press text on a PDF page to select words with drag handles and a magnifier, then choose Copy, Highlight,
+  Underline, Strike, or Remove markup.
+- Tap an existing text markup on a PDF page to select it and choose Delete.
+- Tap links inside PDF pages to open web links or jump to the target page inside the note.
+- Search inside a note and from the notes list finds text inside PDF pages (locked notes keep their text out of the
+  search index).
+- `⋮` > Outline opens a side sheet with Pages, Bookmarks, and Contents (the PDF's table of contents).
+- Page sorter and editor tools for PDF pages: Rotate (90 degrees, non-destructive, with Undo), Delete, insert blank
+  pages or insert another PDF (`+` > PDF), and Extract as note (copies selected pages into a new note).
+- Exporting a note as PDF keeps original PDF text, vectors, and markups as PDF annotations (falling back to raster
+  export when needed).
+- Password-protected PDFs ask for their password when you open them in Files, add them to a note, or share them to
+  SameSame (bulk import in Settings still skips password-protected PDFs).
+- Opening a PDF from another app shows it directly without importing it into your library. From `⋮`, choose
+  `Annotate as note` to make a note copy, then `Save` (writes back to the original file when allowed) or `Save as…`.
+
+### Sync
+
+- End-to-end encrypted save sync (`Settings > Sync`): notes, folders, attachments, and locked notes are encrypted on
+  your device before syncing.
+- Set up a vault on a SameSame Cloud server with a setup code, save your 24-word recovery kit (shown once until you
+  confirm), and run manual sync with `Sync now`.
+- Add another phone or device (`Add another device`) with a one-time QR code or pairing code, or join manually using a
+  pairing code and your 24 recovery words.
+- Pair a browser (`Pair a browser`) by scanning the web app's QR code, pasting its `samesame://pair` link, or opening
+  the link on your phone and tapping `Approve`.
+- View paired devices in `Settings > Sync`, remove any device (`Remove`), or disconnect this device (`Turn off sync`)
+  while keeping local notes on the phone.
+- Self-host your own sync server for free on your own Cloudflare account (`Settings > Sync > Use my own cloud`): a
+  3-step wizard creates the permission key, deploys the server to a `workers.dev` address or your own Cloudflare domain,
+  and pairs your phone as the owner, with `Update my cloud` and `Remove my key`.
+
+### Web app
+
+- Read-only progressive web app (PWA) for viewing notes in a browser and installing on desktop or mobile, with offline
+  caching of the app and locally stored notes.
+- Open `.ssnote` files locally with `Import .ssnote`, drag and drop, or `Open sample note`, or pair with your phone to
+  view synced notes read-only.
+- Browse `All notes`, `Favourites`, `Locked notes`, and folders in the sidebar or drawer; create or delete local folders,
+  move local notes between folders, star favourites, search by title, text, or folder, sort, switch between grid and
+  list views, and toggle Light or Dark mode.
+- Read notes with meshed handwriting ink (pen tips, pressure, grain, and dark-mode ink colours), typed text, Markdown,
+  images, floating text boxes, attachments, page selector chips, zoom controls, and wheel, touch, or keyboard scrolling.
+- Pair with your phone via QR code or `Copy link`, with `Remember this browser` (on by default) and optional Passkey
+  unlock (`Enable Passkey unlock (PRF)` / `Unlock with Passkey`) on supported browsers; removing the browser from your
+  phone wipes its synced notes and keys.
+
+### Backup
+
+- Encrypted folder backups (`Settings > Backup > Encrypt backups`), on by default for a new backup setup (existing
+  unencrypted backup folders stay unencrypted until you turn it on).
+- Every file in the backup, including the list of notes, is encrypted with a backup key stored in the device keystore
+  and wrapped in `key.json` inside the backup folder.
+- Protect backups with a backup password (at least 10 characters, not easy to guess) or reuse your locked-notes password
+  (`Use my locked-notes password`) if it is strong enough, and save a 24-word recovery code (`Save recovery code`).
+- Changing the backup password only rewrites `key.json` so older backups still open; restoring on another device asks
+  for the backup password or recovery code, while older unencrypted backups continue to restore as before.
+
+### Notes
+
+- `Settings > Notes > Hide locked notes` (shown once a lock password is set) hides locked notes from `All notes` and
+  excludes them from the `All notes` count while keeping them in `Locked notes`.
+
 ## 0.4.1-alpha (2026-11-29)
 
 Security and data-safety fixes from a full audit of the app. Nothing new to learn: everything works as before, with
