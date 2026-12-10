@@ -1,0 +1,25 @@
+{
+  "version": "0.2.0",
+  "minClientVersion": "0.5.0",
+  "compatibilityDate": "2025-09-01",
+  "moduleName": "worker.mjs",
+  "durableObjects": [
+    {
+      "bindingName": "VAULT_DO",
+      "className": "VaultDO"
+    },
+    {
+      "bindingName": "NOTE_ROOM_DO",
+      "className": "NoteRoomDO"
+    }
+  ],
+  "migrations": [
+    {
+      "tag": "v1",
+      "newSqliteClasses": [
+        "VaultDO",
+        "NoteRoomDO"
+      ]
+    }
+  ]
+}
