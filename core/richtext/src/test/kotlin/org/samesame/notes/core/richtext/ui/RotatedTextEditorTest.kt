@@ -2,11 +2,11 @@ package org.samesame.notes.core.richtext.ui
 
 import android.content.Context
 import androidx.compose.ui.geometry.Offset
-import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.samesame.notes.core.model.richtext.RichText
 import org.samesame.notes.core.richtext.BodyText
@@ -20,7 +20,7 @@ import org.samesame.notes.core.richtext.layout.ViewTransform
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class RotatedTextEditorTest {
-    private val context: Context get() = ApplicationProvider.getApplicationContext()
+    private val context: Context get() = RuntimeEnvironment.getApplication()
 
     /** Single-page geometry rotated clockwise by [deg] about its centre (same affine map as PageTurn). */
     private class RotatedSinglePage(private val deg: Int) : TextPageGeometry {
