@@ -442,16 +442,10 @@ class SecurityReviewTest {
             scope = backgroundScope,
         )
         engineA.start()
-        println("DIAG scheduler=$testScheduler")
         testScheduler.runCurrent()
-        println("DIAG after runCurrent")
-        println("DIAG emitting")
         server.eventFlow.emit(VaultEvent.VaultEpochChanged(vaultEpoch = 2, revokedDeviceId = "devB", serverTimeMs = 2_000L))
-        println("DIAG emitted")
         testScheduler.advanceUntilIdle()
         testScheduler.runCurrent()
-        println("DIAG after advance")
-        println("DIAG status=${engineA.status.value} epoch=${stateA.load().lastRotatedEpoch} session=${keysA.loadSession()} outbox=${stateA.load().outbox.size}")
 
         val rotatedVaultKey = keysA.loadVaultKey()!!
         assertThat(rotatedVaultKey).isNotEqualTo(oldVaultKey)
