@@ -83,12 +83,18 @@ import org.samesame.notes.core.designsystem.theme.FolderColors
 import org.samesame.notes.core.designsystem.theme.SameSameTheme
 import org.samesame.notes.core.document.bundle.NoteBundle
 import org.samesame.notes.core.document.bundle.NoteBundleException
+import org.samesame.notes.core.model.document.TemplateRef
 import org.samesame.notes.web.library.CatalogEntry
 import org.samesame.notes.web.library.CatalogFolder
 import org.samesame.notes.web.library.LibraryCatalog
 import org.samesame.notes.web.library.LibraryFilter
 import org.samesame.notes.web.library.LibrarySort
 import org.samesame.notes.web.library.NoteLibrary
+import org.samesame.notes.web.library.export.DefaultNoteExporter
+import org.samesame.notes.web.library.export.ExportOptions
+import org.samesame.notes.web.library.export.ExportedFile
+import org.samesame.notes.web.library.export.NoteExporter
+import org.samesame.notes.web.library.export.WebExportFormat
 import org.samesame.notes.web.storage.StoragePersistence
 
 /** Width of the tablet drawer (matches Android/desktop `TabletDrawerWidth`). */
@@ -131,7 +137,13 @@ fun WebViewerApp(
     onOpenSync: (() -> Unit)? = null,
     onDismissSyncRevoked: (() -> Unit)? = null,
     onSyncNow: (() -> Unit)? = null,
+    pdfPageRenderer: PdfPageRenderer = TextFallbackPdfPageRenderer,
+    noteExporter: NoteExporter? = null,
+    onDownloadFile: (ExportedFile) -> Unit = {},
 ) {
+    val resolvedExporter = remember(noteExporter, pdfPageRenderer) {
+        noteExporter ?: DefaultNoteExporter(createPageRasterizer(pdfPageRenderer))
+    }
     val systemDark = isSystemInDarkTheme()
     var darkThemeOverride by remember { mutableStateOf(initialPreferences.darkTheme) }
     val darkTheme = darkThemeOverride ?: systemDark
@@ -291,6 +303,10 @@ fun WebViewerApp(
                             bundle = active.second,
                             darkTheme = darkTheme,
                             compact = compact,
+                            pdfPageRenderer = pdfPageRenderer,
+                            noteExporter = resolvedExporter,
+                            onReadRawBundle = { library.readRawBundle(latestEntry.id) },
+                            onDownloadFile = onDownloadFile,
                             onBack = { openBundle = null },
                             onToggleDark = { updateDarkTheme(!darkTheme) },
                             onToggleFavourite = { scope.launch { library.toggleFavourite(latestEntry.id) } },
@@ -1288,6 +1304,10 @@ private fun ReadOnlyNoteScreen(
     bundle: NoteBundle,
     darkTheme: Boolean,
     compact: Boolean,
+    pdfPageRenderer: PdfPageRenderer,
+    noteExporter: NoteExporter,
+    onReadRawBundle: suspend () -> ByteArray?,
+    onDownloadFile: (ExportedFile) -> Unit,
     onBack: () -> Unit,
     onToggleDark: () -> Unit,
     onToggleFavourite: () -> Unit,
@@ -1295,13 +1315,50 @@ private fun ReadOnlyNoteScreen(
     val colors = SameSameTheme.colors
     var zoom by remember(bundle.noteId) { mutableFloatStateOf(1f) }
     var selectedPage by remember(bundle.noteId) { mutableIntStateOf(-1) } // -1 = all pages vertical scroll
-    var zoomMenuOpen by remember { mutableStateOf(false) }
+    var overflowMenuOpen by remember { mutableStateOf(false) }
+    var saveAsDialogOpen by remember(bundle.noteId) { mutableStateOf(false) }
+    var exporting by remember(bundle.noteId) { mutableStateOf(false) }
+    var exportBanner by remember(bundle.noteId) { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
     val scrollScope = rememberCoroutineScope()
     val pages = bundle.document.pages
     val bodyText = bundle.document.body.text.replace('\uFFFC', ' ').trim()
     val markdownText = bundle.document.markdown?.content?.trim().orEmpty()
+    val isPureMarkdownNote = markdownText.isNotEmpty() && pages.none { page ->
+        page.pdf != null ||
+            page.template is TemplateRef.Image ||
+            bundle.layer(page.id).isNotEmpty()
+    }
+
+    fun runExport(format: WebExportFormat) {
+        if (exporting) return
+        scrollScope.launch {
+            exporting = true
+            exportBanner = "Exporting…"
+            try {
+                val raw = if (format == WebExportFormat.Ssnote) onReadRawBundle() else null
+                val currentIdx = if (selectedPage in pages.indices) selectedPage else 0
+                val exported = noteExporter.export(
+                    bundle = bundle,
+                    format = format,
+                    options = ExportOptions(
+                        titleOverride = bundle.document.title.ifBlank { entry.title },
+                        pageIndex = currentIdx,
+                        darkTheme = darkTheme,
+                        rawBundleBytes = raw,
+                    ),
+                )
+                onDownloadFile(exported)
+                exportBanner = "${exported.fileName} saved."
+                saveAsDialogOpen = false
+            } catch (e: Exception) {
+                exportBanner = "Couldn't save note. Try again. (${e.message ?: e::class.simpleName})"
+            } finally {
+                exporting = false
+            }
+        }
+    }
 
     LaunchedEffect(bundle.noteId) {
         runCatching { focusRequester.requestFocus() }
@@ -1340,7 +1397,11 @@ private fun ReadOnlyNoteScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = if (pages.size == 1) "1 page · Read-only" else "${pages.size} pages · Read-only",
+                        text = when {
+                            isPureMarkdownNote -> "Markdown · Read-only"
+                            pages.size == 1 -> "1 page · Read-only"
+                            else -> "${pages.size} pages · Read-only"
+                        },
                         fontSize = 12.sp,
                         color = colors.textSecondary,
                         maxLines = 1,
@@ -1366,38 +1427,6 @@ private fun ReadOnlyNoteScreen(
                         onClick = { zoom = (zoom + 0.15f).coerceAtMost(2.5f) },
                         tint = colors.textPrimary,
                     )
-                } else {
-                    Box {
-                        ChromeIconButton(
-                            icon = AppIcons.More,
-                            contentDescription = "Zoom options",
-                            onClick = { zoomMenuOpen = true },
-                            tint = colors.textPrimary,
-                        )
-                        DropdownMenu(expanded = zoomMenuOpen, onDismissRequest = { zoomMenuOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Zoom in") },
-                                onClick = {
-                                    zoom = (zoom + 0.15f).coerceAtMost(2.5f)
-                                    zoomMenuOpen = false
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Zoom out") },
-                                onClick = {
-                                    zoom = (zoom - 0.15f).coerceAtLeast(0.5f)
-                                    zoomMenuOpen = false
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Reset zoom (${(zoom * 100).toInt()}%)") },
-                                onClick = {
-                                    zoom = 1f
-                                    zoomMenuOpen = false
-                                },
-                            )
-                        }
-                    }
                 }
                 ChromeIconButton(
                     icon = if (entry.favourite) AppIcons.StarFilled else AppIcons.Star,
@@ -1411,6 +1440,69 @@ private fun ReadOnlyNoteScreen(
                     contentPadding = PaddingValues(horizontal = if (compact) 8.dp else 12.dp, vertical = 6.dp),
                 ) {
                     Text(if (darkTheme) "Light" else "Dark", fontSize = 12.sp, color = colors.textPrimary, maxLines = 1)
+                }
+                Box {
+                    ChromeIconButton(
+                        icon = AppIcons.More,
+                        contentDescription = "More options",
+                        onClick = { overflowMenuOpen = true },
+                        tint = colors.textPrimary,
+                    )
+                    DropdownMenu(expanded = overflowMenuOpen, onDismissRequest = { overflowMenuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Save as file") },
+                            onClick = {
+                                overflowMenuOpen = false
+                                saveAsDialogOpen = true
+                            },
+                        )
+                        if (compact) {
+                            DropdownMenuItem(
+                                text = { Text("Zoom in") },
+                                onClick = {
+                                    zoom = (zoom + 0.15f).coerceAtMost(2.5f)
+                                    overflowMenuOpen = false
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Zoom out") },
+                                onClick = {
+                                    zoom = (zoom - 0.15f).coerceAtLeast(0.5f)
+                                    overflowMenuOpen = false
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Reset zoom (${(zoom * 100).toInt()}%)") },
+                                onClick = {
+                                    zoom = 1f
+                                    overflowMenuOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (exportBanner != null) {
+            Surface(
+                color = colors.elevated,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = if (compact) 10.dp else 20.dp, vertical = 6.dp),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(exportBanner.orEmpty(), fontSize = 13.sp, color = colors.textPrimary, modifier = Modifier.weight(1f))
+                    if (!exporting) {
+                        Text(
+                            "Dismiss",
+                            fontSize = 12.sp,
+                            color = colors.accent,
+                            modifier = Modifier.clickable { exportBanner = null }.padding(start = 12.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1485,20 +1577,11 @@ private fun ReadOnlyNoteScreen(
         ) {
             if (markdownText.isNotEmpty()) {
                 item(key = "markdown") {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.card,
-                        modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = markdownText,
-                            fontSize = 15.sp,
-                            lineHeight = 22.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = colors.textPrimary,
-                            modifier = Modifier.padding(20.dp),
-                        )
-                    }
+                    MarkdownReadOnlyView(
+                        markdown = markdownText,
+                        media = bundle.media,
+                        modifier = Modifier.widthIn(max = contentMaxWidth),
+                    )
                 }
             }
 
@@ -1520,14 +1603,17 @@ private fun ReadOnlyNoteScreen(
                 }
             }
 
-            items(visiblePages, key = { (idx, page) -> "page_${page.id}_$idx" }) { (idx, page) ->
-                NotePageView(
-                    bundle = bundle,
-                    page = page,
-                    pageIndex = idx,
-                    darkTheme = darkTheme,
-                    modifier = Modifier.widthIn(max = contentMaxWidth),
-                )
+            if (!isPureMarkdownNote) {
+                items(visiblePages, key = { (idx, page) -> "page_${page.id}_$idx" }) { (idx, page) ->
+                    NotePageView(
+                        bundle = bundle,
+                        page = page,
+                        pageIndex = idx,
+                        darkTheme = darkTheme,
+                        pdfPageRenderer = pdfPageRenderer,
+                        modifier = Modifier.widthIn(max = contentMaxWidth),
+                    )
+                }
             }
 
             if (mediaImages.isNotEmpty()) {
@@ -1559,6 +1645,145 @@ private fun ReadOnlyNoteScreen(
                     }
                 }
             }
+        }
+        if (saveAsDialogOpen) {
+            SaveAsFileDialog(
+                pageCount = pages.size,
+                currentPageIndex = if (selectedPage in pages.indices) selectedPage else 0,
+                exporting = exporting,
+                onSelect = ::runExport,
+                onDismiss = { if (!exporting) saveAsDialogOpen = false },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SaveAsFileDialog(
+    pageCount: Int,
+    currentPageIndex: Int,
+    exporting: Boolean,
+    onSelect: (WebExportFormat) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = SameSameTheme.colors
+    var pickingImageScope by remember { mutableStateOf(false) }
+
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = colors.card,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 380.dp)
+                .border(1.dp, colors.divider, RoundedCornerShape(22.dp)),
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Save as file",
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                )
+                if (exporting) {
+                    Text(
+                        text = "Exporting…",
+                        fontSize = 13.sp,
+                        color = colors.accent,
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+                } else if (pickingImageScope) {
+                    Text(
+                        text = "Images",
+                        fontSize = 13.sp,
+                        color = colors.textSecondary,
+                    )
+                    SaveFormatRow(
+                        label = "Current page (Page ${currentPageIndex + 1} · PNG)",
+                        onClick = { onSelect(WebExportFormat.PngCurrentPage) },
+                    )
+                    SaveFormatRow(
+                        label = "All pages ($pageCount pages · .zip)",
+                        onClick = { onSelect(WebExportFormat.PngAllPages) },
+                    )
+                } else {
+                    SaveFormatRow(
+                        label = "PDF (.pdf)",
+                        onClick = { onSelect(WebExportFormat.Pdf) },
+                    )
+                    SaveFormatRow(
+                        label = "Images",
+                        subtitle = if (pageCount > 1) "PNG · current page or all pages (.zip)" else "PNG (.png)",
+                        onClick = {
+                            if (pageCount > 1) pickingImageScope = true
+                            else onSelect(WebExportFormat.PngCurrentPage)
+                        },
+                    )
+                    SaveFormatRow(
+                        label = "Markdown (.md)",
+                        subtitle = "Text & image links (.zip when media present)",
+                        onClick = { onSelect(WebExportFormat.Markdown) },
+                    )
+                    SaveFormatRow(
+                        label = "SameSame note (.ssnote)",
+                        onClick = { onSelect(WebExportFormat.Ssnote) },
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    if (pickingImageScope && !exporting) {
+                        OutlinedButton(
+                            onClick = { pickingImageScope = false },
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        ) { Text("Back", fontSize = 13.sp) }
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        enabled = !exporting,
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    ) { Text("Cancel", fontSize = 13.sp) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SaveFormatRow(
+    label: String,
+    subtitle: String? = null,
+    onClick: () -> Unit,
+) {
+    val colors = SameSameTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.elevated)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = label,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            color = colors.textPrimary,
+        )
+        if (subtitle != null) {
+            Text(
+                text = subtitle,
+                fontSize = 12.sp,
+                color = colors.textSecondary,
+            )
         }
     }
 }
