@@ -264,6 +264,7 @@ internal fun NotesScreen(
     onMove: () -> Unit,
 ) {
     val drawerState = rememberPushDrawerState()
+    // Saveable like the drawer: a rotated activity brings the Files page back where it was.
     val filesState = rememberPushDrawerState()
     var filesAtRoot by remember { mutableStateOf(true) }
     val density = LocalDensity.current

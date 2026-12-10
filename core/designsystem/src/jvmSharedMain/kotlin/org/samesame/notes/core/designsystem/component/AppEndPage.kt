@@ -18,8 +18,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -60,14 +60,14 @@ internal object EndPageSwipe {
 }
 
 /**
- * A full-width page that pushes the screen from the end edge: the mirror of [AppPushDrawer]. [content] slides out to
- * the start while [page] follows the finger in, with the drawer's scrim, fling threshold, halfway rule and settle
- * motion. Back and a swipe towards the end close it. [page] is composed only while visible, so its own Back handlers
- * take priority over closing.
+ * A full-width page that pushes the screen in from the end edge: the mirror of [AppPushDrawer]. [content] slides out
+ * towards the start while [page] follows the finger in, with the drawer's scrim, fling threshold, halfway rule and
+ * settle motion. Back and a swipe towards the end close it. [page] is composed only while visible, so its own Back
+ * handlers take priority over closing.
  *
  * [content] puts the given modifier on the area where a swipe towards the start opens the page; inside a drawer, put it
- * on the drawer's content so this swipe is seen first and the drawer keeps the other direction. The edge exclusions
- * keep both swipes out of the system gesture zones and edge controls.
+ * on the drawer's content so this swipe sees the drag before the drawer does and the drawer keeps the other direction.
+ * The edge exclusions keep both swipes out of the system gesture zones and edge controls.
  */
 @Composable
 fun AppEndPage(
@@ -85,21 +85,22 @@ fun AppEndPage(
     val density = LocalDensity.current
     val startPx = rememberUpdatedState(with(density) { startExclusion.toPx() })
     val endPx = rememberUpdatedState(with(density) { endExclusion.toPx() })
-    val canOpen = rememberUpdatedState(openEnabled)
-    val canClose = rememberUpdatedState(closeEnabled)
+    val openAllowed = rememberUpdatedState(openEnabled)
+    val closeAllowed = rememberUpdatedState(closeEnabled)
     val shown by remember { derivedStateOf { state.fraction.value > 0f || state.fraction.targetValue > 0f } }
     val open by remember { derivedStateOf { state.fraction.targetValue > 0f } }
     val close: () -> Unit = remember(state, scope) { { scope.launch { state.close() } } }
 
     fun swipe(opening: Boolean) = Modifier.pointerInput(state, opening) {
+        val allowed = { if (opening) openAllowed.value else closeAllowed.value }
         detectPageSwipe(
             state = state,
             scope = scope,
             opening = opening,
+            allowed = allowed,
             width = { width.intValue.toFloat() },
-            mayStart = { x ->
-                (if (opening) canOpen.value && state.fraction.value == 0f else canClose.value) &&
-                    EndPageSwipe.mayStartAt(x, size.width.toFloat(), startPx.value, endPx.value)
+            canStart = { x ->
+                allowed() && EndPageSwipe.mayStartAt(x, size.width.toFloat(), startPx.value, endPx.value)
             },
         )
     }
@@ -134,18 +135,18 @@ fun AppEndPage(
  * One finger's horizontal drag. It runs on the Main pass, so scrolling children claim their own drags first, and it
  * claims only after the horizontal touch slop in the wanted direction, so taps and vertical scrolling are untouched.
  */
-private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectPageSwipe(
+private suspend fun PointerInputScope.detectPageSwipe(
     state: PushDrawerState,
     scope: CoroutineScope,
     opening: Boolean,
+    allowed: () -> Boolean,
     width: () -> Float,
-    mayStart: androidx.compose.ui.input.pointer.PointerInputScope.(Float) -> Boolean,
+    canStart: PointerInputScope.(Float) -> Boolean,
 ) {
     val input = this
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
-        println("DBG down ${down.position} start=${input.mayStart(down.position.x)}")
-        if (!input.mayStart(down.position.x)) return@awaitEachGesture
+        if (!input.canStart(down.position.x)) return@awaitEachGesture
         // Distance is summed from per-event changes: the content under the finger moves while it is dragged.
         val velocity = VelocityTracker()
         var travelled = 0f
@@ -155,10 +156,11 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectPa
             velocity.addPosition(change.uptimeMillis, Offset(travelled, 0f))
         }
 
+        // Decide once the finger is clearly horizontal: left opens the page (it is our direction), right is the
+        // drawer's, so we leave it untouched. A child that consumed the movement (a vertical scroll) wins.
         while (true) {
             val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
-            println("DBG wait ${change.position} pressed=${change.pressed} consumed=${change.isConsumed} d=${change.positionChange()}")
-            if (!change.pressed || change.isConsumed) return@awaitEachGesture
+            if (!change.pressed || change.isConsumed || !allowed()) return@awaitEachGesture
             track(change)
             when (EndPageSwipe.claim(travelled, viewConfiguration.touchSlop, opening)) {
                 EndPageSwipe.Claim.Take -> {
@@ -166,10 +168,7 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectPa
                     break
                 }
                 EndPageSwipe.Claim.Reject -> return@awaitEachGesture
-                EndPageSwipe.Claim.Wait -> {
-                    val last = awaitPointerEvent(PointerEventPass.Final).changes.firstOrNull { it.id == down.id }
-                    if (last?.isConsumed == true) return@awaitEachGesture
-                }
+                EndPageSwipe.Claim.Wait -> Unit
             }
         }
 
@@ -180,22 +179,20 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectPa
         try {
             while (true) {
                 val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                println("DBG drag ${change.position} pressed=${change.pressed} consumed=${change.isConsumed} f=$fraction w=${width()}")
-                if (change.isConsumed) break
+                // Selection mode or a dialog can start mid-gesture (a long press): stop following the finger then.
+                if (change.isConsumed || !allowed()) break
                 if (!change.pressed) {
                     cancelled = false
                     break
                 }
-                val delta = change.positionChange().x
                 track(change)
                 change.consume()
-                fraction = EndPageSwipe.drag(fraction, delta, width())
+                fraction = EndPageSwipe.drag(fraction, change.positionChange().x, width())
                 val target = fraction
                 scope.launch { state.fraction.snapTo(target) }
             }
         } finally {
             val open = EndPageSwipe.settleOpen(fraction, velocity.calculateVelocity().x, cancelled, opening)
-            println("DBG end f=$fraction v=${velocity.calculateVelocity().x} cancelled=$cancelled open=$open")
             scope.launch { state.settle(if (open) 1f else 0f) }
         }
     }

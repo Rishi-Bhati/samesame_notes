@@ -2,9 +2,9 @@ package org.samesame.notes.core.designsystem.component
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerButtons
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.use
@@ -27,10 +28,13 @@ class EndPageSwipeTest {
         assertThat(starts(30f)).isTrue()
         assertThat(starts(376f)).isTrue()
         assertThat(starts(390f)).isFalse()
+        // A width that the exclusions swallow entirely: no place is left to start.
+        assertThat(EndPageSwipe.mayStartAt(1f, width = 20f, startExclusion = 30f, endExclusion = 24f)).isFalse()
     }
 
     @Test fun theDirectionAtTheSlopDecides() {
         assertThat(EndPageSwipe.claim(-10f, slop = 18f, opening = true)).isEqualTo(Claim.Wait)
+        assertThat(EndPageSwipe.claim(-18f, slop = 18f, opening = true)).isEqualTo(Claim.Wait)
         assertThat(EndPageSwipe.claim(-20f, slop = 18f, opening = true)).isEqualTo(Claim.Take)
         assertThat(EndPageSwipe.claim(20f, slop = 18f, opening = true)).isEqualTo(Claim.Reject)
         assertThat(EndPageSwipe.claim(20f, slop = 18f, opening = false)).isEqualTo(Claim.Take)
@@ -50,6 +54,10 @@ class EndPageSwipeTest {
         assertThat(EndPageSwipe.settleOpen(0.9f, velocityX = 900f, cancelled = false, opening = false)).isFalse()
         assertThat(EndPageSwipe.settleOpen(0.49f, velocityX = 0f, cancelled = false, opening = true)).isFalse()
         assertThat(EndPageSwipe.settleOpen(0.51f, velocityX = 0f, cancelled = false, opening = true)).isTrue()
+        // Closing: past halfway (or flung to the end) closes, a fling back towards the start keeps it open.
+        assertThat(EndPageSwipe.settleOpen(0.51f, velocityX = 0f, cancelled = false, opening = false)).isFalse()
+        assertThat(EndPageSwipe.settleOpen(0.49f, velocityX = 0f, cancelled = false, opening = false)).isTrue()
+        assertThat(EndPageSwipe.settleOpen(0.9f, velocityX = -900f, cancelled = false, opening = false)).isTrue()
     }
 
     @Test fun aCancelledDragGoesBack() {
@@ -62,14 +70,14 @@ class EndPageSwipeTest {
 @OptIn(ExperimentalComposeUiApi::class)
 class EndPageSceneTest {
     private val drawer = PushDrawerState()
-    private val page = PushDrawerState()
+    private val pageState = PushDrawerState()
     private val list = LazyListState()
     private var time = 0L
     private var frame = 0L
 
     @Composable
-    private fun Screen(openEnabled: Boolean) {
-        AppEndPage(page, openEnabled = openEnabled, startExclusion = 30.dp, endExclusion = 24.dp, page = { Box(Modifier.fillMaxSize()) }) { openSwipe ->
+    private fun Screen(openEnabled: Boolean, closeEnabled: Boolean) {
+        AppEndPage(pageState, openEnabled = openEnabled, closeEnabled = closeEnabled, startExclusion = 30.dp, endExclusion = 24.dp, page = { Box(Modifier.fillMaxSize()) }) { openSwipe ->
             AppPushDrawer(drawer, drawerWidth = 300.dp, drawerContent = { Box(Modifier.fillMaxSize()) }) {
                 LazyColumn(Modifier.fillMaxSize().then(openSwipe), state = list) {
                     items(50) { Box(Modifier.height(80.dp)) }
@@ -78,9 +86,9 @@ class EndPageSceneTest {
         }
     }
 
-    private fun scene(openEnabled: Boolean = true, block: ImageComposeScene.() -> Unit) {
+    private fun scene(openEnabled: Boolean = true, closeEnabled: Boolean = true, block: ImageComposeScene.() -> Unit) {
         // Unconfined: the snap and settle coroutines run as they are launched, and settle advances with render().
-        ImageComposeScene(400, 800, Density(1f), Dispatchers.Unconfined) { Screen(openEnabled) }.use {
+        ImageComposeScene(400, 800, Density(1f), Dispatchers.Unconfined) { Screen(openEnabled, closeEnabled) }.use {
             it.settle()
             it.block()
         }
@@ -94,65 +102,94 @@ class EndPageSceneTest {
     private fun ImageComposeScene.swipe(from: Offset, to: Offset, durationMs: Long, steps: Int = 10) {
         val pressed = PointerButtons(isPrimaryPressed = true)
         time += 1_000
-        sendPointerEvent(PointerEventType.Press, from, timeMillis = time, type = androidx.compose.ui.input.pointer.PointerType.Touch, buttons = pressed)
+        sendPointerEvent(PointerEventType.Press, from, timeMillis = time, type = PointerType.Touch, buttons = pressed)
         for (i in 1..steps) {
             val p = from + (to - from) * (i / steps.toFloat())
-            sendPointerEvent(PointerEventType.Move, p, timeMillis = time + durationMs * i / steps, type = androidx.compose.ui.input.pointer.PointerType.Touch, buttons = pressed)
+            sendPointerEvent(PointerEventType.Move, p, timeMillis = time + durationMs * i / steps, type = PointerType.Touch, buttons = pressed)
+            frame += 16_000_000
             render(frame)
         }
-        sendPointerEvent(PointerEventType.Release, to, timeMillis = time + durationMs, type = androidx.compose.ui.input.pointer.PointerType.Touch, buttons = PointerButtons())
+        sendPointerEvent(PointerEventType.Release, to, timeMillis = time + durationMs, type = PointerType.Touch, buttons = PointerButtons())
         time += durationMs
         settle()
     }
 
     @Test fun aSlowLongSwipeLeftOpensAndASwipeRightCloses() = scene {
         swipe(Offset(350f, 400f), Offset(50f, 400f), durationMs = 2_000)
-        assertThat(page.fraction.value).isEqualTo(1f)
+        assertThat(pageState.fraction.value).isEqualTo(1f)
         assertThat(drawer.fraction.value).isEqualTo(0f)
         swipe(Offset(50f, 400f), Offset(350f, 400f), durationMs = 2_000)
-        assertThat(page.fraction.value).isEqualTo(0f)
+        assertThat(pageState.fraction.value).isEqualTo(0f)
         assertThat(drawer.fraction.value).isEqualTo(0f)
+    }
+
+    @Test fun thePageFollowsTheFingerWhileDragging() = scene {
+        val pressed = PointerButtons(isPrimaryPressed = true)
+        time = 100
+        sendPointerEvent(PointerEventType.Press, Offset(350f, 400f), timeMillis = time, type = PointerType.Touch, buttons = pressed)
+        var x = 350f
+        // 100 px to the left, slow enough that the velocity may not decide: a quarter of the 400 px width.
+        repeat(10) {
+            x -= 10f
+            time += 100
+            sendPointerEvent(PointerEventType.Move, Offset(x, 400f), timeMillis = time, type = PointerType.Touch, buttons = pressed)
+            frame += 16_000_000
+            render(frame)
+        }
+        // Within the touch slop of the ideal 0.25: the page moves with the finger before the release.
+        assertThat(pageState.fraction.value).isWithin(0.05f).of(0.25f)
+        sendPointerEvent(PointerEventType.Release, Offset(x, 400f), timeMillis = time + 100, type = PointerType.Touch, buttons = PointerButtons())
+        settle()
+        // Under halfway, so it snaps back.
+        assertThat(pageState.fraction.value).isEqualTo(0f)
     }
 
     @Test fun aShortSlowSwipeCancelsAndAShortFlingOpens() = scene {
         swipe(Offset(300f, 400f), Offset(200f, 400f), durationMs = 2_000)
-        assertThat(page.fraction.value).isEqualTo(0f)
+        assertThat(pageState.fraction.value).isEqualTo(0f)
         swipe(Offset(300f, 400f), Offset(180f, 400f), durationMs = 60)
-        assertThat(page.fraction.value).isEqualTo(1f)
+        assertThat(pageState.fraction.value).isEqualTo(1f)
     }
 
     @Test fun aSwipeRightStillOpensTheDrawer() = scene {
         swipe(Offset(100f, 400f), Offset(350f, 400f), durationMs = 1_000)
         assertThat(drawer.fraction.value).isEqualTo(1f)
-        assertThat(page.fraction.value).isEqualTo(0f)
+        assertThat(pageState.fraction.value).isEqualTo(0f)
     }
 
     @Test fun reversingAfterTheDrawerTookTheDragDoesNotOpenThePage() = scene {
         val pressed = PointerButtons(isPrimaryPressed = true)
-        val touch = androidx.compose.ui.input.pointer.PointerType.Touch
-        sendPointerEvent(PointerEventType.Press, Offset(200f, 400f), timeMillis = 10, type = touch, buttons = pressed)
+        sendPointerEvent(PointerEventType.Press, Offset(200f, 400f), timeMillis = 10, type = PointerType.Touch, buttons = pressed)
         listOf(260f, 300f, 150f, 50f).forEachIndexed { i, x ->
-            sendPointerEvent(PointerEventType.Move, Offset(x, 400f), timeMillis = 200L * (i + 1), type = touch, buttons = pressed)
+            sendPointerEvent(PointerEventType.Move, Offset(x, 400f), timeMillis = 200L * (i + 1), type = PointerType.Touch, buttons = pressed)
+            frame += 16_000_000
             render(frame)
         }
-        sendPointerEvent(PointerEventType.Release, Offset(50f, 400f), timeMillis = 1_500, type = touch, buttons = PointerButtons())
+        sendPointerEvent(PointerEventType.Release, Offset(50f, 400f), timeMillis = 1_500, type = PointerType.Touch, buttons = PointerButtons())
         settle()
-        assertThat(page.fraction.value).isEqualTo(0f)
+        assertThat(pageState.fraction.value).isEqualTo(0f)
     }
 
     @Test fun theEdgeZonesAreLeftAlone() = scene {
         swipe(Offset(390f, 400f), Offset(40f, 400f), durationMs = 100)
-        assertThat(page.fraction.value).isEqualTo(0f)
+        assertThat(pageState.fraction.value).isEqualTo(0f)
     }
 
     @Test fun verticalScrollingIsUnaffected() = scene {
         swipe(Offset(200f, 600f), Offset(170f, 200f), durationMs = 400)
-        assertThat(page.fraction.value).isEqualTo(0f)
+        assertThat(pageState.fraction.value).isEqualTo(0f)
         assertThat(list.firstVisibleItemIndex).isGreaterThan(0)
     }
 
     @Test fun disabledForSelectionMode() = scene(openEnabled = false) {
         swipe(Offset(350f, 400f), Offset(50f, 400f), durationMs = 100)
-        assertThat(page.fraction.value).isEqualTo(0f)
+        assertThat(pageState.fraction.value).isEqualTo(0f)
+    }
+
+    @Test fun aSwipeRightInsideTheFilesPagesRootDoesNothing() = scene(closeEnabled = false) {
+        swipe(Offset(350f, 400f), Offset(50f, 400f), durationMs = 100)
+        assertThat(pageState.fraction.value).isEqualTo(1f)
+        swipe(Offset(50f, 400f), Offset(350f, 400f), durationMs = 100)
+        assertThat(pageState.fraction.value).isEqualTo(1f)
     }
 }
