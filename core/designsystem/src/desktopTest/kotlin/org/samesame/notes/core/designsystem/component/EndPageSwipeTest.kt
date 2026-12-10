@@ -128,19 +128,25 @@ class EndPageSceneTest {
         time = 100
         sendPointerEvent(PointerEventType.Press, Offset(350f, 400f), timeMillis = time, type = PointerType.Touch, buttons = pressed)
         var x = 350f
-        // 100 px to the left, slow enough that the velocity may not decide: a quarter of the 400 px width.
-        repeat(10) {
-            x -= 10f
-            time += 100
-            sendPointerEvent(PointerEventType.Move, Offset(x, 400f), timeMillis = time, type = PointerType.Touch, buttons = pressed)
-            frame += 16_000_000
-            render(frame)
+        fun move(px: Int) {
+            repeat(px / 10) {
+                x -= 10f
+                time += 100
+                sendPointerEvent(PointerEventType.Move, Offset(x, 400f), timeMillis = time, type = PointerType.Touch, buttons = pressed)
+                frame += 16_000_000
+                render(frame)
+            }
         }
-        // Within the touch slop of the ideal 0.25: the page moves with the finger before the release.
-        assertThat(pageState.fraction.value).isWithin(0.05f).of(0.25f)
+        // Slow moves, so the fling cannot decide: the page itself must follow the finger.
+        move(100)
+        val afterTheSlop = pageState.fraction.value
+        assertThat(afterTheSlop).isGreaterThan(0f)
+        move(100)
+        // Past the slop every pixel moves the page: another 100 px of a 400 px screen is exactly a quarter.
+        assertThat(pageState.fraction.value - afterTheSlop).isWithin(0.02f).of(0.25f)
         sendPointerEvent(PointerEventType.Release, Offset(x, 400f), timeMillis = time + 100, type = PointerType.Touch, buttons = PointerButtons())
         settle()
-        // Under halfway, so it snaps back.
+        // Still under halfway, so it snaps back.
         assertThat(pageState.fraction.value).isEqualTo(0f)
     }
 
