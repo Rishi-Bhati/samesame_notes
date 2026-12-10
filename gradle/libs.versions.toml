@@ -57,6 +57,7 @@ work = "2.12.0"
 
 # Third party
 bouncycastle = "1.85"
+bouncycastleAndroid = "1.72"
 coil = "3.6.3"
 hilt = "2.60.1"
 kotlinxCoroutines = "1.11.0"
@@ -188,6 +189,9 @@ oneui-icons = { module = "io.github.oneuiproject:icons", version.ref = "oneuiIco
 
 # Testing
 bouncycastle-bcprov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
+# Backup Argon2id (:core:backup-crypto-bc). The jdk15to18 artifact, at the version pdfbox-android already pulls, because the app cannot
+# hold both it and bcprov-jdk18on (duplicate org.bouncycastle classes). Argon2 is in the lightweight API since 1.66.
+bouncycastle-bcprov-android = { module = "org.bouncycastle:bcprov-jdk15to18", version.ref = "bouncycastleAndroid" }
 androidx-test-ext-junit = { module = "androidx.test.ext:junit", version.ref = "androidxTestExt" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidxTestRunner" }
 androidx-test-espresso-core = { module = "androidx.test.espresso:espresso-core", version.ref = "espresso" }

@@ -17,7 +17,14 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.junit.Assert.assertThrows
+import org.samesame.notes.core.backupcrypto.BackupKeyFile
+import org.samesame.notes.core.backupcrypto.BackupKeyring
+import org.samesame.notes.core.backupcrypto.InvalidRecoveryCodeException
+import org.samesame.notes.core.backupcrypto.KdfParams
+import org.samesame.notes.core.backupcrypto.PasswordKdf
 import org.samesame.notes.core.data.Clock
+import org.samesame.notes.core.security.WrongPasswordException
 import org.samesame.notes.core.data.repository.AppSettingsRepository
 import org.samesame.notes.core.data.repository.DefaultNoteRepository
 import org.samesame.notes.core.data.repository.PreviewFailureStore
@@ -55,6 +62,8 @@ class BackupRepositoryTest {
     private lateinit var blobStore: BlobStore
     private lateinit var settingsRepo: FakeSettingsRepo
     private lateinit var repo: BackupRepository
+    private lateinit var keyStore: InMemoryKeyStore
+    private lateinit var encryption: BackupEncryption
     private lateinit var backupRoot: File
     private lateinit var folder: JavaIoBackupFolder
 
@@ -80,7 +89,20 @@ class BackupRepositoryTest {
             DatabaseMaintenance(db),
             ShareCache(tmp.newFolder("share")),
         )
-        repo = BackupRepository(
+        keyStore = InMemoryKeyStore()
+        encryption = newEncryption(keyStore)
+        repo = newRepo(app, noteRepo, encryption)
+        backupRoot = tmp.newFolder("backup")
+        folder = JavaIoBackupFolder(backupRoot)
+    }
+
+    private lateinit var noteRepoForRepos: DefaultNoteRepository
+
+    private fun newEncryption(store: BackupKeyStore) = BackupEncryption(store, BackupKeyring(FakeKdf(), now = { now }, params = KdfParams(1024, 1, 1)))
+
+    private fun newRepo(app: android.app.Application, noteRepo: DefaultNoteRepository, enc: BackupEncryption): BackupRepository {
+        noteRepoForRepos = noteRepo
+        return BackupRepository(
             app,
             db.noteDao(),
             db.folderDao(),
@@ -91,9 +113,14 @@ class BackupRepositoryTest {
             settingsRepo,
             clock,
             noteRepo,
+            enc,
         )
-        backupRoot = tmp.newFolder("backup")
-        folder = JavaIoBackupFolder(backupRoot)
+    }
+
+    /** A repository as after a reinstall: same notes database and folder, no backup key on the device. */
+    private fun freshInstall(): Pair<BackupRepository, BackupEncryption> {
+        val enc = newEncryption(InMemoryKeyStore())
+        return newRepo(RuntimeEnvironment.getApplication(), noteRepoForRepos, enc) to enc
     }
 
     @After
@@ -647,6 +674,214 @@ class BackupRepositoryTest {
         assertThat(blobStore.file(sha).readText()).isEqualTo(content)
     }
 
+    // ---- encrypted backups (B1) ----
+
+    private val goodPassword = "correct horse battery".toCharArray()
+
+    private suspend fun encryptedBackupOf(): String {
+        encryption.setPassword(goodPassword)
+        settingsRepo.update { it.copy(backupEncrypt = true) }
+        return (repo.runBackup(folder) as BackupRunResult.Success).folderName
+    }
+
+    private suspend fun wipeNotes(vararg ids: String) {
+        db.noteDao().delete(ids.toList())
+        ids.forEach { db.searchDao().deleteForNote(it); documents.delete(it) }
+    }
+
+    @Test
+    fun `encrypted backup hides everything, then wipe and restore brings the notes back`() = runBlocking<Unit> {
+        val n1 = createNote("Secret diary title", "secret diary body", modified = 1000L)
+        val n2 = createNote("Two", "two", modified = 2000L, favorite = true)
+        val name = encryptedBackupOf()
+
+        // On disk: key.json plus files that start with the magic and contain no readable note text or title.
+        assertThat(File(backupRoot, "key.json").isFile).isTrue()
+        val manifestBytes = File(backupRoot, "$name/manifest.json").readBytes()
+        assertThat(manifestBytes.copyOf(4)).isEqualTo(byteArrayOf('S'.code.toByte(), 'S'.code.toByte(), 'B'.code.toByte(), 'E'.code.toByte()))
+        File(backupRoot, name).walkTopDown().filter { it.isFile }.forEach { f ->
+            val text = String(f.readBytes(), Charsets.ISO_8859_1)
+            assertThat(text).doesNotContain("Secret diary")
+            assertThat(text).doesNotContain("secret diary body")
+        }
+        assertThat(File(backupRoot, "$name/notes/$n1.ssnote").readBytes().copyOf(4)).isEqualTo(manifestBytes.copyOf(4))
+
+        wipeNotes(n1, n2)
+        val restore = repo.restoreFromFolder(folder, name)
+        assertThat(restore.restoredNotes).isEqualTo(2)
+        assertThat(restore.problems).isEmpty()
+        assertThat(db.noteDao().get(n1)!!.title).isEqualTo("Secret diary title")
+        assertThat(db.noteDao().get(n2)!!.isFavorite).isTrue()
+        assertThat(documents.readDocument(n1).body.plainText()).isEqualTo("secret diary body")
+    }
+
+    @Test
+    fun `encrypted backup of library files restores blobs`() = runBlocking<Unit> {
+        val now = clock.now()
+        val sha = writeBlob("encrypted-lib-content")
+        val fileId = UUID.randomUUID().toString()
+        db.libraryDao().insertFile(
+            LibraryFileEntity(fileId, null, "pic", "txt", "text/plain", FileCategory.Document, 21L, sha, null, null, null, null, null, now, now, 1L, false, null, ""),
+        )
+        val name = encryptedBackupOf()
+        assertThat(String(File(backupRoot, "$name/library/blobs/$sha").readBytes(), Charsets.ISO_8859_1)).doesNotContain("encrypted-lib-content")
+
+        db.libraryDao().deleteFiles(listOf(fileId))
+        blobStore.delete(sha)
+        val result = repo.restoreFromFolder(folder, name)
+        assertThat(result.restoredLibraryFiles).isEqualTo(1)
+        assertThat(blobStore.file(sha).readText()).isEqualTo("encrypted-lib-content")
+    }
+
+    @Test
+    fun `listing shows an encrypted backup without a count and pruning keeps the newest`() = runBlocking<Unit> {
+        createNote("A", "a", modified = 1000L)
+        settingsRepo.update { it.copy(backupKeepCount = 2) }
+        val names = mutableListOf<String>()
+        encryption.setPassword(goodPassword)
+        settingsRepo.update { it.copy(backupEncrypt = true) }
+        repeat(3) { names += (repo.runBackup(folder) as BackupRunResult.Success).folderName; now += 120_000L }
+        val listed = repo.listBackups(folder)
+        assertThat(listed.map { it.folderName }).containsExactly(names[2], names[1]).inOrder()
+        assertThat(listed.all { it.encrypted && it.noteCount == null }).isTrue()
+        assertThat(File(backupRoot, "key.json").isFile).isTrue()
+    }
+
+    @Test
+    fun `restore on a new install needs the password, rejects a wrong one and adopts the key`() = runBlocking<Unit> {
+        val n1 = createNote("Keep me", "body", modified = 1000L)
+        val name = encryptedBackupOf()
+        wipeNotes(n1)
+
+        val (fresh, freshEnc) = freshInstall()
+        assertThat(fresh.probeAccess(folder, name)).isEqualTo(BackupAccess.NeedsSecret)
+        assertThrows(BackupSecretRequiredException::class.java) { runBlocking { fresh.restoreFromFolder(folder, name) } }
+        assertThrows(WrongPasswordException::class.java) {
+            runBlocking { fresh.restoreFromFolder(folder, name, secret = BackupSecret.Password("not the password!!".toCharArray())) }
+        }
+        assertThat(db.noteDao().get(n1)).isNull()
+        assertThat(freshEnc.hasKey()).isFalse()
+
+        val result = fresh.restoreFromFolder(folder, name, secret = BackupSecret.Password(goodPassword.copyOf()))
+        assertThat(result.restoredNotes).isEqualTo(1)
+        assertThat(db.noteDao().get(n1)!!.title).isEqualTo("Keep me")
+        // The restore adopted the key: the next backup from this install uses the same key and password.
+        assertThat(freshEnc.hasKey()).isTrue()
+        assertThat(fresh.probeAccess(folder, name)).isEqualTo(BackupAccess.Open)
+        assertThat(freshEnc.verifyPassword(goodPassword)).isTrue()
+    }
+
+    @Test
+    fun `recovery code opens a backup on a new install and a mistyped code is refused`() = runBlocking<Unit> {
+        val n1 = createNote("Recover me", "body", modified = 1000L)
+        val name = encryptedBackupOf()
+        val words = encryption.recoveryWords()!!
+        assertThat(words).hasSize(24)
+        wipeNotes(n1)
+
+        val (fresh, _) = freshInstall()
+        val typo = words.toMutableList().also { it[3] = if (it[3] == "zoo") "abandon" else "zoo" }
+        assertThrows(InvalidRecoveryCodeException::class.java) { runBlocking { fresh.restoreFromFolder(folder, name, secret = BackupSecret.Recovery(typo)) } }
+        val result = fresh.restoreFromFolder(folder, name, secret = BackupSecret.Recovery(words))
+        assertThat(result.restoredNotes).isEqualTo(1)
+    }
+
+    @Test
+    fun `a recovery code of another key does not open the backup`() = runBlocking<Unit> {
+        val n1 = createNote("X", "x", modified = 1000L)
+        val name = encryptedBackupOf()
+        val otherWords = org.samesame.notes.core.backupcrypto.RecoveryCode.encode(org.samesame.notes.core.backupcrypto.BackupKeys.newKey())
+        val (fresh, _) = freshInstall()
+        assertThrows(BackupKeyMismatchException::class.java) { runBlocking { fresh.restoreFromFolder(folder, name, secret = BackupSecret.Recovery(otherWords)) } }
+    }
+
+    @Test
+    fun `changing the password keeps old backups restorable with the new one`() = runBlocking<Unit> {
+        val n1 = createNote("Old backup note", "body", modified = 1000L)
+        val oldName = encryptedBackupOf()
+        val oldKeyJson = File(backupRoot, "key.json").readText()
+
+        val newPassword = "an entirely different phrase".toCharArray()
+        now += 120_000L
+        encryption.setPassword(newPassword)
+        // The next backup run publishes the new key.json to the folder (same key, new wrap).
+        val second = (repo.runBackup(folder) as BackupRunResult.Success).folderName
+        assertThat(File(backupRoot, "key.json").readText()).isNotEqualTo(oldKeyJson)
+
+        wipeNotes(n1)
+        val (fresh, _) = freshInstall()
+        // The old password no longer opens the folder's key file; the new one opens old and new backups.
+        assertThrows(WrongPasswordException::class.java) { runBlocking { fresh.restoreFromFolder(folder, oldName, secret = BackupSecret.Password(goodPassword.copyOf())) } }
+        val result = fresh.restoreFromFolder(folder, oldName, secret = BackupSecret.Password(newPassword.copyOf()))
+        assertThat(result.restoredNotes).isEqualTo(1)
+        assertThat(fresh.probeAccess(folder, second)).isEqualTo(BackupAccess.Open)
+    }
+
+    @Test
+    fun `an old unencrypted backup still restores while encryption is on`() = runBlocking<Unit> {
+        val n1 = createNote("Plain old", "body", modified = 1000L)
+        val plainName = (repo.runBackup(folder) as BackupRunResult.Success).folderName
+        assertThat(File(backupRoot, "$plainName/manifest.json").readText()).contains("\"formatVersion\":1")
+        assertThat(repo.isEncryptedBackup(folder, plainName)).isFalse()
+        encryption.setPassword(goodPassword)
+        settingsRepo.update { it.copy(backupEncrypt = true) }
+        now += 120_000L
+        repo.runBackup(folder)
+
+        wipeNotes(n1)
+        assertThat(repo.listBackups(folder).map { it.encrypted }).containsExactly(true, false).inOrder()
+        assertThat(repo.probeAccess(folder, plainName)).isEqualTo(BackupAccess.Open)
+        assertThat(repo.restoreFromFolder(folder, plainName).restoredNotes).isEqualTo(1)
+    }
+
+    @Test
+    fun `encryption on without a password fails clearly and writes nothing`() = runBlocking<Unit> {
+        createNote("A", "a", modified = 1000L)
+        settingsRepo.update { it.copy(backupEncrypt = true) }
+        val result = repo.runBackup(folder)
+        assertThat((result as BackupRunResult.Failure).error).isEqualTo(BACKUP_PASSWORD_NEEDED)
+        assertThat(backupRoot.listFiles().orEmpty().toList()).isEmpty()
+    }
+
+    @Test
+    fun `a folder with another key's key file stops the backup instead of hiding old backups`() = runBlocking<Unit> {
+        createNote("A", "a", modified = 1000L)
+        val (_, otherEnc) = freshInstall()
+        otherEnc.setPassword("some other long password".toCharArray())
+        otherEnc.publishKeyFile(folder)
+        encryption.setPassword(goodPassword)
+        settingsRepo.update { it.copy(backupEncrypt = true) }
+        val result = repo.runBackup(folder)
+        assertThat((result as BackupRunResult.Failure).error).isEqualTo(BACKUP_OTHER_KEY)
+        assertThat(File(backupRoot, "key.json").readText()).isEqualTo(BackupKeyFile.parse(File(backupRoot, "key.json").readBytes()).toJson())
+    }
+
+    @Test
+    fun `a changed encrypted note file is skipped and reported`() = runBlocking<Unit> {
+        val n1 = createNote("Tamper", "body", modified = 1000L)
+        val name = encryptedBackupOf()
+        val f = File(backupRoot, "$name/notes/$n1.ssnote")
+        val bytes = f.readBytes()
+        bytes[bytes.size / 2] = (bytes[bytes.size / 2].toInt() xor 1).toByte()
+        f.writeBytes(bytes)
+        wipeNotes(n1)
+        val result = repo.restoreFromFolder(folder, name)
+        assertThat(result.restoredNotes).isEqualTo(0)
+        assertThat(result.skippedNotes).isEqualTo(1)
+        assertThat(result.problems).isNotEmpty()
+        assertThat(db.noteDao().get(n1)).isNull()
+    }
+
+    @Test
+    fun `locked notes stay locked inside an encrypted backup`() = runBlocking<Unit> {
+        val id = createLockedNote("Hidden", "hidden body", modified = 1000L)
+        val name = encryptedBackupOf()
+        wipeNotes(id)
+        val result = repo.restoreFromFolder(folder, name)
+        assertThat(result.restoredNotes).isEqualTo(1)
+        assertThat(db.noteDao().get(id)!!.isLocked).isTrue()
+    }
+
     private fun createNote(
         title: String,
         body: String,
@@ -718,5 +953,23 @@ class BackupRepositoryTest {
         override suspend fun update(transform: (AppSettings) -> AppSettings) {
             state.value = transform(state.value)
         }
+    }
+
+    /** Cheap stand-in for Argon2id in tests. */
+    private class FakeKdf : PasswordKdf {
+        override val algorithm = "argon2id"
+        override fun derive(password: CharArray, salt: ByteArray, params: KdfParams, length: Int): ByteArray {
+            val mac = javax.crypto.Mac.getInstance("HmacSHA256").apply { init(javax.crypto.spec.SecretKeySpec(salt, "HmacSHA256")) }
+            return mac.doFinal(String(password).encodeToByteArray()).copyOf(length)
+        }
+    }
+
+    private class InMemoryKeyStore : BackupKeyStore {
+        private var key: ByteArray? = null
+        private var file: BackupKeyFile? = null
+        override fun load(): StoredBackupKey? = key?.let { StoredBackupKey(it.copyOf(), file!!) }
+        override fun save(key: ByteArray, keyFile: BackupKeyFile) { this.key = key.copyOf(); file = keyFile }
+        override fun saveKeyFile(keyFile: BackupKeyFile) { file = keyFile }
+        override fun clear() { key = null; file = null }
     }
 }

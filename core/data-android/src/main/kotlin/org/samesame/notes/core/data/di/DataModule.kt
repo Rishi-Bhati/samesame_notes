@@ -10,7 +10,12 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import org.samesame.notes.core.backupcrypto.BackupKeyring
+import org.samesame.notes.core.backupcrypto.bc.BcArgon2idKdf
 import org.samesame.notes.core.data.Clock
+import org.samesame.notes.core.data.backup.BackupEncryption
+import org.samesame.notes.core.data.backup.BackupKeyFollowsLockPassword
+import org.samesame.notes.core.data.backup.FileBackupKeyStore
 import org.samesame.notes.core.data.lock.LockVaults
 import org.samesame.notes.core.data.pdf.AndroidPdfPageSource
 import org.samesame.notes.core.data.pdf.PdfPageSourceFactory
@@ -70,13 +75,23 @@ internal abstract class DataModule {
     /** Backlinks and bundled files of notes go through the same (singleton) Files repository. */
     @Binds abstract fun noteFileLinks(impl: DefaultFilesRepository): NoteFileLinks
     @Binds abstract fun notePins(impl: WidgetPinStore): NotePins
-    @Binds abstract fun lockRepository(impl: DefaultLockRepository): LockRepository
     @Binds abstract fun exportEngine(impl: NoteExporter): NoteExportEngine
 
     companion object {
         @Provides @Singleton fun appDirs(@ApplicationContext context: Context): AppDirs = AndroidAppDirs(context)
 
         @Provides @Singleton fun keyVault(): KeyVault = AndroidKeystoreVault()
+
+        /** The backup key of this device: device-sealed, wrapped by the backup password with Argon2id (the one place the KDF is chosen). */
+        @Provides @Singleton fun backupEncryption(dirs: AppDirs, keyVault: KeyVault): BackupEncryption =
+            BackupEncryption(FileBackupKeyStore(dirs, keyVault), BackupKeyring(BcArgon2idKdf()))
+
+        /** Lock repository that also rewraps the backup key when "Use my locked-notes password" is on. */
+        @Provides @Singleton fun lockRepository(
+            impl: DefaultLockRepository,
+            encryption: BackupEncryption,
+            settings: AppSettingsRepository,
+        ): LockRepository = BackupKeyFollowsLockPassword(impl, encryption, settings)
 
         @Provides @Singleton fun deviceClock(@ApplicationContext context: Context): DeviceClock = AndroidDeviceClock(context)
 

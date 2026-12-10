@@ -15,6 +15,7 @@ kotlin {
             api(projects.core.exportApi)
             api(projects.core.files)
             api(projects.core.security)
+            api(projects.core.backupCrypto)
             api(projects.platform.api)
             implementation(projects.core.sdocx)
             implementation(projects.core.database)

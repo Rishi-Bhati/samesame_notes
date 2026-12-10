@@ -52,6 +52,9 @@ private object SettingsKeys {
     val backupLastTime = longPreferencesKey("backup_last_time")
     val backupLastNoteCount = androidx.datastore.preferences.core.intPreferencesKey("backup_last_note_count")
     val backupLastError = stringPreferencesKey("backup_last_error")
+    val backupEncrypt = booleanPreferencesKey("backup_encrypt")
+    val backupUsesLockPassword = booleanPreferencesKey("backup_uses_lock_password")
+    val backupLockPasswordLapsed = booleanPreferencesKey("backup_lock_password_lapsed")
     val markdownEditMode = stringPreferencesKey("markdown_edit_mode")
 }
 
@@ -89,6 +92,9 @@ internal fun Preferences.toAppSettings(): AppSettings {
         backupLastTime = this[SettingsKeys.backupLastTime],
         backupLastNoteCount = this[SettingsKeys.backupLastNoteCount],
         backupLastError = this[SettingsKeys.backupLastError],
+        backupEncrypt = this[SettingsKeys.backupEncrypt],
+        backupUsesLockPassword = this[SettingsKeys.backupUsesLockPassword] ?: d.backupUsesLockPassword,
+        backupLockPasswordLapsed = this[SettingsKeys.backupLockPasswordLapsed] ?: d.backupLockPasswordLapsed,
         markdownEditMode = enumOrDefault(this[SettingsKeys.markdownEditMode], d.markdownEditMode),
     )
 }
@@ -127,6 +133,10 @@ internal fun MutablePreferences.writeAppSettings(s: AppSettings) {
     if (lastCount == null) remove(SettingsKeys.backupLastNoteCount) else this[SettingsKeys.backupLastNoteCount] = lastCount
     val lastError = s.backupLastError
     if (lastError.isNullOrBlank()) remove(SettingsKeys.backupLastError) else this[SettingsKeys.backupLastError] = lastError
+    val encrypt = s.backupEncrypt
+    if (encrypt == null) remove(SettingsKeys.backupEncrypt) else this[SettingsKeys.backupEncrypt] = encrypt
+    this[SettingsKeys.backupUsesLockPassword] = s.backupUsesLockPassword
+    this[SettingsKeys.backupLockPasswordLapsed] = s.backupLockPasswordLapsed
     this[SettingsKeys.markdownEditMode] = s.markdownEditMode.name
 }
 

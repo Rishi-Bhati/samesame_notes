@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.samesame.notes.core.backupcrypto.BackupCipher
 import org.samesame.notes.core.data.Clock
 import org.samesame.notes.core.data.repository.AppSettingsRepository
 import org.samesame.notes.core.data.repository.NoteRepository
@@ -25,6 +26,7 @@ import org.samesame.notes.core.document.NoteDocumentStore
 import org.samesame.notes.core.files.BlobStore
 import org.samesame.notes.core.model.BackupSchedule
 import org.samesame.notes.core.model.Limits
+import org.samesame.notes.core.model.io.LimitedInputStream
 import org.samesame.notes.core.model.files.FileNames
 import java.io.File
 import java.io.IOException
@@ -55,19 +57,73 @@ data class RestoreResult(
 
 data class RestoreProgress(val done: Int, val total: Int, val name: String)
 
-data class BackupInfo(val folderName: String, val createdTime: Long, val noteCount: Int)
+/** [noteCount] is null for an encrypted backup (its manifest cannot be read before the password is known). */
+data class BackupInfo(val folderName: String, val createdTime: Long, val noteCount: Int?, val encrypted: Boolean = false)
+
+/** What opens an encrypted backup: the password of its `key.json`, or the 24-word recovery code. */
+sealed interface BackupSecret {
+    class Password(val value: CharArray) : BackupSecret
+    class Recovery(val words: List<String>) : BackupSecret
+}
+
+/** Whether a restore can start now or needs the password / recovery code first. */
+enum class BackupAccess { Open, NeedsSecret }
+
+/** The backup is encrypted and neither this device's key nor a password / recovery code was given. */
+class BackupSecretRequiredException : java.io.IOException("This backup is encrypted: enter its password or recovery code")
+
+/** The password / recovery code opened a key, but not this backup (it was made with another key). */
+class BackupKeyMismatchException : java.io.IOException("This password or recovery code does not open this backup")
 
 private const val RESTORED_FOLDER_FALLBACK_NAME = "Folder"
 private const val FOLDER_UNAVAILABLE = "FOLDER_UNAVAILABLE"
+
+/** Recorded as the last backup error; the Backup page shows a message for each. */
+const val BACKUP_PASSWORD_NEEDED = "BACKUP_PASSWORD_NEEDED"
+const val BACKUP_OTHER_KEY = "BACKUP_OTHER_KEY"
 private const val PARTIAL_FOLDER_GRACE_MS = 60L * 60 * 1000
 private const val MAX_BACKUP_CLOCK_SKEW_MS = 24L * 60 * 60 * 1000
 private const val MAX_BACKUP_JSON_BYTES = 32L * 1024 * 1024
 
 /** Reads a backup JSON file as text, refusing anything beyond [MAX_BACKUP_JSON_BYTES]. */
 private fun readCapped(folder: BackupFolder, path: String): String =
-    org.samesame.notes.core.model.io.LimitedInputStream(folder.openInput(path), MAX_BACKUP_JSON_BYTES, "Backup file").use {
+    LimitedInputStream(folder.openInput(path), MAX_BACKUP_JSON_BYTES, "Backup file").use {
         String(it.readBytes(), Charsets.UTF_8)
     }
+
+/** True when the file starts with the encrypted-backup magic (the manifest of an encrypted backup does). */
+private fun startsEncrypted(folder: BackupFolder, path: String): Boolean = try {
+    folder.openInput(path).use { input ->
+        val head = ByteArray(BackupCipher.MAGIC.size)
+        var got = 0
+        while (got < head.size) {
+            val r = input.read(head, got, head.size - got)
+            if (r < 0) break
+            got += r
+        }
+        got == head.size && BackupCipher.looksEncrypted(head)
+    }
+} catch (_: java.io.IOException) {
+    false
+}
+
+/**
+ * Reads files of one backup folder. [cipher] is set for an encrypted backup: every file is decrypted with its path inside
+ * the backup (`notes/<id>.ssnote`) as authenticated data, then capped like any other backup file.
+ */
+private class BackupReader(private val folder: BackupFolder, val backupName: String, private val cipher: BackupCipher?, private val limit: Long) {
+    /** A note or blob: capped at the per-entry read limit. */
+    fun open(rel: String): java.io.InputStream = LimitedInputStream(plain(rel), limit, "Backup file")
+
+    /** `manifest.json` / `folders.json`: capped at [MAX_BACKUP_JSON_BYTES] instead. */
+    fun readText(rel: String): String =
+        LimitedInputStream(plain(rel), MAX_BACKUP_JSON_BYTES, "Backup file").use { String(it.readBytes(), Charsets.UTF_8) }
+
+    private fun plain(rel: String): java.io.InputStream {
+        val raw = folder.openInput("$backupName/$rel")
+        return if (cipher != null) cipher.decrypt(raw, rel) else raw
+    }
+}
 
 /** One backup at a time per process: the worker, "Back up now" and a restart of either must not clean up each other's partial folder. */
 private val backupRunLock = kotlinx.coroutines.sync.Mutex()
@@ -84,6 +140,7 @@ class BackupRepository @Inject constructor(
     private val settings: AppSettingsRepository,
     private val clock: Clock,
     private val noteRepository: NoteRepository,
+    private val encryption: BackupEncryption,
 ) {
     private val appVersion: String by lazy {
         runCatching {
@@ -105,10 +162,15 @@ class BackupRepository @Inject constructor(
         for (e in folder.list("")) {
             if (!e.isDirectory || !isCompleteBackupFolderName(e.name)) continue
             val manifestPath = e.name + "/" + BACKUP_MANIFEST_FILE
+            if (startsEncrypted(folder, manifestPath)) {
+                // Encrypted: time from the folder name, no counts until the password is known.
+                infos += BackupInfo(e.name, parseBackupFolderTime(e.name) ?: 0L, null, encrypted = true)
+                continue
+            }
             val info = runCatching {
                 val text = readCapped(folder, manifestPath)
                 val m = BackupManifest.fromJson(text)
-                if (m.formatVersion != BACKUP_FORMAT_VERSION) return@runCatching null
+                if (!isSupportedBackupFormat(m.formatVersion)) return@runCatching null
                 BackupInfo(e.name, m.createdTime.takeIf { it > 0 } ?: (parseBackupFolderTime(e.name) ?: 0L), m.notes.size)
             }.getOrNull() ?: continue
             infos += info
@@ -142,6 +204,16 @@ class BackupRepository @Inject constructor(
             if (!folder.exists() || !folder.canWrite()) {
                 return BackupRunResult.Failure(recordFailure(FOLDER_UNAVAILABLE))
             }
+            val cipher = if (settings.settings.first().backupEncrypt == true) {
+                val c = encryption.cipher() ?: return BackupRunResult.Failure(recordFailure(BACKUP_PASSWORD_NEEDED))
+                when (encryption.syncKeyFile(folder)) {
+                    KeyFileSync.Ready -> c
+                    KeyFileSync.NoLocalKey -> return BackupRunResult.Failure(recordFailure(BACKUP_PASSWORD_NEEDED))
+                    KeyFileSync.OtherKey -> return BackupRunResult.Failure(recordFailure(BACKUP_OTHER_KEY))
+                }
+            } else {
+                null
+            }
             cleanupPartialFolders(folder)
             val now = clock.now()
             val finalName = uniqueFolderName(folder, backupFolderName(now))
@@ -149,7 +221,7 @@ class BackupRepository @Inject constructor(
             folder.delete(partialName)
             check(folder.createDirectory(partialName)) { "Could not create backup folder" }
             val result = try {
-                writeBackup(folder, partialName, now, onProgress)
+                writeBackup(folder, partialName, now, cipher, onProgress)
             } catch (t: Throwable) {
                 runCatching { folder.delete(partialName) }
                 throw t
@@ -173,7 +245,13 @@ class BackupRepository @Inject constructor(
 
     private data class WriteResult(val createdTime: Long, val noteCount: Int, val libraryFileCount: Int, val skippedLibraryFiles: Int)
 
-    private suspend fun writeBackup(folder: BackupFolder, partialName: String, now: Long, onProgress: (BackupProgress) -> Unit): WriteResult {
+    private suspend fun writeBackup(folder: BackupFolder, partialName: String, now: Long, cipher: BackupCipher?, onProgress: (BackupProgress) -> Unit): WriteResult {
+        /** A file inside this backup: encrypted with its path in the backup as authenticated data when [cipher] is set. */
+        fun out(rel: String, mime: String = "application/octet-stream"): OutputStream {
+            val raw = folder.openOutput("$partialName/$rel", if (cipher != null) "application/octet-stream" else mime)
+            return if (cipher != null) cipher.encrypt(raw, rel) else raw
+        }
+
         val noteFolders = folderDao.allFolders()
         val notePathById = buildNoteFolderPaths(noteFolders)
         val notes = noteDao.getAll()
@@ -196,11 +274,10 @@ class BackupRepository @Inject constructor(
             val noteId = NoteId(note.id)
             noteRepository.prepareForBackup(noteId)
             val fileName = "${note.id}.ssnote"
-            val outPath = "$partialName/$BACKUP_NOTES_DIR/$fileName"
             val digest = MessageDigest.getInstance("SHA-256")
             var bytesSize = 0L
-            folder.openOutput(outPath).use { raw ->
-                val out = DigestOutputStream(raw, digest)
+            out("$BACKUP_NOTES_DIR/$fileName").use { sink ->
+                val out = DigestOutputStream(sink, digest)
                 val counting = object : OutputStream() {
                     override fun write(b: Int) { out.write(b); bytesSize++ }
                     override fun write(b: ByteArray, off: Int, len: Int) { out.write(b, off, len); bytesSize += len }
@@ -259,8 +336,7 @@ class BackupRepository @Inject constructor(
             if (!writtenBlobs.add(file.sha256)) continue
             step(file.displayName)
             val blob = blobStore.file(file.sha256)
-            val blobPath = "$partialName/$BACKUP_LIBRARY_DIR/blobs/${file.sha256}"
-            folder.openOutput(blobPath).use { out -> blob.inputStream().use { it.copyTo(out) } }
+            out("$BACKUP_LIBRARY_DIR/blobs/${file.sha256}").use { sink -> blob.inputStream().use { it.copyTo(sink) } }
         }
 
         step(BACKUP_FOLDERS_FILE)
@@ -268,17 +344,18 @@ class BackupRepository @Inject constructor(
             noteFolders = noteFolders.map { BackupNoteFolderEntry(it.id, notePathById[it.id].orEmpty(), it.color, it.sortOrder, it.createdAt, it.modifiedAt, it.trashedAt) },
             libraryFolders = libraryFolders.map { BackupLibraryFolderEntry(it.id, libraryFolderPaths[it.id].orEmpty(), it.color, it.sortIndex, it.createdAt, it.modifiedAt, it.trashedAt) },
         )
-        folder.openOutput("$partialName/$BACKUP_FOLDERS_FILE", "application/json").bufferedWriter().use { it.write(foldersJson) }
+        out(BACKUP_FOLDERS_FILE, "application/json").bufferedWriter().use { it.write(foldersJson) }
 
         step(BACKUP_MANIFEST_FILE)
         val manifest = BackupManifest(
-            formatVersion = BACKUP_FORMAT_VERSION,
+            formatVersion = if (cipher != null) BACKUP_FORMAT_ENCRYPTED else BACKUP_FORMAT_VERSION,
             appVersion = appVersion,
             createdTime = now,
             notes = noteEntries.sortedBy { it.id },
             libraryFiles = libEntries.sortedBy { it.id },
+            encryption = if (cipher != null) BACKUP_ENCRYPTION_ID else null,
         )
-        folder.openOutput("$partialName/$BACKUP_MANIFEST_FILE", "application/json").bufferedWriter().use { it.write(manifest.toJson()) }
+        out(BACKUP_MANIFEST_FILE, "application/json").bufferedWriter().use { it.write(manifest.toJson()) }
         onProgress(BackupProgress(total, total, ""))
         return WriteResult(now, noteEntries.size, libEntries.size, missingBlobs)
     }
@@ -345,10 +422,12 @@ class BackupRepository @Inject constructor(
                 val rank = parseCompleteBackupFolderName(e.name) ?: return@mapNotNull null
                 val mPath = e.name + "/" + BACKUP_MANIFEST_FILE
                 if (!folder.exists(mPath)) return@mapNotNull null
+                // Encrypted: the manifest cannot be read without the key, so the name's time is the only check.
+                if (startsEncrypted(folder, mPath)) return@mapNotNull if (rank.first > horizon) null else Triple(e.name, rank.first, rank.second)
                 val manifest = runCatching {
                     BackupManifest.fromJson(readCapped(folder, mPath))
                 }.getOrNull() ?: return@mapNotNull null
-                if (manifest.formatVersion != BACKUP_FORMAT_VERSION) return@mapNotNull null
+                if (!isSupportedBackupFormat(manifest.formatVersion)) return@mapNotNull null
                 if (manifest.createdTime > horizon) return@mapNotNull null
                 Triple(e.name, rank.first, rank.second)
             }
@@ -358,12 +437,72 @@ class BackupRepository @Inject constructor(
         }
     }
 
-    suspend fun restoreFromFolder(folder: BackupFolder, backupFolderName: String, onProgress: (RestoreProgress) -> Unit = {}): RestoreResult = withContext(Dispatchers.IO) {
+    /** Whether [backupFolderName] is an encrypted backup. */
+    fun isEncryptedBackup(folder: BackupFolder, backupFolderName: String): Boolean =
+        startsEncrypted(folder, "$backupFolderName/$BACKUP_MANIFEST_FILE")
+
+    /** Tells the UI whether to ask for a password first: an encrypted backup opens without one only when this device holds its key. */
+    suspend fun probeAccess(folder: BackupFolder, backupFolderName: String): BackupAccess = withContext(Dispatchers.IO) {
+        if (!isEncryptedBackup(folder, backupFolderName)) return@withContext BackupAccess.Open
+        val cipher = encryption.cipher()
+        if (cipher != null && opensManifest(folder, backupFolderName, cipher)) BackupAccess.Open else BackupAccess.NeedsSecret
+    }
+
+    private fun opensManifest(folder: BackupFolder, backupFolderName: String, cipher: BackupCipher): Boolean = try {
+        BackupManifest.fromJson(BackupReader(folder, backupFolderName, cipher, restoreEntryLimit).readText(BACKUP_MANIFEST_FILE))
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * The cipher that opens an encrypted backup, or null for a plain one. Order: this device's own key, then the given
+     * [secret] (password through the folder's `key.json`, or the recovery code). A key that opened the backup and came
+     * from another install is adopted when this device has none, so the next backups keep the same key.
+     * @throws BackupSecretRequiredException, org.samesame.notes.core.security.WrongPasswordException,
+     *   org.samesame.notes.core.backupcrypto.InvalidRecoveryCodeException, BackupKeyMismatchException
+     */
+    private fun resolveCipher(folder: BackupFolder, backupFolderName: String, secret: BackupSecret?): BackupCipher? {
+        if (!isEncryptedBackup(folder, backupFolderName)) return null
+        encryption.cipher()?.let { if (opensManifest(folder, backupFolderName, it)) return it }
+        when (secret) {
+            null -> throw BackupSecretRequiredException()
+            is BackupSecret.Password -> {
+                val unlocked = encryption.unlockFolderKey(folder, secret.value)
+                try {
+                    val cipher = BackupCipher(unlocked.key)
+                    if (!opensManifest(folder, backupFolderName, cipher)) throw BackupKeyMismatchException()
+                    encryption.adoptIfNoKey(unlocked.key, unlocked.keyFile)
+                    return cipher
+                } finally {
+                    unlocked.key.fill(0)
+                }
+            }
+            is BackupSecret.Recovery -> {
+                val key = encryption.keyFromRecoveryCode(secret.words)
+                try {
+                    val cipher = BackupCipher(key)
+                    if (!opensManifest(folder, backupFolderName, cipher)) throw BackupKeyMismatchException()
+                    encryption.adoptIfNoKey(key, encryption.readKeyFile(folder))
+                    return cipher
+                } finally {
+                    key.fill(0)
+                }
+            }
+        }
+    }
+
+    suspend fun restoreFromFolder(
+        folder: BackupFolder,
+        backupFolderName: String,
+        onProgress: (RestoreProgress) -> Unit = {},
+        secret: BackupSecret? = null,
+    ): RestoreResult = withContext(Dispatchers.IO) {
         val problems = mutableListOf<String>()
-        val manifestPath = "$backupFolderName/$BACKUP_MANIFEST_FILE"
-        val manifest = BackupManifest.fromJson(readCapped(folder, manifestPath))
+        val reader = BackupReader(folder, backupFolderName, resolveCipher(folder, backupFolderName, secret), restoreEntryLimit)
+        val manifest = BackupManifest.fromJson(reader.readText(BACKUP_MANIFEST_FILE))
         val foldersData = runCatching {
-            foldersFromJson(readCapped(folder, "$backupFolderName/$BACKUP_FOLDERS_FILE"))
+            foldersFromJson(reader.readText(BACKUP_FOLDERS_FILE))
         }.getOrDefault(BackupFoldersData(emptyList(), emptyList()))
 
         val noteFolderPathIds = restoreNoteFolderTree(foldersData.noteFolders)
@@ -377,9 +516,9 @@ class BackupRepository @Inject constructor(
         var skippedNotes = 0
         for (entry in manifest.notes) {
             step(entry.fileName)
-            val notePath = "$backupFolderName/$BACKUP_NOTES_DIR/${entry.fileName}"
+            val notePath = "$BACKUP_NOTES_DIR/${entry.fileName}"
             val expected = entry.sha256.lowercase()
-            val actual = hashOf(folder, notePath)
+            val actual = hashOf(reader, notePath)
             if (actual == null || actual != expected) {
                 problems += "SHA mismatch: ${entry.fileName}"
                 skippedNotes++
@@ -398,12 +537,12 @@ class BackupRepository @Inject constructor(
                         problems += "Locked note newer but cannot be copied: ${entry.id}"
                         skippedNotes++
                     } else {
-                        val ok = installUnlockedNoteCopy(folder, notePath, entry, noteFolderPathIds)
+                        val ok = installUnlockedNoteCopy(reader, notePath, entry, noteFolderPathIds)
                         if (ok) restoredNotes++ else { problems += "Failed to restore: ${entry.fileName}"; skippedNotes++ }
                     }
                 }
                 RestoreNoteAction.InstallSame -> {
-                    val ok = installNote(folder, notePath, entry, noteFolderPathIds)
+                    val ok = installNote(reader, notePath, entry, noteFolderPathIds)
                     if (ok) restoredNotes++ else { problems += "Failed to restore: ${entry.fileName}"; skippedNotes++ }
                 }
             }
@@ -413,14 +552,14 @@ class BackupRepository @Inject constructor(
         var skippedLibrary = 0
         for (entry in manifest.libraryFiles) {
             step(entry.displayName)
-            val blobPath = "$backupFolderName/$BACKUP_LIBRARY_DIR/blobs/${entry.blobFileName.ifBlank { entry.sha256 }}"
-            val actual = hashOf(folder, blobPath)
+            val blobPath = "$BACKUP_LIBRARY_DIR/blobs/${entry.blobFileName.ifBlank { entry.sha256 }}"
+            val actual = hashOf(reader, blobPath)
             if (actual == null || actual.lowercase() != entry.sha256.lowercase()) {
                 problems += "SHA mismatch: ${entry.displayName}"
                 skippedLibrary++
                 continue
             }
-            val ok = restoreLibraryFile(folder, blobPath, entry, libraryFolderPathIds)
+            val ok = restoreLibraryFile(reader, blobPath, entry, libraryFolderPathIds)
             if (ok.first) restoredLibrary++ else skippedLibrary++
             ok.second?.let { problems += it }
         }
@@ -435,12 +574,12 @@ class BackupRepository @Inject constructor(
 
     private enum class RestoreNoteAction { InstallSame, CopyAsNewer, Skip }
 
-    private suspend fun installNote(folder: BackupFolder, notePath: String, entry: BackupNoteEntry, folderPathIds: RestoredFolders): Boolean {
+    private suspend fun installNote(reader: BackupReader, notePath: String, entry: BackupNoteEntry, folderPathIds: RestoredFolders): Boolean {
         return try {
             // entry.id comes from the backup's manifest: never part of a path before the store has checked it.
             val tmp = File(context.cacheDir, "restore-${UUID.randomUUID()}.ssnote")
             try {
-                limitedInput(folder, notePath).use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                reader.open(notePath).use { input -> tmp.outputStream().use { input.copyTo(it) } }
                 val (locked, doc) = documents.installBackupContainer(tmp, entry.id, rewriteNoteId = false)
                 val folderId = entry.folderPath.let { folderPathIds[it] }
                 val plain = if (locked || doc == null) "" else (doc.markdown?.content ?: doc.body.plainText())
@@ -479,12 +618,12 @@ class BackupRepository @Inject constructor(
         }
     }
 
-    private suspend fun installUnlockedNoteCopy(folder: BackupFolder, notePath: String, entry: BackupNoteEntry, folderPathIds: RestoredFolders): Boolean {
+    private suspend fun installUnlockedNoteCopy(reader: BackupReader, notePath: String, entry: BackupNoteEntry, folderPathIds: RestoredFolders): Boolean {
         return try {
             val newId = java.util.UUID.randomUUID().toString()
             val tmp = File(context.cacheDir, "restore-$newId.ssnote")
             try {
-                limitedInput(folder, notePath).use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                reader.open(notePath).use { input -> tmp.outputStream().use { input.copyTo(it) } }
                 val (_, doc) = documents.installBackupContainer(tmp, newId, rewriteNoteId = true)
                 val folderId = entry.folderPath.let { folderPathIds[it] }
                 val plain = (doc?.markdown?.content ?: doc?.body?.plainText()).orEmpty()
@@ -630,7 +769,7 @@ class BackupRepository @Inject constructor(
         return RestoredFolders(byPath, ::cleanLibraryFolderPath)
     }
 
-    private suspend fun restoreLibraryFile(folder: BackupFolder, blobPath: String, entry: BackupLibraryFileEntry, folderPathIds: RestoredFolders): Pair<Boolean, String?> {
+    private suspend fun restoreLibraryFile(reader: BackupReader, blobPath: String, entry: BackupLibraryFileEntry, folderPathIds: RestoredFolders): Pair<Boolean, String?> {
         try {
             // A copy waiting in the Recycle bin does not count as present: the backup's live file is restored next to it.
             // A trashed backup entry is only a duplicate of any local copy, trashed or not.
@@ -638,10 +777,10 @@ class BackupRepository @Inject constructor(
             val duplicate = sameContent.any { it.trashedAt == null } || (entry.trashedAt != null && sameContent.isNotEmpty())
             if (duplicate) {
                 // Identical content exists; skip file (and ensure blob present).
-                ensureBlob(folder, blobPath, entry.sha256)
+                ensureBlob(reader, blobPath, entry.sha256)
                 return false to null
             }
-            ensureBlob(folder, blobPath, entry.sha256)
+            ensureBlob(reader, blobPath, entry.sha256)
             val folderId = entry.folderPath.let { folderPathIds[it] }
             val existingById = libraryDao.file(entry.id)
             val id = if (existingById == null) entry.id else java.util.UUID.randomUUID().toString()
@@ -678,7 +817,7 @@ class BackupRepository @Inject constructor(
         }
     }
 
-    private fun ensureBlob(folder: BackupFolder, blobPath: String, sha256: String) {
+    private fun ensureBlob(reader: BackupReader, blobPath: String, sha256: String) {
         val dest = blobStore.file(sha256)
         if (dest.isFile && fileSha256(dest) == sha256) return
         val parent = dest.parentFile ?: throw IOException("No parent directory for $dest")
@@ -688,7 +827,7 @@ class BackupRepository @Inject constructor(
             val digest = MessageDigest.getInstance("SHA-256")
             tmp.outputStream().use { raw ->
                 val out = DigestOutputStream(raw, digest)
-                limitedInput(folder, blobPath).use { input -> input.copyTo(out) }
+                reader.open(blobPath).use { input -> input.copyTo(out) }
                 out.flush()
             }
             val writtenSha = digest.digest().joinToString("") { "%02x".format(it) }
@@ -725,12 +864,9 @@ class BackupRepository @Inject constructor(
     /** Largest single note or blob a restore reads from the (shared, writable) backup folder; tests lower it. */
     internal var restoreEntryLimit: Long = Limits.MAX_IMPORT_BYTES
 
-    private fun limitedInput(folder: BackupFolder, path: String): java.io.InputStream =
-        org.samesame.notes.core.model.io.LimitedInputStream(folder.openInput(path), restoreEntryLimit, "Backup file")
-
-    private fun hashOf(folder: BackupFolder, path: String): String? = try {
+    private fun hashOf(reader: BackupReader, path: String): String? = try {
         val md = MessageDigest.getInstance("SHA-256")
-        limitedInput(folder, path).use { input ->
+        reader.open(path).use { input ->
             val buf = ByteArray(8192)
             while (true) {
                 val n = input.read(buf)
@@ -743,9 +879,14 @@ class BackupRepository @Inject constructor(
         null
     }
 
-    suspend fun restoreFromSettingsBackup(backupFolderName: String, onProgress: (RestoreProgress) -> Unit = {}): RestoreResult {
+    suspend fun restoreFromSettingsBackup(backupFolderName: String, onProgress: (RestoreProgress) -> Unit = {}, secret: BackupSecret? = null): RestoreResult {
         val folder = folderFromSettingsUri(settings.settings.first().backupFolderUri)
             ?: throw BackupFolderUnavailableException()
-        return restoreFromFolder(folder, backupFolderName, onProgress)
+        return restoreFromFolder(folder, backupFolderName, onProgress, secret)
+    }
+
+    suspend fun probeSettingsBackup(backupFolderName: String): BackupAccess {
+        val folder = folderFromSettingsUri(settings.settings.first().backupFolderUri) ?: throw BackupFolderUnavailableException()
+        return probeAccess(folder, backupFolderName)
     }
 }

@@ -5,6 +5,18 @@ All notable user-facing changes to SameSame notes are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 pre-release alpha versions.
 
+## Unreleased
+
+### Added
+
+- Encrypted folder backups. Settings > Backup > Encrypt backups (on by default for a new backup setup; a backup folder
+  you already use stays unencrypted until you turn it on). Every file in the backup, the list of notes included, is
+  encrypted with a random backup key. The key is kept on your phone and, next to the backups, in a small `key.json`
+  locked with your backup password (at least 10 characters). Changing the password only rewrites that file, so older
+  backups still open. You can reuse your locked-notes password if it is strong enough, and save a 24-word recovery
+  code. Restoring an encrypted backup asks for the password or the recovery code; backups made without encryption
+  still restore as before.
+
 ## 0.4.1-alpha (2026-11-29)
 
 Security and data-safety fixes from a full audit of the app. Nothing new to learn: everything works as before, with
