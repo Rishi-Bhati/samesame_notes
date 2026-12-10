@@ -944,6 +944,15 @@ class EditorSession(
         return true
     }
 
+    /** Removes several text markups of one page in ONE undo step. Returns how many were removed (0 when none is on the page). */
+    fun removeTextMarkups(pageId: String, markupIds: Set<String>): Int {
+        val spec = holder.current.pages.firstOrNull { it.id == pageId } ?: return 0
+        val count = spec.textMarkup.count { it.id in markupIds }
+        if (count == 0) return 0
+        updatePageSpec(pageId) { s -> s.copy(textMarkup = s.textMarkup.filter { it.id !in markupIds }) }
+        return count
+    }
+
     private fun applyPageList(before: List<PageSpec>, after: List<PageSpec>, detached: List<PageContent>) {
         history.record(PageListChange(before, after, detached))
         setPageSpecs(after)

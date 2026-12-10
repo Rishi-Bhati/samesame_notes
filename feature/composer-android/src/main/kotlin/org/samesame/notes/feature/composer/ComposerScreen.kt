@@ -198,6 +198,7 @@ import org.samesame.notes.core.ink.page.ObjectElement
 import org.samesame.notes.core.ink.page.floating
 import org.samesame.notes.feature.composer.text.TextBoxEditOverlay
 import org.samesame.notes.feature.composer.text.TextBoxEditor
+import org.samesame.notes.feature.composer.text.placement
 import org.samesame.notes.feature.composer.text.TextBoxTapAction
 import org.samesame.notes.feature.composer.text.textBoxTapAction
 import org.samesame.notes.feature.composer.text.textBoxTaps
@@ -996,12 +997,12 @@ internal fun ComposerEditor(
             if (!focused || viewport.size.height == 0) return@collect
             val index = session.holder.current.pages.indexOfFirst { it.id == e.pageId }
             if (index < 0 || index >= latestLayout.pageCount) return@collect
-            val origin = latestLayout.pageOrigin(index)
+            val place = e.placement(latestLayout, index)
             val c = e.state.engine.caret(e.body.selection.min)
             val v = viewport.visibleDoc
             val margin = 48f
-            val top = origin.y + e.rect.top + c.top; val bottom = origin.y + e.rect.top + c.bottom
-            val x = origin.x + e.rect.left + c.x
+            val top = place.toDoc(0f, c.top).y; val bottom = place.toDoc(0f, c.bottom).y
+            val x = place.toDoc(c.x, 0f).x
             if (latestLayout.horizontal) {
                 if (x > v.right - margin) viewport.scrollTo(Offset(x - v.width + margin, viewport.scroll.y))
                 else if (x < v.left + margin) viewport.scrollTo(Offset(x - margin, viewport.scroll.y))
@@ -2302,6 +2303,9 @@ internal fun ComposerEditor(
                     onMarkup = { pageIndex, kind, color, quads, text ->
                         doc.pages.getOrNull(pageIndex)?.let { session.addTextMarkup(it.id, kind, color, quads, text) }
                     },
+                    onRemoveMarkups = { pageIndex, markupIds ->
+                        doc.pages.getOrNull(pageIndex)?.let { session.removeTextMarkups(it.id, markupIds) }
+                    },
                 )
                 NoteCanvas(
                     source = source,
@@ -2400,7 +2404,8 @@ internal fun ComposerEditor(
                             if (index >= 0 && index < layout.pageCount) TextBoxEditOverlay(
                                 editor = boxEditor,
                                 viewport = viewport,
-                                pageOrigin = layout.pageOrigin(index),
+                                layout = layout,
+                                pageIndex = index,
                                 dark = dark,
                                 onOutsideTap = { p ->
                                     // A tap on another text box moves the edit there; anywhere else it just ends it.
@@ -2489,6 +2494,7 @@ internal fun ComposerEditor(
                     if (index >= 0 && index < layout.pageCount && f != null && cropLasso) LassoCropOverlay(
                         frame = f.frame,
                         pageOrigin = layout.pageOrigin(index),
+                        turn = layout.turnOrNull(index),
                         viewport = viewport,
                         outline = lassoOutline,
                         drawing = lassoDrawing,
@@ -2499,6 +2505,7 @@ internal fun ComposerEditor(
                     ) else if (index >= 0 && index < layout.pageCount && f != null) ImageCropOverlay(
                         frame = f.frame,
                         pageOrigin = layout.pageOrigin(index),
+                        turn = layout.turnOrNull(index),
                         viewport = viewport,
                         crop = cropFraction,
                         onCropChange = { cropFraction = it },

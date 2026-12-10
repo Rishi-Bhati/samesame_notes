@@ -43,6 +43,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.samesame.notes.core.data.pdf.PdfPasswordManager
+import org.samesame.notes.core.data.pdf.PdfPasswordSource
 import org.samesame.notes.core.data.pdf.PdfTextExtractor
 import org.samesame.notes.core.designsystem.component.AppDialog
 import org.samesame.notes.core.designsystem.theme.SameSameText
@@ -60,7 +61,7 @@ import java.util.UUID
  * deletes it with the source after the import. Works on every API level (PdfBox, not the Android 15 renderer API).
  */
 @Stable
-class PdfPasswordPrompt(context: Context) {
+class PdfPasswordPrompt(context: Context) : PdfPasswordSource {
     private val app = context.applicationContext
 
     internal class Request(val source: File, val result: CompletableDeferred<File?>)
@@ -72,7 +73,7 @@ class PdfPasswordPrompt(context: Context) {
      * [file] when it opens without a password; otherwise asks for it and returns the unlocked copy, or null when the user
      * cancels. A file PdfBox can't read at all is returned as it is (the import reports it as damaged).
      */
-    suspend fun unlock(file: File): File? {
+    override suspend fun unlock(file: File): File? {
         val locked = withContext(Dispatchers.IO) {
             PdfTextExtractor.init(app)
             runCatching { PdfPasswordManager.needsPassword(file) }.getOrDefault(false)
@@ -106,6 +107,11 @@ class PdfPasswordPrompt(context: Context) {
 
     internal fun cancel(r: Request) {
         r.result.complete(null)
+    }
+
+    /** Gives up a prompt that is still open (its screen is going away): [unlock] returns null. */
+    fun cancelPending() {
+        request?.let { cancel(it) }
     }
 }
 

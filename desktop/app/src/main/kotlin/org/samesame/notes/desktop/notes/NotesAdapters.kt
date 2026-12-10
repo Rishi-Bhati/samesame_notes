@@ -113,6 +113,7 @@ class ServiceNoteFileImporter(
         ImportFailure.PROTECTED -> ImportProblem.PasswordProtected
         ImportFailure.TOO_LARGE -> ImportProblem.TooLarge
         ImportFailure.IO -> ImportProblem.Io
+        ImportFailure.CANCELLED -> ImportProblem.Io // the desktop never asks for a password here
     }
 }
 

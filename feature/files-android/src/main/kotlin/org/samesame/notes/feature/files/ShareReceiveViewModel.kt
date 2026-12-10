@@ -84,6 +84,9 @@ class ShareReceiveViewModel @Inject constructor(
     private val conversion: FileConversionService,
 ) : ViewModel() {
 
+    /** Asks for the password of a protected PDF while it becomes a note (set by the sheet while it is shown). */
+    @Volatile var pdfPasswords: org.samesame.notes.core.data.pdf.PdfPasswordSource? = null
+
     private val state = MutableStateFlow(ReceiveUiState())
     private val folders = repo.observeFolders().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val uiState: StateFlow<ReceiveUiState> = kotlinx.coroutines.flow.combine(state, folders) { s, f -> s.copy(folders = f) }
@@ -254,6 +257,7 @@ class ShareReceiveViewModel @Inject constructor(
         job = viewModelScope.launch {
             var firstId: String? = null
             var failed = 0
+            var cancelled = false
             val tooLarge = ArrayList<ReceivedItem>()
             val handled = HashSet<ReceivedItem>()
             s.items.forEach { item ->
@@ -274,10 +278,14 @@ class ShareReceiveViewModel @Inject constructor(
                 val source = ImportSource(item.name, item.mimeType, item.uri.lastPathSegment) {
                     context.contentResolver.openInputStream(item.uri) ?: throw java.io.FileNotFoundException(item.uri.toString())
                 }
-                when (val r = noteImporter.import(source)) {
+                when (val r = noteImporter.import(source, pdfPasswords = pdfPasswords)) {
                     is org.samesame.notes.core.data.transfer.ImportResult.Imported -> if (firstId == null) firstId = r.id.value
-                    is org.samesame.notes.core.data.transfer.ImportResult.Failed ->
-                        if (r.reason == org.samesame.notes.core.data.transfer.ImportFailure.TOO_LARGE) tooLarge += item else failed++
+                    is org.samesame.notes.core.data.transfer.ImportResult.Failed -> when (r.reason) {
+                        org.samesame.notes.core.data.transfer.ImportFailure.TOO_LARGE -> tooLarge += item
+                        // The user closed the password prompt of a protected PDF: left out, not an error.
+                        org.samesame.notes.core.data.transfer.ImportFailure.CANCELLED -> cancelled = true
+                        else -> failed++
+                    }
                 }
             }
             if (tooLarge.isNotEmpty()) {
@@ -290,7 +298,10 @@ class ShareReceiveViewModel @Inject constructor(
             }
             val id = firstId
             if (id != null) eventChannel.send(ReceiveEvent.OpenNote(id))
-            else { eventChannel.send(ReceiveEvent.NoteFailed); state.update { it.copy(phase = ReceivePhase.Choosing) } }
+            else {
+                if (!cancelled || failed > 0) eventChannel.send(ReceiveEvent.NoteFailed)
+                state.update { it.copy(phase = ReceivePhase.Choosing) }
+            }
         }
     }
 

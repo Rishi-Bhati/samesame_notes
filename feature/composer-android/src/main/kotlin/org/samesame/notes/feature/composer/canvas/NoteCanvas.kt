@@ -458,12 +458,13 @@ private class PageDrawer(
             val layer = backgroundLayer(this, i)
             inPage(r, org, sc) { inTurn(turn) { replay(layer) } }
             val spec = d.pages[i]
-            // A rotated page keeps its base picture: sharp tiles are rendered upright only.
-            if (turn == null && sc > Limits.PDF_TILE_ZOOM_THRESHOLD && spec.pdf != null && pdfTileCache != null) {
+            // A turned page draws its tiles in content space, turned like the rest of the page (effective zoom = zoom * turn scale).
+            if (sc * (turn?.scale ?: 1f) > Limits.PDF_TILE_ZOOM_THRESHOLD && spec.pdf != null && pdfTileCache != null) {
                 drawPdfTiles(
                     scope = this,
                     spec = spec,
                     pageRect = r,
+                    turn = turn,
                     viewport = viewport,
                     cache = pdfTileCache,
                     rendererProvider = pdfTileRenderer,
@@ -712,6 +713,7 @@ private class PageDrawer(
         scope: DrawScope,
         spec: PageSpec,
         pageRect: Rect,
+        turn: PageTurn?,
         viewport: Viewport,
         cache: org.samesame.notes.feature.composer.pdf.PdfTileCache,
         rendererProvider: ((String) -> org.samesame.notes.core.data.pdf.PdfTileRenderer?)?,
@@ -719,19 +721,24 @@ private class PageDrawer(
     ) = with(scope) {
         val pdfBg = spec.pdf ?: return
         val renderer = rendererProvider?.invoke(pdfBg.media)
-        val (widthPt, transform) = pdfFit(spec, pageRect, rendererProvider) ?: return
+        // Tiles live in the page's content space (unrotated); a turned page maps them through its PageTurn.
+        val content = Rect(Offset.Zero, turn?.content ?: pageRect.size)
+        val (widthPt, transform) = pdfFit(spec, content, rendererProvider) ?: return
         // Tiles render at a quantised scale (half steps), so one lod always means one pixel grid.
-        val lod = (viewport.scale * 2f).roundToInt().coerceAtLeast(1)
+        val lod = (viewport.scale * (turn?.scale ?: 1f) * 2f).roundToInt().coerceAtLeast(1)
         val sc = lod / 2f
         val tileSize = Limits.PDF_TILE_SIZE_PX
 
         val visibleDoc = pageRect.intersect(viewport.visibleDoc)
         if (visibleDoc.isEmpty) return
+        val window = visibleDoc.translate(-pageRect.left, -pageRect.top)
+        val visibleContent = if (turn == null) window else turn.contentWindow(window)
+        if (visibleContent.isEmpty) return
 
-        val minPuX = (visibleDoc.left - pageRect.left).coerceAtLeast(0f)
-        val minPuY = (visibleDoc.top - pageRect.top).coerceAtLeast(0f)
-        val maxPuX = (visibleDoc.right - pageRect.left).coerceAtMost(pageRect.width)
-        val maxPuY = (visibleDoc.bottom - pageRect.top).coerceAtMost(pageRect.height)
+        val minPuX = visibleContent.left.coerceAtLeast(0f)
+        val minPuY = visibleContent.top.coerceAtLeast(0f)
+        val maxPuX = visibleContent.right.coerceAtMost(content.width)
+        val maxPuY = visibleContent.bottom.coerceAtMost(content.height)
 
         val minPxX = minPuX * sc
         val minPxY = minPuY * sc
@@ -745,8 +752,8 @@ private class PageDrawer(
 
         val visibleKeys = frameTileKeys
 
-        inPage(pageRect, viewport.origin, viewport.scale) {
-            clipRect(0f, 0f, pageRect.width, pageRect.height) {
+        inPage(pageRect, viewport.origin, viewport.scale) { inTurn(turn) {
+            clipRect(0f, 0f, content.width, content.height) {
                 for (c in colStart..colEnd) {
                     for (row in rowStart..rowEnd) {
                         val key = org.samesame.notes.feature.composer.pdf.PdfTileKey(pdfBg.media, pdfBg.pageIndex, lod, c, row, transform)
@@ -772,7 +779,7 @@ private class PageDrawer(
                     }
                 }
             }
-        }
+        } }
     }
 
     private fun pdfFit(

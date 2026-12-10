@@ -5,6 +5,9 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
@@ -40,13 +43,17 @@ fun rememberPdfInteraction(
     onExternalLink: (String) -> Unit,
     /** Adds a markup to the page at the given note index. */
     onMarkup: (pageIndex: Int, kind: PdfMarkupKind, color: Long, quads: List<QuadPu>, text: String) -> Unit,
+    /** Removes markups of the page at the given note index (one undo step for the whole set). */
+    onRemoveMarkups: (pageIndex: Int, markupIds: Set<String>) -> Unit,
 ): PdfInteraction {
     val selection = host.selection
     val pagesNow by rememberUpdatedState(pages)
     val layoutNow by rememberUpdatedState(layout)
     val enabledNow by rememberUpdatedState(enabled)
+    // The markup a tap picked: (page index, markup id); it shows its own menu until a tap elsewhere.
+    var pickedMarkup by remember { mutableStateOf<Pair<Int, String>?>(null) }
 
-    LaunchedEffect(enabled) { if (!enabled) selection.clear() }
+    LaunchedEffect(enabled) { if (!enabled) { selection.clear(); pickedMarkup = null } }
     // Start extracting the text of the pages in view, so a long press finds its words ready.
     LaunchedEffect(host) {
         snapshotFlow { layoutNow.visiblePages(viewport.visibleDoc) }.collect { range ->
@@ -99,43 +106,84 @@ fun rememberPdfInteraction(
                         is PdfLinkDestination.External -> onExternalLink(d.uri)
                         is PdfLinkDestination.Internal -> followInternal(pdf.media, d.targetPageIndex, d.targetYPt, i)
                     }
-                } else if (selection.hasSelection) {
-                    selection.clear()
+                } else {
+                    val spec = pagesNow.getOrNull(i)
+                    val page = if (spec != null && spec.textMarkup.isNotEmpty() && i >= 0) {
+                        layoutNow.docToPage(i, viewport.viewToDoc(p))
+                    } else null
+                    val hit = if (spec != null && page != null) PdfMarkupHits.at(spec.textMarkup, page.x, page.y).firstOrNull() else null
+                    if (hit != null) {
+                        selection.clear()
+                        pickedMarkup = i to hit.id
+                    } else {
+                        pickedMarkup = null
+                        if (selection.hasSelection) selection.clear()
+                    }
                 }
             },
             onLongPress = { p ->
                 if (!enabledNow) return@pdfPresses false
                 val i = pageAt(p)
-                // Text selection handles are drawn upright: no selection on a virtually rotated page.
-                if (layoutNow.rotationOf(i) != 0) return@pdfPresses false
                 val pdf = pagesNow.getOrNull(i)?.pdf ?: return@pdfPresses false
                 val text = host.pageText(pdf, i) ?: return@pdfPresses false
                 val pt = toPt(p, i) ?: return@pdfPresses false
                 val word = selection.hitTestWord(text, pt.x, pt.y) ?: return@pdfPresses false
+                pickedMarkup = null
                 selection.selectWord(i, word)
                 true
             },
         
     )
 
-    return PdfInteraction(pressModifier) { 
+    /** The page index and quads (unrotated page units) of the current text selection, null when nothing is selected. */
+    fun selectionQuads(): Pair<Int, List<QuadPu>>? {
+        val i = selection.selectedPage ?: return null
+        val text = pagesNow.getOrNull(i)?.pdf?.let { host.pageText(it, i) } ?: return null
+        val (w, transform) = fitOf(i) ?: return null
+        val quads = selection.selectionRectsPt(text).map { r ->
+            val pu = PdfCoordinates.ptToPagePu(r, w, transform)
+            QuadPu.fromRect(RectPu(pu.left, pu.top, pu.right, pu.bottom))
+        }
+        return i to quads
+    }
+
+    return PdfInteraction(pressModifier) {
         if (enabled) {
+            val picked = pickedMarkup
+            val pickedMarkupSpec = picked?.let { (i, id) -> pagesNow.getOrNull(i)?.textMarkup?.firstOrNull { it.id == id } }
+            if (picked != null && pickedMarkupSpec != null) {
+                PdfMarkupMenu(
+                    markup = pickedMarkupSpec,
+                    pageIndex = picked.first,
+                    layout = layout,
+                    viewport = viewport,
+                    onDelete = {
+                        onRemoveMarkups(picked.first, setOf(picked.second))
+                        pickedMarkup = null
+                    },
+                )
+            }
+            val covered = selectionQuads()?.let { (i, quads) ->
+                i to PdfMarkupHits.overlapping(pagesNow.getOrNull(i)?.textMarkup.orEmpty(), quads)
+            }
             PdfSelectionOverlay(
                 selectionState = selection,
                 pageTextProvider = { i -> pagesNow.getOrNull(i)?.pdf?.let { host.pageText(it, i) } },
                 pageFitProvider = { i -> fitOf(i) },
                 layout = layout,
                 viewport = viewport,
+                onRemoveMarkup = covered?.takeIf { it.second.isNotEmpty() }?.let { (i, hits) ->
+                    {
+                        // Select it -> Delete: every markup the selection covers goes in one undo step.
+                        onRemoveMarkups(i, hits.mapTo(HashSet()) { it.id })
+                        selection.clear()
+                    }
+                },
                 onMarkup = { kind ->
                     val i = selection.selectedPage
                     val text = i?.let { idx -> pagesNow.getOrNull(idx)?.pdf?.let { host.pageText(it, idx) } }
-                    val fit = i?.let { fitOf(it) }
-                    if (i != null && text != null && fit != null) {
-                        val (w, transform) = fit
-                        val quads = selection.selectionRectsPt(text).map { r ->
-                            val pu = PdfCoordinates.ptToPagePu(r, w, transform)
-                            QuadPu.fromRect(RectPu(pu.left, pu.top, pu.right, pu.bottom))
-                        }
+                    val quads = selectionQuads()?.second
+                    if (i != null && text != null && quads != null) {
                         val color = if (kind == PdfMarkupKind.Highlight) HIGHLIGHT_COLOR else LINE_COLOR
                         onMarkup(i, kind, color, quads, selection.selectedText(text).orEmpty())
                     }

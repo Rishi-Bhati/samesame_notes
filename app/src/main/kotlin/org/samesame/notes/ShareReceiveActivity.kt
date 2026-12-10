@@ -116,6 +116,13 @@ class ShareReceiveActivity : FragmentActivity() {
                 finish()
                 return@launch
             }
+            // A PDF opened from another app is viewed where it is; "Annotate as note" is what makes a copy (PDF-44).
+            if (request.action == Intent.ACTION_VIEW && first != null && first.kind == ReceiveKind.Pdf && items.size == 1) {
+                val hasWrite = (request.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0
+                startActivity(PdfDocActivity.intent(this@ShareReceiveActivity, first.uri, first.name, writable = hasWrite))
+                finish()
+                return@launch
+            }
             val shared = if (items.isEmpty()) request.text else null
             if (shared == null && items.isEmpty()) {
                 Toast.makeText(this@ShareReceiveActivity, org.samesame.notes.feature.files.R.string.feature_files_receive_nothing, Toast.LENGTH_SHORT).show()

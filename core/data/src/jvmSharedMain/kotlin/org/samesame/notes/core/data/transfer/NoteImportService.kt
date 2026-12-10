@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.samesame.notes.core.data.pdf.PdfImportError
 import org.samesame.notes.core.data.pdf.PdfImportException
+import org.samesame.notes.core.data.pdf.PdfPasswordSource
 import org.samesame.notes.core.data.repository.NoteRepository
 import org.samesame.notes.core.data.repository.SdocxImportError
 import org.samesame.notes.core.data.repository.SdocxImportException
@@ -97,7 +98,12 @@ enum class ImportFailure {
     TOO_LARGE,
     /** The file could not be read. */
     IO,
+    /** The user cancelled (the password prompt of a protected PDF): nothing is wrong, nothing to report. */
+    CANCELLED,
 }
+
+/** The user closed the password prompt: the file is left out, quietly. */
+internal class PdfUnlockCancelled : RuntimeException("password prompt cancelled")
 
 sealed interface ImportResult {
     data class Imported(val id: NoteId) : ImportResult
@@ -126,7 +132,12 @@ class NoteImportService internal constructor(
     @Inject constructor(notes: NoteRepository, dirs: AppDirs) :
         this(notes, File(dirs.cacheDir, "import"))
 
-    suspend fun import(source: ImportSource, folderId: FolderId? = null): ImportResult = withContext(Dispatchers.IO) {
+    /** [pdfPasswords] asks for the password of a protected PDF (null: such a PDF fails as [ImportFailure.PROTECTED]). */
+    suspend fun import(
+        source: ImportSource,
+        folderId: FolderId? = null,
+        pdfPasswords: PdfPasswordSource? = null,
+    ): ImportResult = withContext(Dispatchers.IO) {
         val kind = when (val v = NoteFileDetector.classify(source.displayName, source.mimeType, source.path)) {
             is NoteFileDetector.Verdict.Supported -> v.kind
             NoteFileDetector.Verdict.Legacy -> return@withContext ImportResult.Failed(ImportFailure.LEGACY)
@@ -145,7 +156,7 @@ class NoteImportService internal constructor(
                 when (kind) {
                     ImportKind.SDOCX -> notes.importSdocx(it, folderId)
                     ImportKind.SSNOTE -> notes.importNote(it, folderId)
-                    ImportKind.PDF -> importPdf(it, pdfTitle(source.label), folderId)
+                    ImportKind.PDF -> importPdf(it, pdfTitle(source.label), folderId, pdfPasswords)
                     ImportKind.TEXT -> importText(input, source.label, folderId)
                 }
             }
@@ -187,14 +198,18 @@ class NoteImportService internal constructor(
     }
 
     /** `importPdf` renders from a file (PdfRenderer needs a seekable descriptor), so the stream is copied first. */
-    private suspend fun importPdf(input: InputStream, title: String, folderId: FolderId?): NoteId {
+    private suspend fun importPdf(input: InputStream, title: String, folderId: FolderId?, passwords: PdfPasswordSource?): NoteId {
         scratch.mkdirs()
         val temp = File.createTempFile("import", ".pdf", scratch)
+        var ready: File? = null
         try {
             temp.outputStream().use { LimitedInputStream(input, maxPdfBytes, "PDF", closeInput = false).copyTo(it) }
-            return notes.importPdf(listOf(temp), title, folderId)
+            ready = if (passwords == null) temp else passwords.unlock(temp) ?: throw PdfUnlockCancelled()
+            return notes.importPdf(listOf(ready), title, folderId)
         } finally {
             temp.delete()
+            // An unlocked copy is ours as well; it may be deleted while the prompt's own copy is being cancelled.
+            ready?.takeIf { it != temp }?.delete()
         }
     }
 
@@ -204,6 +219,7 @@ class NoteImportService internal constructor(
             displayName.trim().replace(Regex("\\.pdf$", RegexOption.IGNORE_CASE), "").trim()
 
         fun failureOf(kind: ImportKind, e: Throwable): ImportFailure = when {
+            e is PdfUnlockCancelled -> ImportFailure.CANCELLED
             e is SdocxImportException -> when (e.error) {
                 SdocxImportError.LEGACY_UNSUPPORTED -> ImportFailure.LEGACY
                 SdocxImportError.INVALID -> ImportFailure.INVALID
