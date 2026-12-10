@@ -18,7 +18,6 @@ import org.samesame.notes.core.data.sync.SyncNoteContent
 import org.samesame.notes.core.data.sync.SyncNoteMeta
 import org.samesame.notes.core.ink.page.PageContent
 import org.samesame.notes.core.model.document.NoteDocument
-import org.samesame.notes.core.model.document.PageRef
 import org.samesame.notes.core.model.richtext.RichText
 import org.samesame.notes.sync.api.AuthSession
 import org.samesame.notes.sync.api.BlobUploadResult
@@ -280,13 +279,13 @@ class MoveToCloudTest {
             val doc1 = NoteDocument(
                 id = "note-1",
                 title = "Trip notes",
-                pages = listOf(PageRef(id = "p1")),
+                body = RichText("Remember passport"),
+                pages = emptyList(),
             )
-            val page1 = PageContent(pageId = "p1", text = RichText("Remember passport"))
             gwA.writeContent(
                 meta = SyncNoteMeta("note-1", "Trip notes", "travel", favorite = true, locked = false, trashed = false, modifiedAt = 100L),
                 document = doc1,
-                pages = listOf(page1),
+                pages = emptyList(),
                 media = mapOf("media/photo.bin" to photoBytes),
                 extras = emptyMap(),
             )
@@ -331,7 +330,7 @@ class MoveToCloudTest {
             controllerB.joinWithCode(newUrl, newAccountId, "PAIR-1234", words.joinToString(" "), "Tablet")
             assertThat(coordinatorB.runOnce()).isTrue()
 
-            assertThat(gwB.contents["note-1"]?.pages?.single()?.text?.text).isEqualTo("Remember passport")
+            assertThat(gwB.contents["note-1"]?.document?.body?.text).isEqualTo("Remember passport")
             assertThat(gwB.mediaByNote["note-1"]?.get("media/photo.bin")).isEqualTo(photoBytes)
             assertThat(gwB.lockedContainers["note-2"]).isEqualTo(lockedBytes)
         } finally {
