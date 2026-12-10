@@ -72,6 +72,8 @@ fun PairingScreen(
     keyStore: BrowserIndexedDbKeyStore,
     passkeyUnlock: BrowserPasskeyPrfUnlock,
     onClose: () -> Unit,
+    onPaired: (AuthSession) -> Unit = {},
+    onUnpaired: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var serverUrl by remember { mutableStateOf(browserOrigin().ifBlank { "https://notes.rishibhati.in" }) }
@@ -95,9 +97,11 @@ fun PairingScreen(
     Column(
         Modifier
             .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.45f))
             .verticalScroll(rememberScrollState())
-            .padding(24.dp),
+            .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
         Column(
             Modifier
@@ -155,12 +159,13 @@ fun PairingScreen(
                                     keyStore.saveVaultKey(unlocked)
                                     if (session != null) {
                                         uiState = PairingUiState.Paired(session, passkeyEnrolled = true)
+                                        onPaired(session)
                                     } else {
                                         uiState = PairingUiState.Error("Vault key unlocked via passkey, but no saved session was found.")
                                     }
                                 }
                             }.onFailure { err ->
-                                uiState = PairingUiState.Error(err.message ?: "Passkey unlock failed")
+                                uiState = PairingUiState.Error(friendlyPairingError(err))
                             }
                         }
                     },
@@ -214,6 +219,7 @@ fun PairingScreen(
                                     when (val outcome = client.awaitCompletion(pending)) {
                                         is BrowserPairingOutcome.Paired -> {
                                             uiState = PairingUiState.Paired(outcome.session, hasPasskey)
+                                            onPaired(outcome.session)
                                         }
                                         BrowserPairingOutcome.Expired -> {
                                             uiState = PairingUiState.Error("Pairing code expired. Generate a new QR code.")
@@ -224,7 +230,7 @@ fun PairingScreen(
                                         BrowserPairingOutcome.Pending -> Unit
                                     }
                                 } catch (e: Exception) {
-                                    uiState = PairingUiState.Error(e.message ?: "Failed to start pairing")
+                                    uiState = PairingUiState.Error(friendlyPairingError(e))
                                 }
                             }
                         },
@@ -294,12 +300,39 @@ fun PairingScreen(
                             passkeyUnlock.clear()
                             hasPasskey = false
                             uiState = PairingUiState.Idle
+                            onUnpaired()
                         }
                     }) {
                         Text("Unpair this browser", fontSize = 12.sp)
                     }
                 }
             }
+        }
+    }
+}
+
+internal fun friendlyPairingError(error: Throwable): String {
+    val raw = error.message.orEmpty().trim()
+    val lower = raw.lowercase()
+    return when {
+        lower.contains("<!doctype") || lower.contains("<html") || lower.contains("<body") ||
+            lower.contains("404") || lower.contains("405") || lower.contains("501") ||
+            lower.contains("not found") || lower.contains("not supported") ->
+            "This server does not support SameSame Cloud pairing."
+        lower.contains("failed to fetch") || lower.contains("networkerror") ||
+            lower.contains("load failed") || lower.contains("cors") ||
+            lower.contains("timeout") || lower.contains("unreachable") ||
+            lower.contains("connect") ->
+            "Could not reach the sync server. Check the URL and your connection."
+        lower.contains("401") || lower.contains("403") || lower.contains("unauthorized") ->
+            "Not authorized on this sync server."
+        lower.contains("429") || lower.contains("rate") ->
+            "Too many requests. Please wait a moment and try again."
+        raw.isBlank() ->
+            "Could not start pairing. Check the server URL."
+        else -> {
+            val cleaned = raw.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim()
+            if (cleaned.length <= 120) cleaned else cleaned.take(117).trimEnd() + "…"
         }
     }
 }

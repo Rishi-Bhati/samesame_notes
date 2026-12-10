@@ -12,14 +12,7 @@ import androidx.ink.strokes.Stroke
  * brush instead of inverting the displayed one. Notes always store the colors the user picked.
  */
 object DarkModeInk {
-    fun invert(argb: Int): Int {
-        val r = (argb shr 16) and 0xFF
-        val g = (argb shr 8) and 0xFF
-        val b = argb and 0xFF
-        val shift = 255 - maxOf(r, g, b) - minOf(r, g, b)
-        if (shift <= 0) return argb
-        return (argb and 0xFF000000.toInt()) or ((r + shift) shl 16) or ((g + shift) shl 8) or (b + shift)
-    }
+    fun invert(argb: Int): Int = InkColors.darkMode(argb)
 
     fun invert(brush: Brush): Brush = brush.copyWithColorIntArgb(invert(brush.colorIntArgb))
 

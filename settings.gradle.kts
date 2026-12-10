@@ -128,5 +128,9 @@ include(":desktop:text-input")
 include(":desktop:gallery")
 include(":desktop:app")
 
-// The web app: Compose Multiplatform on wasmJs (cloud-and-web.md 6). WEB-0 is a skeleton that opens .ssnote files.
+// The web app: Compose Multiplatform on wasmJs (cloud-and-web.md 6).
+include(":web:storage-api")
+include(":web:storage-opfs")
+include(":web:library")
+include(":web:viewer")
 include(":web:app")

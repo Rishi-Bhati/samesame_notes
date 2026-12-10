@@ -2,6 +2,7 @@ import org.samesame.buildlogic.OuiIconsCodegenTask
 
 plugins {
     alias(libs.plugins.samesame.kmp.library)
+    alias(libs.plugins.samesame.kmp.web)
     alias(libs.plugins.samesame.kmp.compose)
 }
 
@@ -37,14 +38,12 @@ kotlin {
         androidResources { enable = true }
     }
     sourceSets {
-        commonMain.dependencies {
-            api(libs.compose.mp.foundation)
-            api(libs.compose.mp.material3)
-            api(libs.compose.mp.ui)
-        }
-        getByName("jvmSharedMain") {
-            kotlin.srcDir(generateOuiIcons.map { it.outputDir.dir("jvmSharedMain/kotlin") })
+        commonMain {
+            kotlin.srcDir(generateOuiIcons.map { it.outputDir.dir("commonMain/kotlin") })
             dependencies {
+                api(libs.compose.mp.foundation)
+                api(libs.compose.mp.material3)
+                api(libs.compose.mp.ui)
                 api(projects.core.model)
                 implementation(libs.kotlinx.coroutines.core)
             }
@@ -67,6 +66,9 @@ kotlin {
             // Compose key events -> core:commands KeyStroke (desktop only; Android doesn't take this dependency).
             dependencies { implementation(projects.core.commands) }
             resources.srcDir(copyDesktopFonts.map { layout.buildDirectory.dir("generated/fonts/desktopMain").get() })
+        }
+        getByName("wasmJsMain") {
+            kotlin.srcDir(generateOuiIcons.map { it.outputDir.dir("wasmJsMain/kotlin") })
         }
     }
 }
