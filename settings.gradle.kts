@@ -71,6 +71,9 @@ include(":core:render-android")
 
 // Cloud sync record model (cloud-and-web.md 5.2).
 include(":sync:records")
+// Text CRDT seam and Loro implementation (Android + JVM + wasmJs; C7I).
+include(":sync:text-crdt-api")
+include(":sync:text-crdt-loro")
 
 include(":feature:notes")
 include(":feature:notes-android")
