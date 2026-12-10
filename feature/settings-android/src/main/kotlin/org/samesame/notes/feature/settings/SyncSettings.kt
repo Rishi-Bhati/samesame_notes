@@ -111,13 +111,17 @@ internal class SyncViewModel @Inject constructor(
 
     fun refreshDevices() {
         viewModelScope.launch {
-            _ui.update { it.copy(loadingDevices = true) }
-            try {
-                val list = controller.listDevices()
-                _ui.update { it.copy(devices = list, loadingDevices = false) }
-            } catch (_: Exception) {
-                _ui.update { it.copy(loadingDevices = false) }
-            }
+            loadDevices()
+        }
+    }
+
+    private suspend fun loadDevices() {
+        _ui.update { it.copy(loadingDevices = true) }
+        try {
+            val list = controller.listDevices()
+            _ui.update { it.copy(devices = list, loadingDevices = false) }
+        } catch (_: Exception) {
+            _ui.update { it.copy(loadingDevices = false) }
         }
     }
 
@@ -189,7 +193,8 @@ internal class SyncViewModel @Inject constructor(
     fun removeDevice(deviceId: String) {
         runAction {
             controller.removeDevice(deviceId)
-            refreshDevices()
+            _ui.update { state -> state.copy(devices = state.devices.filterNot { it.deviceId == deviceId }) }
+            loadDevices()
         }
     }
 
@@ -867,7 +872,7 @@ private fun ApproveBrowserPairingDialog(
                         stringResource(
                             R.string.feature_settings_sync_pair_browser_confirm_message,
                             validation.link.serverUrl,
-                            validation.link.accountId,
+                            validation.link.accountId ?: setup.accountId.orEmpty(),
                         ),
                     )
                 },

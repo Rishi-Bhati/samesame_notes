@@ -236,7 +236,8 @@ class DefaultSyncController(
         } catch (e: IllegalArgumentException) {
             throw SyncSetupException(SyncSetupError.InvalidInvite, e.message ?: "Not a browser pairing QR", e)
         }
-        if (payload.accountId != accountId || payload.serverUrl.trimEnd('/') != serverUrl) {
+        val payloadAccount = payload.accountId?.takeIf { it.isNotBlank() }
+        if ((payloadAccount != null && payloadAccount != accountId) || payload.serverUrl.trimEnd('/') != serverUrl) {
             throw SyncSetupException(SyncSetupError.WrongVault, "This QR code belongs to a different vault or server")
         }
         try {
@@ -260,10 +261,21 @@ class DefaultSyncController(
         if (t == null) return
         try {
             t.revokeDevice(deviceId)
+        } catch (e: SyncTransportException) {
+            // Treat already-revoked as success so a stale list or double tap doesn't surface an error.
+            if (e.errorCode != "ALREADY_REVOKED") {
+                throw mapError(e, SyncSetupError.Other)
+            }
         } catch (e: Exception) {
             throw mapError(e, SyncSetupError.Other)
         }
-        if (deviceId == self) turnOff()
+        if (deviceId == self) {
+            turnOff()
+        } else {
+            // Revoking another device bumps vaultEpoch on the server; refresh our session token immediately
+            // so the next listDevices() / sync call succeeds without a stale-epoch 401.
+            runCatching { t.refreshSession() }
+        }
     }
 
     override suspend fun syncNow() {

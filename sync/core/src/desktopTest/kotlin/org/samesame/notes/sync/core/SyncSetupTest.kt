@@ -142,6 +142,8 @@ class SyncSetupTest {
         var lastEncryptedVaultKey: String? = null
         var lastVaultKeyNonce: String? = null
         var approveError: SyncTransportException? = null
+        var revokeError: SyncTransportException? = null
+        var refreshCalls = 0
 
         override suspend fun connect() = Unit
         override suspend fun disconnect() = Unit
@@ -153,11 +155,19 @@ class SyncSetupTest {
 
         override suspend fun createPairingCode(ttlSeconds: Long): PairingCode = PairingCode("PAIR-9999", 999_999L)
         override suspend fun pairWithCode(code: String, deviceName: String, platform: SyncPlatform): AuthSession = error("unused")
-        override suspend fun refreshSession(): AuthSession = error("unused")
+        override suspend fun refreshSession(): AuthSession {
+            refreshCalls++
+            val session = AuthSession(serverUrl, accountId, "dev-owner", "tok-refreshed-$refreshCalls", "ref", 999_999L, 2L)
+            keyStore.saveSession(session)
+            return session
+        }
         override suspend fun listDevices(): List<DeviceInfo> = listOf(
             DeviceInfo("dev-owner", "Phone", SyncPlatform.ANDROID, 100L, 200L),
         )
-        override suspend fun revokeDevice(deviceId: String): Long = 1L
+        override suspend fun revokeDevice(deviceId: String): Long {
+            revokeError?.let { throw it }
+            return 2L
+        }
         override suspend fun pushCatalog(records: List<CatalogRecordUpload>, expectedVaultSeq: Long?): CatalogPushResult = error("unused")
         override suspend fun pullCatalog(cursor: Long, limit: Int): CatalogPullResult =
             CatalogPullResult(cursor = cursor, nextCursor = cursor, hasMore = false, vaultSeq = 0L, records = emptyList())
@@ -252,6 +262,25 @@ class SyncSetupTest {
                 vaultKeyNonce = t.lastVaultKeyNonce!!,
             )
             assertThat(RecoveryCode.encode(recoveredVaultKey)).isEqualTo(words)
+
+            // Accountless browser pairing QR is also accepted
+            val accountlessQrUri = PairingQrPayload(
+                serverUrl = "https://samesame-dev.rishibhati.in",
+                accountId = null,
+                sessionId = "ps_browser_relay",
+                browserPublicKey = Encoding.toBase64Url(browserKp.publicKey),
+            ).toUri()
+            val relayApproval = controller.approveBrowserPairing(accountlessQrUri)
+            assertThat(relayApproval.sessionId).isEqualTo("ps_browser_relay")
+
+            // Revoking another device refreshes our session token (new vault epoch)
+            controller.removeDevice("dev-web-1")
+            assertThat(t.refreshCalls).isEqualTo(1)
+
+            // ALREADY_REVOKED is treated as idempotent success
+            t.revokeError = SyncTransportException(409, "ALREADY_REVOKED", "Already revoked")
+            controller.removeDevice("dev-web-1")
+            t.revokeError = null
 
             // Wrong vault QR is rejected
             val wrongVaultUri = PairingQrPayload(

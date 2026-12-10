@@ -109,6 +109,8 @@ class DefaultSyncEngine(
 
     override suspend fun syncNow() {
         pullAll()
+        val afterPull = _status.value
+        if (afterPull is SyncStatus.Error) return
         flushOutbox()
     }
 
@@ -215,7 +217,9 @@ class DefaultSyncEngine(
         syncMutex.withLock {
             var state = stateStore.load()
             if (state.outbox.isEmpty()) {
-                _status.value = SyncStatus.UpToDate(state.lastSyncedAtMs.takeIf { it > 0 } ?: nowMs())
+                if (_status.value !is SyncStatus.Error) {
+                    _status.value = SyncStatus.UpToDate(state.lastSyncedAtMs.takeIf { it > 0 } ?: nowMs())
+                }
                 return
             }
             _status.value = SyncStatus.Syncing(pendingUpdates = state.outbox.size)
@@ -378,11 +382,15 @@ class DefaultSyncEngine(
                 if (e.isTransient || (statusCode != null && statusCode >= 500)) {
                     _status.value = SyncStatus.Offline(pendingUpdates = state.outbox.size)
                 } else {
+                    val revoked = e.httpStatus == 403 || e.errorCode == "DEVICE_REVOKED"
                     _status.value = SyncStatus.Error(
                         message = e.message,
                         code = e.errorCode,
-                        recoverable = e.httpStatus != 403 && e.errorCode != "DEVICE_REVOKED",
+                        recoverable = !revoked,
                     )
+                    if (revoked) {
+                        runCatching { transport.disconnect() }
+                    }
                 }
             } catch (e: Exception) {
                 _status.value = SyncStatus.Offline(pendingUpdates = state.outbox.size)
@@ -414,6 +422,16 @@ class DefaultSyncEngine(
                 }
             }
             is VaultEvent.VaultEpochChanged -> {
+                val selfId = keyStore.loadSession()?.deviceId
+                if (event.revokedDeviceId != null && selfId != null && event.revokedDeviceId == selfId) {
+                    _status.value = SyncStatus.Error(
+                        message = "This device was removed from your notes",
+                        code = "DEVICE_REVOKED",
+                        recoverable = false,
+                    )
+                    runCatching { transport.disconnect() }
+                    return
+                }
                 // Refresh session to pick up new vaultEpoch or detect revocation.
                 runCatching {
                     val refreshed = transport.refreshSession()
@@ -425,6 +443,7 @@ class DefaultSyncEngine(
                             code = err.errorCode,
                             recoverable = false,
                         )
+                        runCatching { transport.disconnect() }
                     }
                 }
             }
@@ -612,7 +631,7 @@ class DefaultSyncEngine(
         return try {
             block()
         } catch (e: SyncTransportException) {
-            if (e.httpStatus == 401 && e.errorCode == "TOKEN_EXPIRED") {
+            if (e.httpStatus == 401 && (e.errorCode == "TOKEN_EXPIRED" || e.errorCode == "TOKEN_EPOCH_STALE")) {
                 val refreshed = transport.refreshSession()
                 keyStore.saveSession(refreshed)
                 block()

@@ -40,12 +40,21 @@ class BrowserPairingLinkTest {
     }
 
     @Test
+    fun acceptsAccountlessPairingLink() {
+        val uri = "samesame://pair?v=1&s=https%3A%2F%2Fsamesame-dev.rishibhati.in&id=ps_relay_1&pk=$validPubKey"
+        val result = validateBrowserPairingLink(uri, setup)
+        val valid = assertIs<PairingLinkValidation.Valid>(result)
+        assertEquals("https://samesame-dev.rishibhati.in", valid.link.serverUrl)
+        assertEquals(null, valid.link.accountId)
+        assertEquals("ps_relay_1", valid.link.sessionId)
+    }
+
+    @Test
     fun rejectsBadLinks() {
         assertIs<PairingLinkValidation.InvalidLink>(validateBrowserPairingLink("", setup))
         assertIs<PairingLinkValidation.InvalidLink>(validateBrowserPairingLink("https://example.com/pair", setup))
         assertIs<PairingLinkValidation.InvalidLink>(validateBrowserPairingLink(validUri(version = "2"), setup))
         assertIs<PairingLinkValidation.InvalidLink>(validateBrowserPairingLink(validUri(sessionId = ""), setup))
-        assertIs<PairingLinkValidation.InvalidLink>(validateBrowserPairingLink(validUri(account = ""), setup))
         assertIs<PairingLinkValidation.InvalidLink>(validateBrowserPairingLink(validUri(server = "ftp%3A%2F%2Fbad"), setup))
         assertIs<PairingLinkValidation.InvalidLink>(validateBrowserPairingLink(validUri(pk = "AAAA"), setup))
         assertIs<PairingLinkValidation.InvalidLink>(validateBrowserPairingLink(validUri(pk = "not*base64!"), setup))

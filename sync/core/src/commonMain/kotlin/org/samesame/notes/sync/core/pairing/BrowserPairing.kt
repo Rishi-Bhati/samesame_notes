@@ -22,7 +22,7 @@ import org.samesame.notes.sync.core.crypto.SyncCrypto
  */
 data class PairingQrPayload(
     val serverUrl: String,
-    val accountId: String,
+    val accountId: String? = null,
     val sessionId: String,
     val browserPublicKey: String,
 ) {
@@ -30,7 +30,9 @@ data class PairingQrPayload(
         append(SCHEME_PREFIX)
         append("v=1")
         append("&s=").append(percentEncode(serverUrl.trimEnd('/')))
-        append("&a=").append(percentEncode(accountId))
+        if (!accountId.isNullOrBlank()) {
+            append("&a=").append(percentEncode(accountId))
+        }
         append("&id=").append(percentEncode(sessionId))
         append("&pk=").append(percentEncode(browserPublicKey))
     }
@@ -53,11 +55,10 @@ data class PairingQrPayload(
             }
             require(params["v"] == "1") { "Unsupported pairing QR version: '${params["v"]}'" }
             val serverUrl = params["s"]?.trim()?.trimEnd('/').orEmpty()
-            val accountId = params["a"]?.trim().orEmpty()
+            val accountId = params["a"]?.trim()?.ifEmpty { null }
             val sessionId = params["id"]?.trim().orEmpty()
             val browserPublicKey = params["pk"]?.trim().orEmpty()
             require(serverUrl.isNotEmpty()) { "Missing serverUrl (s) in pairing QR" }
-            require(accountId.isNotEmpty()) { "Missing accountId (a) in pairing QR" }
             require(sessionId.isNotEmpty()) { "Missing sessionId (id) in pairing QR" }
             val pubBytes = Encoding.fromBase64Url(browserPublicKey)
             require(pubBytes.size == 65 && pubBytes[0] == 0x04.toByte()) {
@@ -221,7 +222,7 @@ class BrowserPairingClient(
 ) {
     suspend fun startPairing(
         serverUrl: String,
-        accountId: String,
+        accountId: String? = null,
         deviceName: String,
         platform: SyncPlatform = SyncPlatform.WEB,
         ttlSeconds: Long = 300,

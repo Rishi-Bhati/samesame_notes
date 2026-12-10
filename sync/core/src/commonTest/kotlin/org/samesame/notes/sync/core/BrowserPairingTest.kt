@@ -191,6 +191,21 @@ class BrowserPairingTest {
         assertEquals("ps_abc123", parsed.sessionId)
         assertEquals(pubB64, parsed.browserPublicKey)
 
+        // Accountless pairing QR omits `a=` and parses with null accountId
+        val accountless = PairingQrPayload(
+            serverUrl = "https://notes.rishibhati.in",
+            accountId = null,
+            sessionId = "ps_noacct",
+            browserPublicKey = pubB64,
+        )
+        val accountlessUri = accountless.toUri()
+        assertEquals(-1, accountlessUri.indexOf("&a="))
+        val parsedAccountless = PairingQrPayload.parse(accountlessUri)
+        assertEquals("https://notes.rishibhati.in", parsedAccountless.serverUrl)
+        assertEquals(null, parsedAccountless.accountId)
+        assertEquals("ps_noacct", parsedAccountless.sessionId)
+        assertEquals(pubB64, parsedAccountless.browserPublicKey)
+
         assertFails { PairingQrPayload.parse("https://example.com/pair") }
         assertFails { PairingQrPayload.parse("samesame://pair?v=2&s=https://a&a=1&id=2&pk=$pubB64") }
         assertFails { PairingQrPayload.parse("samesame://pair?v=1&s=https://a&a=1&id=2&pk=AAAA") }

@@ -6,7 +6,7 @@ import java.util.Base64
 /** Parsed `samesame://pair?...` browser pairing link. */
 data class ParsedPairingLink(
     val serverUrl: String,
-    val accountId: String,
+    val accountId: String?,
     val sessionId: String,
     val browserPublicKey: String,
 )
@@ -47,13 +47,12 @@ fun parseBrowserPairingLink(uri: String): ParsedPairingLink {
     }
     require(params["v"] == "1") { "Unsupported pairing link version: '${params["v"]}'" }
     val serverUrl = params["s"]?.trim()?.trimEnd('/').orEmpty()
-    val accountId = params["a"]?.trim().orEmpty()
+    val accountId = params["a"]?.trim()?.ifEmpty { null }
     val sessionId = params["id"]?.trim().orEmpty()
     val browserPublicKey = params["pk"]?.trim().orEmpty()
     require(serverUrl.startsWith("https://") || serverUrl.startsWith("http://")) {
         "Invalid server URL in pairing link"
     }
-    require(accountId.isNotEmpty()) { "Missing vault ID in pairing link" }
     require(sessionId.isNotEmpty()) { "Missing session ID in pairing link" }
     val pubBytes = decodeBase64Url(browserPublicKey)
     require(pubBytes.size == 65 && pubBytes[0] == 0x04.toByte()) {
@@ -79,12 +78,13 @@ fun validateBrowserPairingLink(uri: String, setup: SyncSetup): PairingLinkValida
     }
     val expectedServer = setup.serverUrl.trim().trimEnd('/')
     val expectedAccount = setup.accountId.orEmpty().trim()
-    if (parsed.serverUrl != expectedServer || parsed.accountId != expectedAccount) {
+    val linkAccount = parsed.accountId?.takeIf { it.isNotBlank() }
+    if (parsed.serverUrl != expectedServer || (linkAccount != null && linkAccount != expectedAccount)) {
         return PairingLinkValidation.WrongServerOrVault(
             expectedServerUrl = expectedServer,
             actualServerUrl = parsed.serverUrl,
             expectedAccountId = expectedAccount,
-            actualAccountId = parsed.accountId,
+            actualAccountId = linkAccount.orEmpty(),
         )
     }
     return PairingLinkValidation.Valid(parsed)

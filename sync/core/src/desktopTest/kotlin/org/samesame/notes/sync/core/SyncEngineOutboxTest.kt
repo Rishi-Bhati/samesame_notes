@@ -60,6 +60,8 @@ class SyncEngineOutboxTest {
     ) : SyncTransport {
         var failNextPushTransient = false
         var failNextWithTokenExpired = false
+        var failPullWithRevoked = false
+        var disconnectCount = 0
         var refreshCount = 0
         val seenPushUpdateIds = mutableListOf<String>()
 
@@ -67,7 +69,9 @@ class SyncEngineOutboxTest {
         override val isConnected: StateFlow<Boolean> = MutableStateFlow(true)
 
         override suspend fun connect() = Unit
-        override suspend fun disconnect() = Unit
+        override suspend fun disconnect() {
+            disconnectCount++
+        }
         override suspend fun bootstrap(setupCode: String, deviceName: String, platform: SyncPlatform): AuthSession =
             error("unused")
 
@@ -104,6 +108,9 @@ class SyncEngineOutboxTest {
         }
 
         override suspend fun pullCatalog(cursor: Long, limit: Int): CatalogPullResult {
+            if (failPullWithRevoked) {
+                throw SyncTransportException(httpStatus = 403, errorCode = "DEVICE_REVOKED", message = "Device revoked")
+            }
             val slice = backend.catalogLog.filter { it.seq > cursor }.take(limit)
             val next = slice.lastOrNull()?.seq ?: cursor
             return CatalogPullResult(cursor, next, hasMore = false, vaultSeq = backend.vaultSeq, records = slice)
@@ -326,5 +333,24 @@ class SyncEngineOutboxTest {
         assertThat(lsB.conflictCopies).hasSize(1)
         assertThat(lsB.conflictCopies.first().originalNoteId).isEqualTo("n1")
         assertThat(lsB.conflictCopies.first().textId).isEqualTo("body")
+    }
+
+    @Test
+    fun syncNowPreservesDeviceRevokedErrorWhenOutboxIsEmpty() = runTest {
+        val backend = FakeVaultBackend()
+        val vaultKey = SyncCrypto.generateRandomKey()
+        val keyStore = InMemoryKeyStore().apply { saveVaultKey(vaultKey) }
+        val localStore = InMemoryLocalNoteStore()
+        val stateStore = org.samesame.notes.sync.core.outbox.InMemorySyncStateStore()
+        val transport = FakeTransport(backend, "devWeb").apply { failPullWithRevoked = true }
+        val engine = DefaultSyncEngine(transport, keyStore, localStore, stateStore, HlcClock("devWeb", { 1_000L }), { 1_000L })
+
+        engine.syncNow()
+
+        val status = engine.status.value
+        assertThat(status).isInstanceOf(SyncStatus.Error::class.java)
+        val err = status as SyncStatus.Error
+        assertThat(err.recoverable).isFalse()
+        assertThat(transport.disconnectCount).isGreaterThan(0)
     }
 }

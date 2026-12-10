@@ -39,8 +39,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.samesam.notes.cloud.protocol.AuthRefreshRequest
 import org.samesam.notes.cloud.protocol.AuthRefreshResponse
 import org.samesam.notes.cloud.protocol.BlobChunkPutResponse
@@ -119,7 +121,7 @@ import kotlin.math.min
 class SameSameCloudTransport(
     serverUrl: String,
     private val keyStore: KeyStore,
-    private val defaultAccountId: String = "default",
+    private val defaultAccountId: String? = "default",
     private val clientVersion: String = "0.5.0",
     private val httpClient: HttpClient = createDefaultCloudHttpClient(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
@@ -170,6 +172,62 @@ class SameSameCloudTransport(
                 try {
                     val wsUrl = buildVaultWsUrl(session)
                     val ws = httpClient.webSocketSession(wsUrl)
+                    val authFrame = buildJsonObject {
+                        put("type", "auth")
+                        put("token", session.deviceToken)
+                    }.toString()
+                    ws.send(Frame.Text(authFrame))
+
+                    val authReply = withTimeout(wsRequestTimeoutMs) {
+                        var replyText: String? = null
+                        for (frame in ws.incoming) {
+                            if (frame is Frame.Text) {
+                                replyText = frame.readText()
+                                break
+                            }
+                        }
+                        replyText
+                    }
+                    val authRoot = authReply?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
+                    val authType = authRoot?.get("type")?.jsonPrimitive?.content
+                    if (authType != "auth_ok") {
+                        val errCode = authRoot?.get("code")?.jsonPrimitive?.content
+                        runCatching { ws.close() }
+                        if (errCode == "DEVICE_REVOKED") {
+                            wantConnected = false
+                            _events.tryEmit(
+                                VaultEvent.VaultEpochChanged(
+                                    vaultEpoch = session.vaultEpoch + 1,
+                                    revokedDeviceId = session.deviceId,
+                                    serverTimeMs = 0L,
+                                )
+                            )
+                            break
+                        }
+                        if (errCode == "TOKEN_EXPIRED" || errCode == "TOKEN_EPOCH_STALE") {
+                            val refreshErr = runCatching { refreshSession() }.exceptionOrNull()
+                            if (refreshErr is SyncTransportException &&
+                                (refreshErr.errorCode == "DEVICE_REVOKED" || refreshErr.httpStatus == 401 || refreshErr.httpStatus == 403)
+                            ) {
+                                wantConnected = false
+                                _events.tryEmit(
+                                    VaultEvent.VaultEpochChanged(
+                                        vaultEpoch = session.vaultEpoch + 1,
+                                        revokedDeviceId = session.deviceId,
+                                        serverTimeMs = 0L,
+                                    )
+                                )
+                                break
+                            }
+                        }
+                        throw SyncTransportException(
+                            httpStatus = 401,
+                            errorCode = errCode ?: "WS_AUTH_FAILED",
+                            message = authRoot?.get("message")?.jsonPrimitive?.content ?: "WebSocket auth failed",
+                            isTransient = errCode != "DEVICE_REVOKED",
+                        )
+                    }
+
                     wsMutex.withLock { activeSession = ws }
                     _isConnected.value = true
                     attempt = 0
@@ -180,8 +238,20 @@ class SameSameCloudTransport(
                             handleWsFrame(frame.readText())
                         }
                     }
+
+                    val closeCode = runCatching { ws.closeReason.await()?.code }.getOrNull()
+                    if (closeCode == 4001.toShort()) {
+                        wantConnected = false
+                        _events.tryEmit(
+                            VaultEvent.VaultEpochChanged(
+                                vaultEpoch = session.vaultEpoch + 1,
+                                revokedDeviceId = session.deviceId,
+                                serverTimeMs = 0L,
+                            )
+                        )
+                    }
                 } catch (_: Exception) {
-                    // Reconnect with backoff below.
+                    // Reconnect with backoff below unless wantConnected was cleared on revocation.
                 } finally {
                     _isConnected.value = false
                     wsMutex.withLock { activeSession = null }
@@ -846,7 +916,7 @@ class SameSameCloudTransport(
         if (authenticated && first.status.value == 401 && session != null) {
             val errBody = first.bodyAsText()
             val parsed = runCatching { json.decodeFromString(ErrorResponse.serializer(), errBody) }.getOrNull()
-            if (parsed?.code == "TOKEN_EXPIRED") {
+            if (parsed?.code == "TOKEN_EXPIRED" || parsed?.code == "TOKEN_EPOCH_STALE") {
                 val refreshed = refreshSession()
                 return try {
                     call(refreshed)
@@ -863,7 +933,10 @@ class SameSameCloudTransport(
         session: AuthSession?,
         authenticated: Boolean,
     ) {
-        header("X-Account-Id", session?.accountId ?: defaultAccountId)
+        val acct = session?.accountId?.takeIf { it.isNotBlank() } ?: defaultAccountId?.takeIf { it.isNotBlank() }
+        if (acct != null) {
+            header("X-Account-Id", acct)
+        }
         header("X-Client-Version", clientVersion)
         if (authenticated && session != null) {
             header(HttpHeaders.Authorization, "Bearer ${session.deviceToken}")
@@ -903,8 +976,7 @@ class SameSameCloudTransport(
             else -> baseUrl
         }
         val acct = session.accountId.encodeURLParameter()
-        val tok = session.deviceToken.encodeURLParameter()
-        return "$wsBase/ws/vault?accountId=$acct&token=$tok"
+        return "$wsBase/ws/vault?accountId=$acct"
     }
 
     private fun SyncPlatform.toWire(): Platform = when (this) {
