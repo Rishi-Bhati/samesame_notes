@@ -3,7 +3,9 @@
 package org.samesame.notes.web.app
 
 import kotlinx.coroutines.await
+import org.samesame.notes.web.library.LibrarySort
 import org.samesame.notes.web.viewer.ImportedFile
+import org.samesame.notes.web.viewer.ViewerPreferences
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
 import kotlin.js.JsString
@@ -135,3 +137,38 @@ fun nowMs(): Double = js("performance.now()")
 fun epochMs(): Long = jsEpochMs().toLong()
 
 private fun jsEpochMs(): Double = js("Date.now()")
+
+private fun jsStorageGet(key: String): String = js(
+    "(() => { try { return window.localStorage.getItem(key) || ''; } catch (_) { return ''; } })()",
+)
+
+private fun jsStorageSet(key: String, value: String): Unit = js(
+    "(() => { try { window.localStorage.setItem(key, value); } catch (_) {} })()",
+)
+
+private const val PREF_DARK_THEME = "samesame.viewer.darkTheme"
+private const val PREF_SORT = "samesame.viewer.sort"
+private const val PREF_GRID_VIEW = "samesame.viewer.gridView"
+
+fun loadViewerPreferences(): ViewerPreferences {
+    val darkRaw = jsStorageGet(PREF_DARK_THEME)
+    val dark = when (darkRaw) {
+        "true" -> true
+        "false" -> false
+        else -> null
+    }
+    val sortRaw = jsStorageGet(PREF_SORT)
+    val sort = LibrarySort.entries.firstOrNull { it.name == sortRaw } ?: LibrarySort.ModifiedNewest
+    val gridRaw = jsStorageGet(PREF_GRID_VIEW)
+    val grid = when (gridRaw) {
+        "false" -> false
+        else -> true
+    }
+    return ViewerPreferences(darkTheme = dark, sort = sort, gridView = grid)
+}
+
+fun saveViewerPreferences(prefs: ViewerPreferences) {
+    prefs.darkTheme?.let { jsStorageSet(PREF_DARK_THEME, it.toString()) }
+    jsStorageSet(PREF_SORT, prefs.sort.name)
+    jsStorageSet(PREF_GRID_VIEW, prefs.gridView.toString())
+}

@@ -139,20 +139,23 @@ class BlobNoteLibrary(
         }
 
         mutex.withLock {
-            store.write(noteKey(entry.id), bytes)
-            val existing = _catalog.value.notes.firstOrNull { it.id == entry.id }
-            val merged = if (existing != null) {
-                entry.copy(
-                    createdAtMs = existing.createdAtMs,
-                    favourite = existing.favourite,
-                    folderId = folderId ?: existing.folderId,
-                )
+            val existingIds = _catalog.value.notes.map { it.id }.toSet()
+            val finalId = if (entry.id !in existingIds) {
+                entry.id
             } else {
-                entry
+                var n = 2
+                var candidate = "${entry.id}-copy-$n"
+                while (candidate in existingIds) {
+                    n++
+                    candidate = "${entry.id}-copy-$n"
+                }
+                candidate
             }
-            val updatedNotes = _catalog.value.notes.filterNot { it.id == entry.id } + merged
+            val finalEntry = if (finalId == entry.id) entry else entry.copy(id = finalId)
+            store.write(noteKey(finalEntry.id), bytes)
+            val updatedNotes = _catalog.value.notes + finalEntry
             saveCatalogLocked(_catalog.value.copy(notes = updatedNotes))
-            return merged
+            return finalEntry
         }
     }
 

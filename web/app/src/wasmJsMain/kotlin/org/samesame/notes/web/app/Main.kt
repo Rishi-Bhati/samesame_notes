@@ -58,6 +58,7 @@ fun App() {
     val syncConnected by syncController.connected.collectAsState()
     val syncRevoked by syncController.revoked.collectAsState()
     val syncStatusLabel by syncController.statusLabel.collectAsState()
+    val initialPrefs = remember { loadViewerPreferences() }
 
     var showPairing by remember { mutableStateOf(false) }
     var incomingFiles by remember { mutableStateOf<List<ImportedFile>>(emptyList()) }
@@ -109,6 +110,8 @@ fun App() {
                 publishText("opened", name)
                 publishText("openedMs", elapsedMs.toString())
             },
+            initialPreferences = initialPrefs,
+            onPreferencesChange = ::saveViewerPreferences,
             nowMs = ::nowMs,
             syncConnected = syncConnected,
             syncRevoked = syncRevoked,

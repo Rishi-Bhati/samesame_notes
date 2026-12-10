@@ -5,6 +5,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -53,7 +56,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -90,6 +100,13 @@ private val DockedSidebarMinWindow = 1000.dp
 /** External file payload imported via picker, drag-and-drop, or deep link. */
 data class ImportedFile(val name: String, val bytes: ByteArray)
 
+/** Persisted viewer UI preferences (theme, sort order, grid/list layout). */
+data class ViewerPreferences(
+    val darkTheme: Boolean? = null,
+    val sort: LibrarySort = LibrarySort.ModifiedNewest,
+    val gridView: Boolean = true,
+)
+
 /**
  * Root UI for the SameSame web viewer (WEB-1), following the tablet layout and `core:designsystem`:
  * folders drawer (overlay or docked on wide screens), notes grid/list with client-side search,
@@ -105,6 +122,8 @@ fun WebViewerApp(
     isDraggingFiles: Boolean = false,
     initialOpenNoteId: String? = null,
     onNoteOpened: (name: String, elapsedMs: Double) -> Unit = { _, _ -> },
+    initialPreferences: ViewerPreferences = ViewerPreferences(),
+    onPreferencesChange: (ViewerPreferences) -> Unit = {},
     nowMs: () -> Double = { 0.0 },
     syncConnected: Boolean = false,
     syncRevoked: Boolean = false,
@@ -114,23 +133,40 @@ fun WebViewerApp(
     onSyncNow: (() -> Unit)? = null,
 ) {
     val systemDark = isSystemInDarkTheme()
-    var darkTheme by remember { mutableStateOf(systemDark) }
+    var darkThemeOverride by remember { mutableStateOf(initialPreferences.darkTheme) }
+    val darkTheme = darkThemeOverride ?: systemDark
     var filter by remember { mutableStateOf<LibraryFilter>(LibraryFilter.All) }
-    var sort by remember { mutableStateOf(LibrarySort.ModifiedNewest) }
+    var sort by remember { mutableStateOf(initialPreferences.sort) }
     var searchQuery by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
-    var gridView by remember { mutableStateOf(true) }
+    var gridView by remember { mutableStateOf(initialPreferences.gridView) }
     var sidebarPinned by remember { mutableStateOf(true) }
     var openBundle by remember { mutableStateOf<Pair<CatalogEntry, NoteBundle>?>(null) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var loadingNote by remember { mutableStateOf(false) }
+    var importingFiles by remember { mutableStateOf(false) }
+
+    fun updateDarkTheme(next: Boolean) {
+        darkThemeOverride = next
+        onPreferencesChange(ViewerPreferences(darkTheme = next, sort = sort, gridView = gridView))
+    }
+
+    fun updateSort(next: LibrarySort) {
+        sort = next
+        onPreferencesChange(ViewerPreferences(darkTheme = darkThemeOverride, sort = next, gridView = gridView))
+    }
+
+    fun updateGridView(next: Boolean) {
+        gridView = next
+        onPreferencesChange(ViewerPreferences(darkTheme = darkThemeOverride, sort = sort, gridView = next))
+    }
 
     val catalog by library.catalog.collectAsState()
     val persistence by library.persistence.collectAsState()
     val scope = rememberCoroutineScope()
     val drawerState = rememberPushDrawerState()
 
-    fun openEntry(entry: CatalogEntry) {
+    fun openEntry(entry: CatalogEntry, clearBanner: Boolean = true) {
         if (entry.locked) {
             statusBanner = "${entry.title}: locked notes cannot be decrypted in the web viewer yet."
             return
@@ -141,7 +177,7 @@ fun WebViewerApp(
             try {
                 val bundle = library.openNote(entry.id)
                 openBundle = entry to bundle
-                statusBanner = null
+                if (clearBanner) statusBanner = null
                 onNoteOpened(entry.sourceFileName ?: entry.title, nowMs() - started)
             } catch (e: NoteBundleException) {
                 statusBanner = "${entry.title}: ${e.message}"
@@ -156,27 +192,33 @@ fun WebViewerApp(
     fun importFiles(files: List<ImportedFile>, openSingle: Boolean = true) {
         if (files.isEmpty()) return
         scope.launch {
-            val activeFolderId = (filter as? LibraryFilter.Folder)?.folderId
-            val imported = ArrayList<CatalogEntry>()
-            val errors = ArrayList<String>()
-            for (f in files) {
-                try {
-                    imported += library.importBundle(f.bytes, fileName = f.name, folderId = activeFolderId)
-                } catch (e: NoteBundleException) {
-                    errors += "${f.name}: ${e.message}"
-                } catch (e: Exception) {
-                    errors += "${f.name}: ${e::class.simpleName}: ${e.message}"
+            importingFiles = true
+            try {
+                val activeFolderId = (filter as? LibraryFilter.Folder)?.folderId
+                val imported = ArrayList<CatalogEntry>()
+                val errors = ArrayList<String>()
+                for (f in files) {
+                    try {
+                        imported += library.importBundle(f.bytes, fileName = f.name, folderId = activeFolderId)
+                    } catch (e: NoteBundleException) {
+                        errors += "${f.name}: ${e.message}"
+                    } catch (e: Exception) {
+                        errors += "${f.name}: ${e::class.simpleName}: ${e.message}"
+                    }
                 }
-            }
-            if (errors.isNotEmpty()) {
-                statusBanner = errors.joinToString(" · ")
-            } else if (imported.size > 1) {
-                statusBanner = "Imported ${imported.size} notes"
-            } else {
-                statusBanner = null
-            }
-            if (openSingle && imported.size == 1 && !imported.first().locked) {
-                openEntry(imported.first())
+                statusBanner = when {
+                    errors.isNotEmpty() && imported.isNotEmpty() ->
+                        "Imported ${imported.size} · ${errors.joinToString(" · ")}"
+                    errors.isNotEmpty() -> errors.joinToString(" · ")
+                    imported.size > 1 -> "Imported ${imported.size} notes"
+                    imported.size == 1 -> "Imported ${imported.first().title}"
+                    else -> null
+                }
+                if (openSingle && imported.size == 1 && !imported.first().locked) {
+                    openEntry(imported.first(), clearBanner = false)
+                }
+            } finally {
+                importingFiles = false
             }
         }
     }
@@ -250,7 +292,7 @@ fun WebViewerApp(
                             darkTheme = darkTheme,
                             compact = compact,
                             onBack = { openBundle = null },
-                            onToggleDark = { darkTheme = !darkTheme },
+                            onToggleDark = { updateDarkTheme(!darkTheme) },
                             onToggleFavourite = { scope.launch { library.toggleFavourite(latestEntry.id) } },
                         )
                     } else {
@@ -304,6 +346,7 @@ fun WebViewerApp(
                                 showMenuButton = !docked,
                                 statusBanner = statusBanner,
                                 loadingNote = loadingNote,
+                                importingFiles = importingFiles,
                                 syncConnected = syncConnected,
                                 syncRevoked = syncRevoked,
                                 syncStatusLabel = syncStatusLabel,
@@ -320,9 +363,9 @@ fun WebViewerApp(
                                     if (!searching) searchQuery = ""
                                 },
                                 onSearchQueryChange = { searchQuery = it },
-                                onSortChange = { sort = it },
-                                onToggleViewMode = { gridView = !gridView },
-                                onToggleDark = { darkTheme = !darkTheme },
+                                onSortChange = ::updateSort,
+                                onToggleViewMode = { updateGridView(!gridView) },
+                                onToggleDark = { updateDarkTheme(!darkTheme) },
                                 onImportClick = {
                                     scope.launch { importFiles(onPickFiles(), openSingle = true) }
                                 },
@@ -697,6 +740,7 @@ private fun NotesListScreen(
     showMenuButton: Boolean,
     statusBanner: String?,
     loadingNote: Boolean,
+    importingFiles: Boolean,
     syncConnected: Boolean,
     syncRevoked: Boolean,
     syncStatusLabel: String?,
@@ -744,28 +788,46 @@ private fun NotesListScreen(
             }
             Spacer(Modifier.weight(1f))
             if (onOpenSync != null) {
-                OutlinedButton(
-                    onClick = onOpenSync,
-                    shape = RoundedCornerShape(18.dp),
-                    contentPadding = PaddingValues(horizontal = if (compact) 8.dp else 12.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = if (syncConnected) "Sync" else if (compact) "Pair" else "Pair phone",
-                        fontSize = 12.sp,
-                        color = if (syncConnected) colors.accent else colors.textPrimary,
-                        maxLines = 1,
+                if (compact) {
+                    ChromeIconButton(
+                        icon = if (syncRevoked) AppIcons.SyncError else AppIcons.Sync,
+                        contentDescription = if (syncConnected) "Sync" else if (syncRevoked) "Pair again" else "Pair phone",
+                        onClick = onOpenSync,
+                        tint = if (syncConnected) colors.accent else colors.textPrimary,
                     )
+                } else {
+                    OutlinedButton(
+                        onClick = onOpenSync,
+                        shape = RoundedCornerShape(18.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = if (syncConnected) "Sync" else if (syncRevoked) "Pair again" else "Pair phone",
+                            fontSize = 12.sp,
+                            color = if (syncConnected) colors.accent else colors.textPrimary,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
-            Button(
-                onClick = onImportClick,
-                colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
-                shape = RoundedCornerShape(20.dp),
-                contentPadding = PaddingValues(horizontal = if (compact) 10.dp else 14.dp, vertical = 8.dp),
-            ) {
-                Icon(AppIcons.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(if (compact) "Import" else "Import .ssnote", fontSize = 12.sp, maxLines = 1)
+            if (compact) {
+                ChromeIconButton(
+                    icon = AppIcons.Add,
+                    contentDescription = "Import .ssnote",
+                    onClick = onImportClick,
+                    tint = colors.accent,
+                )
+            } else {
+                Button(
+                    onClick = onImportClick,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                    shape = RoundedCornerShape(20.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Icon(AppIcons.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Import .ssnote", fontSize = 12.sp, maxLines = 1)
+                }
             }
             ChromeIconButton(
                 icon = if (searching) AppIcons.Close else AppIcons.Search,
@@ -773,14 +835,12 @@ private fun NotesListScreen(
                 onClick = onToggleSearch,
                 tint = colors.textPrimary,
             )
-            if (!compact) {
-                ChromeIconButton(
-                    icon = if (gridView) AppIcons.ViewAgenda else AppIcons.ViewModule,
-                    contentDescription = "Switch view",
-                    onClick = onToggleViewMode,
-                    tint = colors.textPrimary,
-                )
-            }
+            ChromeIconButton(
+                icon = if (gridView) AppIcons.ViewAgenda else AppIcons.ViewModule,
+                contentDescription = "Switch view",
+                onClick = onToggleViewMode,
+                tint = colors.textPrimary,
+            )
             OutlinedButton(
                 onClick = onToggleDark,
                 shape = RoundedCornerShape(18.dp),
@@ -820,7 +880,9 @@ private fun NotesListScreen(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (loadingNote) {
+            if (importingFiles) {
+                Text("Importing…", fontSize = 13.sp, color = colors.accent)
+            } else if (loadingNote) {
                 Text("Opening note…", fontSize = 13.sp, color = colors.accent)
             } else if (syncConnected && syncStatusLabel != null) {
                 Text(
@@ -1233,9 +1295,20 @@ private fun ReadOnlyNoteScreen(
     val colors = SameSameTheme.colors
     var zoom by remember(bundle.noteId) { mutableFloatStateOf(1f) }
     var selectedPage by remember(bundle.noteId) { mutableIntStateOf(-1) } // -1 = all pages vertical scroll
+    var zoomMenuOpen by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val focusRequester = remember { FocusRequester() }
+    val scrollScope = rememberCoroutineScope()
     val pages = bundle.document.pages
     val bodyText = bundle.document.body.text.replace('\uFFFC', ' ').trim()
     val markdownText = bundle.document.markdown?.content?.trim().orEmpty()
+
+    LaunchedEffect(bundle.noteId) {
+        runCatching { focusRequester.requestFocus() }
+    }
+    LaunchedEffect(selectedPage) {
+        listState.scrollToItem(0)
+    }
 
     val mediaImages = remember(bundle.noteId) {
         bundle.media.entries.mapNotNull { (k, bytes) ->
@@ -1293,6 +1366,38 @@ private fun ReadOnlyNoteScreen(
                         onClick = { zoom = (zoom + 0.15f).coerceAtMost(2.5f) },
                         tint = colors.textPrimary,
                     )
+                } else {
+                    Box {
+                        ChromeIconButton(
+                            icon = AppIcons.More,
+                            contentDescription = "Zoom options",
+                            onClick = { zoomMenuOpen = true },
+                            tint = colors.textPrimary,
+                        )
+                        DropdownMenu(expanded = zoomMenuOpen, onDismissRequest = { zoomMenuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Zoom in") },
+                                onClick = {
+                                    zoom = (zoom + 0.15f).coerceAtMost(2.5f)
+                                    zoomMenuOpen = false
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Zoom out") },
+                                onClick = {
+                                    zoom = (zoom - 0.15f).coerceAtLeast(0.5f)
+                                    zoomMenuOpen = false
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Reset zoom (${(zoom * 100).toInt()}%)") },
+                                onClick = {
+                                    zoom = 1f
+                                    zoomMenuOpen = false
+                                },
+                            )
+                        }
+                    }
                 }
                 ChromeIconButton(
                     icon = if (entry.favourite) AppIcons.StarFilled else AppIcons.Star,
@@ -1326,56 +1431,96 @@ private fun ReadOnlyNoteScreen(
             }
         }
 
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = if (compact) 10.dp else 20.dp, vertical = if (compact) 12.dp else 20.dp),
+        val contentMaxWidth = (860f * zoom).dp
+        val visiblePages = if (selectedPage in pages.indices) {
+            listOf(selectedPage to pages[selectedPage])
+        } else {
+            pages.mapIndexed { idx, p -> idx to p }
+        }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .focusRequester(focusRequester)
+                .focusable()
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (ev.key) {
+                        Key.PageDown, Key.Spacebar -> {
+                            scrollScope.launch { listState.animateScrollBy(480f) }
+                            true
+                        }
+                        Key.PageUp -> {
+                            scrollScope.launch { listState.animateScrollBy(-480f) }
+                            true
+                        }
+                        Key.DirectionDown -> {
+                            scrollScope.launch { listState.animateScrollBy(140f) }
+                            true
+                        }
+                        Key.DirectionUp -> {
+                            scrollScope.launch { listState.animateScrollBy(-140f) }
+                            true
+                        }
+                        Key.MoveHome -> {
+                            scrollScope.launch { listState.animateScrollToItem(0) }
+                            true
+                        }
+                        Key.MoveEnd -> {
+                            val last = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                            scrollScope.launch { listState.animateScrollToItem(last) }
+                            true
+                        }
+                        else -> false
+                    }
+                },
+            contentPadding = PaddingValues(
+                horizontal = if (compact) 10.dp else 20.dp,
+                vertical = if (compact) 12.dp else 20.dp,
+            ),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 20.dp),
         ) {
-            val contentMaxWidth = (860f * zoom).dp
-
             if (markdownText.isNotEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.card,
-                    modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth(),
-                ) {
-                    Text(
-                        text = markdownText,
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = colors.textPrimary,
-                        modifier = Modifier.padding(20.dp),
-                    )
+                item(key = "markdown") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.card,
+                        modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = markdownText,
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = colors.textPrimary,
+                            modifier = Modifier.padding(20.dp),
+                        )
+                    }
                 }
             }
 
             if (bodyText.isNotEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.card,
-                    modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth(),
-                ) {
-                    Text(
-                        text = bodyText,
-                        fontSize = 16.sp,
-                        lineHeight = 24.sp,
-                        color = colors.textPrimary,
-                        modifier = Modifier.padding(20.dp),
-                    )
+                item(key = "body") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.card,
+                        modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = bodyText,
+                            fontSize = 16.sp,
+                            lineHeight = 24.sp,
+                            color = colors.textPrimary,
+                            modifier = Modifier.padding(20.dp),
+                        )
+                    }
                 }
             }
 
-            val visiblePages = if (selectedPage in pages.indices) {
-                listOf(selectedPage to pages[selectedPage])
-            } else {
-                pages.mapIndexed { idx, p -> idx to p }
-            }
-
-            for ((idx, page) in visiblePages) {
+            items(visiblePages, key = { (idx, page) -> "page_${page.id}_$idx" }) { (idx, page) ->
                 NotePageView(
                     bundle = bundle,
                     page = page,
@@ -1386,27 +1531,29 @@ private fun ReadOnlyNoteScreen(
             }
 
             if (mediaImages.isNotEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.card,
-                    modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth(),
-                ) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Attachments (${mediaImages.size})", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
-                        Row(
-                            Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            for ((name, bmp) in mediaImages) {
-                                Image(
-                                    bitmap = bmp,
-                                    contentDescription = name,
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .height(160.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .border(1.dp, colors.divider, RoundedCornerShape(10.dp)),
-                                )
+                item(key = "attachments") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.card,
+                        modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("Attachments (${mediaImages.size})", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                            Row(
+                                Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                for ((name, bmp) in mediaImages) {
+                                    Image(
+                                        bitmap = bmp,
+                                        contentDescription = name,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .height(160.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .border(1.dp, colors.divider, RoundedCornerShape(10.dp)),
+                                    )
+                                }
                             }
                         }
                     }

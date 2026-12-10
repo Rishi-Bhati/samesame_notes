@@ -28,6 +28,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -75,6 +76,13 @@ fun AppTooltipArea(
             showing = false
         }
     }
+    DisposableEffect(Unit) {
+        onDispose {
+            hovered = false
+            focused = false
+            showing = false
+        }
+    }
     Box(
         modifier
             .onFocusChanged { focused = it.hasFocus }
@@ -84,9 +92,17 @@ fun AppTooltipArea(
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         when (event.type) {
                             PointerEventType.Enter -> { hovered = true; suppressed = event.changes.any { it.pressed } }
-                            PointerEventType.Exit -> { hovered = false; suppressed = false }
-                            PointerEventType.Press, PointerEventType.Scroll -> suppressed = true
-                            PointerEventType.Move -> if (event.changes.any { it.pressed }) suppressed = true
+                            PointerEventType.Exit -> { hovered = false; suppressed = false; showing = false }
+                            PointerEventType.Press, PointerEventType.Release, PointerEventType.Scroll -> {
+                                hovered = false
+                                suppressed = true
+                                showing = false
+                            }
+                            PointerEventType.Move -> if (event.changes.any { it.pressed }) {
+                                hovered = false
+                                suppressed = true
+                                showing = false
+                            }
                             else -> Unit
                         }
                     }
@@ -95,12 +111,29 @@ fun AppTooltipArea(
         propagateMinConstraints = true,
     ) {
         content()
-        if (showing) TooltipPopup(label, shortcut, placement, warmth)
+        if (showing) {
+            TooltipPopup(
+                label = label,
+                shortcut = shortcut,
+                placement = placement,
+                warmth = warmth,
+                onDismiss = {
+                    hovered = false
+                    showing = false
+                },
+            )
+        }
     }
 }
 
 @Composable
-private fun TooltipPopup(label: String, shortcut: String?, placement: TooltipPlacement, warmth: TooltipWarmth) {
+private fun TooltipPopup(
+    label: String,
+    shortcut: String?,
+    placement: TooltipPlacement,
+    warmth: TooltipWarmth,
+    onDismiss: () -> Unit,
+) {
     val density = LocalDensity.current
     val provider = remember(placement, density) {
         val gap = with(density) { 6.dp.roundToPx() }
@@ -117,7 +150,11 @@ private fun TooltipPopup(label: String, shortcut: String?, placement: TooltipPla
     val fadeMs = LocalDesktopMotion.current.tooltipFadeMs
     val alpha = remember { Animatable(if (fadeMs == 0) 1f else 0f) }
     LaunchedEffect(Unit) { alpha.animateTo(1f, tween(fadeMs)) }
-    Popup(popupPositionProvider = provider, properties = PopupProperties(focusable = false)) {
+    Popup(
+        popupPositionProvider = provider,
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = false),
+    ) {
         TooltipBubble(label, shortcut, Modifier.alpha(alpha.value))
     }
 }
@@ -131,6 +168,7 @@ fun TooltipBubble(label: String, shortcut: String?, modifier: Modifier = Modifie
     val style = LocalTextStyle.current.merge(TextStyle(fontSize = tokens.tooltipText))
     Row(
         modifier
+            .clearAndSetSemantics {}
             .shadow(3.dp, shape)
             .background(colors.pill, shape)
             .padding(horizontal = tokens.tooltipPaddingH, vertical = tokens.tooltipPaddingV),

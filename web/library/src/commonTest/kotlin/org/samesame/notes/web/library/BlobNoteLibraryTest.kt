@@ -87,6 +87,25 @@ class BlobNoteLibraryTest {
     }
 
     @Test
+    fun reimportingSameNoteIdCreatesNewCopy() = runTest {
+        val store = InMemoryBlobStore()
+        var now = 1_000L
+        val lib = BlobNoteLibrary(store) { now += 100L; now }
+        lib.load()
+
+        val bytes = makeBundleBytes("note-1", "Physics Lecture", "Original body")
+        val first = lib.importBundle(bytes, fileName = "physics.ssnote")
+        val second = lib.importBundle(bytes, fileName = "physics.ssnote")
+
+        assertEquals("note-1", first.id)
+        assertTrue(second.id != first.id, "Expected new id on collision, got ${second.id}")
+        assertEquals(2, lib.catalog.value.notes.size)
+        assertTrue(store.exists(BlobNoteLibrary.noteKey(first.id)))
+        assertTrue(store.exists(BlobNoteLibrary.noteKey(second.id)))
+        assertEquals("Physics Lecture", lib.openNote(second.id).document.title)
+    }
+
+    @Test
     fun invalidBytesAreRejected() = runTest {
         val lib = BlobNoteLibrary(InMemoryBlobStore()) { 1L }
         assertFailsWith<NoteBundleException> {
