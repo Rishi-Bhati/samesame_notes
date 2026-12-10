@@ -23,6 +23,7 @@ class AppSettingsTest {
         assertThat(s.moveCheckedToBottom).isTrue()
         assertThat(s.hideScrollBar).isFalse()
         assertThat(s.blockBackKey).isFalse()
+        assertThat(s.hideLockedNotes).isFalse()
         assertThat(s.insertFilesWithSlashes).isTrue()
         assertThat(s.newNote.pageMode).isEqualTo(PageMode.Pages)
         assertThat(s.newNote.backgroundColor).isNull()
@@ -81,6 +82,7 @@ class AppSettingsTest {
     fun writeThenReadRoundTrips() {
         val changed = AppSettings(
             autoSaveNotes = false, showLinks = false, showWebPreviews = true, hideScrollBar = true, blockBackKey = true,
+            hideLockedNotes = true,
             toolbarChangeStyle = false, toolbarEasyWritingPad = false, toolbarZoomLock = false, adjustColourInDarkMode = false,
             calculateAsYouType = false, replaceArrows = false,
             moveCheckedToBottom = false,
