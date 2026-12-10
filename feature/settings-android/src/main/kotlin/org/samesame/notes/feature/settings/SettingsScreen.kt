@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,15 +96,23 @@ import org.samesame.notes.core.designsystem.theme.fixed
 import org.samesame.notes.core.designsystem.theme.fixedSp
 
 @Serializable
-data class SettingsKey(val openSync: Boolean = false) : NavKey
+data class SettingsKey(val openSync: Boolean = false, val pairingUri: String? = null) : NavKey
 
 internal enum class Page { Main, Style, Toolbar, About, Privacy, Licences, Unlock, Export, Font, Backup, Sync, SelfHostWizard }
 
 @Composable
-fun SettingsRoute(onBack: () -> Unit, openSync: Boolean = false, viewModel: SettingsViewModel = hiltViewModel()) {
+fun SettingsRoute(
+    onBack: () -> Unit,
+    openSync: Boolean = false,
+    pairingUri: String? = null,
+    viewModel: SettingsViewModel = hiltViewModel(),
+) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val update = viewModel::update
-    var page by rememberSaveable { mutableStateOf(if (openSync) Page.Sync else Page.Main) }
+    var page by rememberSaveable { mutableStateOf(if (openSync || !pairingUri.isNullOrBlank()) Page.Sync else Page.Main) }
+    LaunchedEffect(pairingUri) {
+        if (!pairingUri.isNullOrBlank()) page = Page.Sync
+    }
     val parent = when (page) {
         Page.Licences -> Page.About
         Page.SelfHostWizard -> Page.Sync
@@ -119,6 +128,7 @@ fun SettingsRoute(onBack: () -> Unit, openSync: Boolean = false, viewModel: Sett
         Page.Sync -> SyncPage(
             onBack = { if (openSync) onBack() else page = parent },
             onOpenSelfHostWizard = { page = Page.SelfHostWizard },
+            initialPairingUri = pairingUri,
         )
         Page.SelfHostWizard -> SelfHostWizardPage(onFinish = { page = Page.Sync })
         Page.Unlock -> UnlockMethodsPage(onBack = { page = parent })

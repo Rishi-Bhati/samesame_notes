@@ -10,9 +10,18 @@ import android.content.Intent
  */
 object IncomingIntents {
 
+    /** True for `samesame://pair?...` browser-pairing deep links handled by Settings > Sync confirmation. */
+    fun isPairingDeepLink(intent: Intent): Boolean =
+        intent.action == Intent.ACTION_VIEW &&
+            intent.data?.scheme == "samesame" &&
+            intent.data?.host == "pair"
+
     /** The intents that carry something to take in. */
-    fun isIncoming(intent: Intent): Boolean = when (intent.action) {
-        Intent.ACTION_VIEW, Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> true
+    fun isIncoming(intent: Intent): Boolean = when {
+        isPairingDeepLink(intent) -> false
+        intent.action == Intent.ACTION_VIEW ||
+            intent.action == Intent.ACTION_SEND ||
+            intent.action == Intent.ACTION_SEND_MULTIPLE -> true
         else -> false
     }
 

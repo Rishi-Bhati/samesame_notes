@@ -26,6 +26,8 @@ import org.samesame.notes.feature.settings.SettingsRoute
 fun SameSameNavDisplay(
     openNoteId: String? = null,
     onOpenNoteConsumed: () -> Unit = {},
+    pendingPairingUri: String? = null,
+    onPairingUriConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val backStack = rememberNavBackStack(NotesKey)
@@ -36,6 +38,17 @@ fun SameSameNavDisplay(
     LaunchedEffect(openNoteId) {
         if (openNoteId != null) context.startActivity(ComposerActivity.intent(context, openNoteId))
         onOpenNoteConsumed()
+    }
+
+    LaunchedEffect(pendingPairingUri) {
+        val uri = pendingPairingUri ?: return@LaunchedEffect
+        val key = SettingsKey(openSync = true, pairingUri = uri)
+        if (backStack.lastOrNull() is SettingsKey) {
+            backStack[backStack.lastIndex] = key
+        } else {
+            backStack.add(key)
+        }
+        onPairingUriConsumed()
     }
 
     val density = LocalDensity.current
@@ -72,7 +85,13 @@ fun SameSameNavDisplay(
                     onOpenNote = { id -> context.startActivity(ComposerActivity.intent(context, id.value)) },
                 )
             }
-            entry<SettingsKey> { key -> SettingsRoute(onBack = pop, openSync = key.openSync) }
+            entry<SettingsKey> { key ->
+                SettingsRoute(
+                    onBack = pop,
+                    openSync = key.openSync,
+                    pairingUri = key.pairingUri,
+                )
+            }
         },
     )
     }

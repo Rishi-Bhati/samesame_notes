@@ -80,6 +80,7 @@ import java.util.Date
 import javax.inject.Inject
 
 internal data class SyncUiState(
+    val initialized: Boolean = false,
     val busy: Boolean = false,
     val devices: List<DeviceInfo> = emptyList(),
     val loadingDevices: Boolean = false,
@@ -103,6 +104,7 @@ internal class SyncViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             controller.start()
+            _ui.update { it.copy(initialized = true) }
             if (controller.setup.value.enabled) refreshDevices()
         }
     }
@@ -238,6 +240,7 @@ private fun defaultDeviceName(): String =
 internal fun SyncPage(
     onBack: () -> Unit,
     onOpenSelfHostWizard: () -> Unit = {},
+    initialPairingUri: String? = null,
     viewModel: SyncViewModel = hiltViewModel(),
     selfHostViewModel: SelfHostWizardViewModel = hiltViewModel(),
 ) {
@@ -264,9 +267,20 @@ internal fun SyncPage(
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var showJoinManualDialog by rememberSaveable { mutableStateOf(false) }
     var showTurnOffDialog by rememberSaveable { mutableStateOf(false) }
+    var showPairBrowserChoiceDialog by rememberSaveable { mutableStateOf(false) }
+    var showPastePairingLinkDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingConfirmPairingUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastConsumedPairingUri by rememberSaveable { mutableStateOf<String?>(null) }
     var deviceToRemove by remember { mutableStateOf<DeviceInfo?>(null) }
     var scanMode by rememberSaveable { mutableStateOf<ScanMode?>(null) }
     var pendingScanMode by rememberSaveable { mutableStateOf<ScanMode?>(null) }
+
+    LaunchedEffect(initialPairingUri) {
+        if (!initialPairingUri.isNullOrBlank() && initialPairingUri != lastConsumedPairingUri) {
+            lastConsumedPairingUri = initialPairingUri
+            pendingConfirmPairingUri = initialPairingUri
+        }
+    }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val mode = pendingScanMode
@@ -314,12 +328,29 @@ internal fun SyncPage(
                 scanMode = null
                 when (mode) {
                     ScanMode.JoinVault -> viewModel.joinWithInvite(text, defaultDeviceName())
-                    ScanMode.PairBrowser -> viewModel.approveBrowserPairing(text)
+                    ScanMode.PairBrowser -> pendingConfirmPairingUri = text
                 }
             },
             onUnavailable = {
                 scanMode = null
-                Toast.makeText(context, R.string.feature_settings_sync_camera_unavailable, Toast.LENGTH_SHORT).show()
+                if (mode == ScanMode.PairBrowser) {
+                    showPastePairingLinkDialog = true
+                } else {
+                    Toast.makeText(context, R.string.feature_settings_sync_camera_unavailable, Toast.LENGTH_SHORT).show()
+                }
+            },
+            secondaryActionLabel = if (mode == ScanMode.PairBrowser) {
+                stringResource(R.string.feature_settings_sync_pair_browser_paste)
+            } else {
+                null
+            },
+            onSecondaryAction = if (mode == ScanMode.PairBrowser) {
+                {
+                    scanMode = null
+                    showPastePairingLinkDialog = true
+                }
+            } else {
+                null
             },
         )
         return
@@ -416,7 +447,7 @@ internal fun SyncPage(
                         title = stringResource(R.string.feature_settings_sync_pair_browser),
                         summary = stringResource(R.string.feature_settings_sync_pair_browser_summary),
                         enabled = !ui.busy,
-                        onClick = { launchScanner(ScanMode.PairBrowser) },
+                        onClick = { showPairBrowserChoiceDialog = true },
                     )
                     RowDivider()
                     SettingsRow(
@@ -638,6 +669,56 @@ internal fun SyncPage(
         )
     }
 
+    if (showPairBrowserChoiceDialog) {
+        AlertDialog(
+            onDismissRequest = { showPairBrowserChoiceDialog = false },
+            title = { Text(stringResource(R.string.feature_settings_sync_pair_browser)) },
+            text = { Text(stringResource(R.string.feature_settings_sync_pair_browser_summary)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showPairBrowserChoiceDialog = false
+                    launchScanner(ScanMode.PairBrowser)
+                }) {
+                    Text(stringResource(R.string.feature_settings_sync_pair_browser_scan))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showPairBrowserChoiceDialog = false
+                    showPastePairingLinkDialog = true
+                }) {
+                    Text(stringResource(R.string.feature_settings_sync_pair_browser_paste))
+                }
+            },
+        )
+    }
+
+    if (showPastePairingLinkDialog) {
+        PastePairingLinkDialog(
+            setup = setup,
+            busy = ui.busy,
+            onDismiss = { showPastePairingLinkDialog = false },
+            onApprove = { uri ->
+                showPastePairingLinkDialog = false
+                viewModel.approveBrowserPairing(uri)
+            },
+        )
+    }
+
+    val confirmUri = pendingConfirmPairingUri
+    if (confirmUri != null && ui.initialized) {
+        ApproveBrowserPairingDialog(
+            uri = confirmUri,
+            setup = setup,
+            busy = ui.busy,
+            onApprove = {
+                pendingConfirmPairingUri = null
+                viewModel.approveBrowserPairing(confirmUri)
+            },
+            onDismiss = { pendingConfirmPairingUri = null },
+        )
+    }
+
     val error = ui.error
     if (error != null) {
         AlertDialog(
@@ -660,20 +741,169 @@ private fun QrScannerPage(
     onBack: () -> Unit,
     onScanned: (String) -> Unit,
     onUnavailable: () -> Unit,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
 ) {
     SettingsScaffold(title, onBack) {
         Box(Modifier.fillMaxSize().navigationBarsPadding()) {
             QrScanner(onScanned = onScanned, onUnavailable = onUnavailable, modifier = Modifier.fillMaxSize())
-            Text(
-                text = hint,
-                color = Color.White,
-                fontSize = cappedSp(14f),
+            Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(24.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.Black.copy(alpha = 0.65f))
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = hint,
+                    color = Color.White,
+                    fontSize = cappedSp(14f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                )
+                if (secondaryActionLabel != null && onSecondaryAction != null) {
+                    TextButton(
+                        onClick = onSecondaryAction,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color.Black.copy(alpha = 0.72f)),
+                    ) {
+                        Text(text = secondaryActionLabel, color = Color.White)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PastePairingLinkDialog(
+    setup: SyncSetup,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onApprove: (String) -> Unit,
+) {
+    var link by rememberSaveable { mutableStateOf("") }
+    var validationError by rememberSaveable { mutableStateOf<String?>(null) }
+    val notEnabledMsg = stringResource(R.string.feature_settings_sync_pair_browser_not_enabled)
+    val invalidLinkMsg = stringResource(R.string.feature_settings_sync_pair_browser_invalid_link)
+    val wrongServerMsg = stringResource(R.string.feature_settings_sync_pair_browser_wrong_server)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.feature_settings_sync_pair_browser_paste)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = stringResource(R.string.feature_settings_sync_pair_browser_paste_hint),
+                    fontSize = cappedSp(13.5f),
+                    color = SameSameTheme.colors.textSecondary,
+                )
+                OutlinedTextField(
+                    value = link,
+                    onValueChange = {
+                        link = it
+                        validationError = null
+                    },
+                    label = { Text(stringResource(R.string.feature_settings_sync_pair_browser_link_label)) },
+                    placeholder = { Text(stringResource(R.string.feature_settings_sync_pair_browser_link_placeholder)) },
+                    singleLine = false,
+                    maxLines = 4,
+                    isError = validationError != null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val err = validationError
+                if (err != null) {
+                    Text(
+                        text = err,
+                        fontSize = cappedSp(12.5f),
+                        color = Color(0xFFB3261E),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy && link.isNotBlank(),
+                onClick = {
+                    val trimmed = link.trim()
+                    when (validateBrowserPairingLink(trimmed, setup)) {
+                        is PairingLinkValidation.Valid -> onApprove(trimmed)
+                        PairingLinkValidation.SyncNotEnabled -> validationError = notEnabledMsg
+                        is PairingLinkValidation.InvalidLink -> validationError = invalidLinkMsg
+                        is PairingLinkValidation.WrongServerOrVault -> validationError = wrongServerMsg
+                    }
+                },
+            ) {
+                Text(stringResource(R.string.feature_settings_sync_pair_browser_approve))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.feature_settings_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun ApproveBrowserPairingDialog(
+    uri: String,
+    setup: SyncSetup,
+    busy: Boolean,
+    onApprove: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val validation = remember(uri, setup) { validateBrowserPairingLink(uri, setup) }
+    when (validation) {
+        is PairingLinkValidation.Valid -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text(stringResource(R.string.feature_settings_sync_pair_browser_confirm_title)) },
+                text = {
+                    Text(
+                        stringResource(
+                            R.string.feature_settings_sync_pair_browser_confirm_message,
+                            validation.link.serverUrl,
+                            validation.link.accountId,
+                        ),
+                    )
+                },
+                confirmButton = {
+                    TextButton(enabled = !busy, onClick = onApprove) {
+                        Text(stringResource(R.string.feature_settings_sync_pair_browser_approve))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.feature_settings_cancel))
+                    }
+                },
+            )
+        }
+        PairingLinkValidation.SyncNotEnabled,
+        is PairingLinkValidation.InvalidLink,
+        is PairingLinkValidation.WrongServerOrVault,
+        -> {
+            val message = when (validation) {
+                PairingLinkValidation.SyncNotEnabled ->
+                    stringResource(R.string.feature_settings_sync_pair_browser_not_enabled)
+                is PairingLinkValidation.InvalidLink ->
+                    stringResource(R.string.feature_settings_sync_pair_browser_invalid_link)
+                is PairingLinkValidation.WrongServerOrVault ->
+                    stringResource(R.string.feature_settings_sync_pair_browser_wrong_server)
+            }
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text(stringResource(R.string.feature_settings_sync_pair_browser_confirm_title)) },
+                text = { Text(message) },
+                confirmButton = {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.feature_settings_sync_ok))
+                    }
+                },
             )
         }
     }

@@ -6,6 +6,8 @@ import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.AndroidEntryPoint
 import org.samesame.notes.core.data.repository.AppSettingsRepository
@@ -20,14 +22,20 @@ class MainActivity : FragmentActivity() {
 
     @Inject lateinit var appSettings: AppSettingsRepository
 
+    private var pendingPairingUri by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val launchTheme = ThemeModeCache.read(this)
         enableEdgeToEdge()
         applyLaunchAppearance(resolveDark(launchTheme, systemDark()))
-        // Files and text addressed to this activity (it is exported) are never imported from here: they go to the sheet that
-        // asks the user. Re-delivered from Recents (already handled) they are dropped.
-        if (IncomingIntents.isIncoming(intent)) {
+        if (savedInstanceState == null && IncomingIntents.isPairingDeepLink(intent) &&
+            (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+        ) {
+            pendingPairingUri = intent.dataString
+        } else if (IncomingIntents.isIncoming(intent)) {
+            // Files and text addressed to this activity (it is exported) are never imported from here: they go to the sheet that
+            // asks the user. Re-delivered from Recents (already handled) they are dropped.
             if (savedInstanceState == null) forwardIncoming(intent)
             finish()
             return
@@ -39,13 +47,23 @@ class MainActivity : FragmentActivity() {
             SystemBarAppearance(dark)
 
             SameSameTheme(darkTheme = dark, font = settings.font) {
-                SameSameNavDisplay()
+                SameSameNavDisplay(
+                    pendingPairingUri = pendingPairingUri,
+                    onPairingUriConsumed = { pendingPairingUri = null },
+                )
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (IncomingIntents.isPairingDeepLink(intent)) {
+            if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+                pendingPairingUri = intent.dataString
+            }
+            setIntent(intent)
+            return
+        }
         if (IncomingIntents.isIncoming(intent)) {
             forwardIncoming(intent)
             return

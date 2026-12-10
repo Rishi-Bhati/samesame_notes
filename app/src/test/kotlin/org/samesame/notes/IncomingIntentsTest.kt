@@ -27,6 +27,16 @@ class IncomingIntentsTest {
         assertThat(IncomingIntents.isIncoming(Intent())).isFalse()
     }
 
+    @Test fun `samesame pair deep links are routed to pairing confirmation instead of file import`() {
+        val pairIntent = Intent(Intent.ACTION_VIEW, Uri.parse("samesame://pair?v=1&s=https%3A%2F%2Fa&a=v1&id=ps1&pk=abc"))
+        assertThat(IncomingIntents.isPairingDeepLink(pairIntent)).isTrue()
+        assertThat(IncomingIntents.isIncoming(pairIntent)).isFalse()
+
+        val otherScheme = Intent(Intent.ACTION_VIEW, Uri.parse("https://notes.rishibhati.in/pair"))
+        assertThat(IncomingIntents.isPairingDeepLink(otherScheme)).isFalse()
+        assertThat(IncomingIntents.isIncoming(otherScheme)).isTrue()
+    }
+
     @Test fun `a forged intent for the main screen is re-addressed to the sheet that asks the user`() {
         val forged = Intent(Intent.ACTION_SEND_MULTIPLE)
             .setClassName(context.packageName, MainActivity::class.java.name)
@@ -65,7 +75,20 @@ class IncomingIntentsTest {
             }
             error("no activity $name")
         }
-        assertThat(actionsOf(".MainActivity")).containsExactly("android.intent.action.MAIN")
+        assertThat(actionsOf(".MainActivity")).containsExactly(
+            "android.intent.action.MAIN", "android.intent.action.VIEW",
+        )
+        // MainActivity's only VIEW filter is strictly the samesame://pair deep link (no file/content filters).
+        val mainActivity = (0 until activities.length)
+            .map { activities.item(it) as Element }
+            .first { it.getAttribute("android:name") == ".MainActivity" }
+        val mainData = mainActivity.getElementsByTagName("data")
+        assertThat(mainData.length).isEqualTo(1)
+        val pairData = mainData.item(0) as Element
+        assertThat(pairData.getAttribute("android:scheme")).isEqualTo("samesame")
+        assertThat(pairData.getAttribute("android:host")).isEqualTo("pair")
+        assertThat(pairData.getAttribute("android:mimeType")).isEmpty()
+
         assertThat(actionsOf(".ShareReceiveActivity")).containsAtLeast(
             "android.intent.action.SEND", "android.intent.action.SEND_MULTIPLE", "android.intent.action.VIEW",
         )
