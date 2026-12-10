@@ -1,6 +1,6 @@
 // Offline support: on install, cache every file of the build (listed in precache.json, written by
 // tools/precache.py after the production build); serve cache first, fall back to the network and cache what comes back.
-const CACHE = 'samesame-v1';
+const CACHE = 'samesame-v2';
 
 self.addEventListener('install', e => {
   e.waitUntil((async () => {

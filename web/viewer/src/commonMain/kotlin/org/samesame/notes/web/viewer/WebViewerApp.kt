@@ -1,0 +1,1275 @@
+package org.samesame.notes.web.viewer
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import org.samesame.notes.core.designsystem.component.AppPushDrawer
+import org.samesame.notes.core.designsystem.component.ChromeIconButton
+import org.samesame.notes.core.designsystem.component.rememberPushDrawerState
+import org.samesame.notes.core.designsystem.icon.AppIcons
+import org.samesame.notes.core.designsystem.theme.FolderColors
+import org.samesame.notes.core.designsystem.theme.SameSameTheme
+import org.samesame.notes.core.document.bundle.NoteBundle
+import org.samesame.notes.core.document.bundle.NoteBundleException
+import org.samesame.notes.web.library.CatalogEntry
+import org.samesame.notes.web.library.CatalogFolder
+import org.samesame.notes.web.library.LibraryCatalog
+import org.samesame.notes.web.library.LibraryFilter
+import org.samesame.notes.web.library.LibrarySort
+import org.samesame.notes.web.library.NoteLibrary
+import org.samesame.notes.web.storage.StoragePersistence
+
+/** Width of the tablet drawer (matches Android/desktop `TabletDrawerWidth`). */
+private val TabletDrawerWidth = 347.dp
+
+/** Narrowest window that docks the folders sidebar beside the notes grid. */
+private val DockedSidebarMinWindow = 1000.dp
+
+/** External file payload imported via picker, drag-and-drop, or deep link. */
+data class ImportedFile(val name: String, val bytes: ByteArray)
+
+/**
+ * Root UI for the SameSame web viewer (WEB-1), following the tablet layout and `core:designsystem`:
+ * folders drawer (overlay or docked on wide screens), notes grid/list with client-side search,
+ * `.ssnote` import (picker or drop), light/dark theme, and full-window read-only note view with real ink.
+ */
+@Composable
+fun WebViewerApp(
+    library: NoteLibrary,
+    onPickFiles: suspend () -> List<ImportedFile>,
+    onLoadSample: suspend () -> ImportedFile?,
+    incomingFiles: List<ImportedFile> = emptyList(),
+    onConsumeIncoming: () -> Unit = {},
+    isDraggingFiles: Boolean = false,
+    initialOpenNoteId: String? = null,
+    onNoteOpened: (name: String, elapsedMs: Double) -> Unit = { _, _ -> },
+    nowMs: () -> Double = { 0.0 },
+) {
+    val systemDark = isSystemInDarkTheme()
+    var darkTheme by remember { mutableStateOf(systemDark) }
+    var filter by remember { mutableStateOf<LibraryFilter>(LibraryFilter.All) }
+    var sort by remember { mutableStateOf(LibrarySort.ModifiedNewest) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
+    var gridView by remember { mutableStateOf(true) }
+    var sidebarPinned by remember { mutableStateOf(true) }
+    var openBundle by remember { mutableStateOf<Pair<CatalogEntry, NoteBundle>?>(null) }
+    var statusBanner by remember { mutableStateOf<String?>(null) }
+    var loadingNote by remember { mutableStateOf(false) }
+
+    val catalog by library.catalog.collectAsState()
+    val persistence by library.persistence.collectAsState()
+    val scope = rememberCoroutineScope()
+    val drawerState = rememberPushDrawerState()
+
+    fun openEntry(entry: CatalogEntry) {
+        if (entry.locked) {
+            statusBanner = "${entry.title}: locked notes cannot be decrypted in the web viewer yet."
+            return
+        }
+        scope.launch {
+            loadingNote = true
+            val started = nowMs()
+            try {
+                val bundle = library.openNote(entry.id)
+                openBundle = entry to bundle
+                statusBanner = null
+                onNoteOpened(entry.sourceFileName ?: entry.title, nowMs() - started)
+            } catch (e: NoteBundleException) {
+                statusBanner = "${entry.title}: ${e.message}"
+            } catch (e: Exception) {
+                statusBanner = "${entry.title}: ${e::class.simpleName}: ${e.message}"
+            } finally {
+                loadingNote = false
+            }
+        }
+    }
+
+    fun importFiles(files: List<ImportedFile>, openSingle: Boolean = true) {
+        if (files.isEmpty()) return
+        scope.launch {
+            val activeFolderId = (filter as? LibraryFilter.Folder)?.folderId
+            val imported = ArrayList<CatalogEntry>()
+            val errors = ArrayList<String>()
+            for (f in files) {
+                try {
+                    imported += library.importBundle(f.bytes, fileName = f.name, folderId = activeFolderId)
+                } catch (e: NoteBundleException) {
+                    errors += "${f.name}: ${e.message}"
+                } catch (e: Exception) {
+                    errors += "${f.name}: ${e::class.simpleName}: ${e.message}"
+                }
+            }
+            if (errors.isNotEmpty()) {
+                statusBanner = errors.joinToString(" · ")
+            } else if (imported.size > 1) {
+                statusBanner = "Imported ${imported.size} notes"
+            } else {
+                statusBanner = null
+            }
+            if (openSingle && imported.size == 1 && !imported.first().locked) {
+                openEntry(imported.first())
+            }
+        }
+    }
+
+    LaunchedEffect(incomingFiles) {
+        if (incomingFiles.isNotEmpty()) {
+            val batch = incomingFiles.toList()
+            onConsumeIncoming()
+            importFiles(batch, openSingle = true)
+        }
+    }
+
+    LaunchedEffect(initialOpenNoteId, catalog.notes) {
+        if (initialOpenNoteId != null && openBundle == null) {
+            val match = catalog.notes.firstOrNull { it.id == initialOpenNoteId }
+            if (match != null) openEntry(match)
+        }
+    }
+
+    SameSameTheme(darkTheme = darkTheme) {
+        val colors = SameSameTheme.colors
+        val displayedNotes = remember(catalog, searchQuery, filter, sort) {
+            library.query(search = searchQuery, filter = filter, sort = sort)
+        }
+
+        BoxWithConstraints(Modifier.fillMaxSize().background(colors.background)) {
+            val wide = maxWidth >= DockedSidebarMinWindow
+            val docked = wide && sidebarPinned && openBundle == null
+
+            Row(Modifier.fillMaxSize()) {
+                if (docked) {
+                    WebSidebar(
+                        catalog = catalog,
+                        filter = filter,
+                        persistence = persistence,
+                        pinned = sidebarPinned,
+                        showPin = true,
+                        onPickFilter = { filter = it; searching = false; searchQuery = "" },
+                        onTogglePin = { sidebarPinned = !sidebarPinned },
+                        onCreateFolder = { name, color -> scope.launch { library.createFolder(name, color) } },
+                        onDeleteFolder = { fid ->
+                            scope.launch {
+                                library.deleteFolder(fid)
+                                if ((filter as? LibraryFilter.Folder)?.folderId == fid) filter = LibraryFilter.All
+                            }
+                        },
+                        modifier = Modifier.width(TabletDrawerWidth).fillMaxHeight(),
+                    )
+                }
+
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    val active = openBundle
+                    if (active != null) {
+                        val latestEntry = catalog.notes.firstOrNull { it.id == active.first.id } ?: active.first
+                        ReadOnlyNoteScreen(
+                            entry = latestEntry,
+                            bundle = active.second,
+                            darkTheme = darkTheme,
+                            onBack = { openBundle = null },
+                            onToggleDark = { darkTheme = !darkTheme },
+                            onToggleFavourite = { scope.launch { library.toggleFavourite(latestEntry.id) } },
+                        )
+                    } else {
+                        AppPushDrawer(
+                            state = drawerState,
+                            drawerWidth = TabletDrawerWidth,
+                            gesturesEnabled = false,
+                            drawerContent = {
+                                WebSidebar(
+                                    catalog = catalog,
+                                    filter = filter,
+                                    persistence = persistence,
+                                    pinned = sidebarPinned,
+                                    showPin = wide,
+                                    onPickFilter = {
+                                        filter = it
+                                        searching = false
+                                        searchQuery = ""
+                                        scope.launch { drawerState.close() }
+                                    },
+                                    onTogglePin = {
+                                        sidebarPinned = !sidebarPinned
+                                        scope.launch { drawerState.close() }
+                                    },
+                                    onCreateFolder = { name, color -> scope.launch { library.createFolder(name, color) } },
+                                    onDeleteFolder = { fid ->
+                                        scope.launch {
+                                            library.deleteFolder(fid)
+                                            if ((filter as? LibraryFilter.Folder)?.folderId == fid) filter = LibraryFilter.All
+                                        }
+                                    },
+                                    modifier = Modifier.width(TabletDrawerWidth).fillMaxHeight(),
+                                )
+                            },
+                        ) {
+                            NotesListScreen(
+                                catalog = catalog,
+                                notes = displayedNotes,
+                                filter = filter,
+                                sort = sort,
+                                searchQuery = searchQuery,
+                                searching = searching,
+                                gridView = gridView,
+                                darkTheme = darkTheme,
+                                showMenuButton = !docked,
+                                statusBanner = statusBanner,
+                                loadingNote = loadingNote,
+                                onDismissBanner = { statusBanner = null },
+                                onOpenMenu = {
+                                    if (wide) sidebarPinned = true
+                                    else scope.launch { drawerState.open() }
+                                },
+                                onToggleSearch = {
+                                    searching = !searching
+                                    if (!searching) searchQuery = ""
+                                },
+                                onSearchQueryChange = { searchQuery = it },
+                                onSortChange = { sort = it },
+                                onToggleViewMode = { gridView = !gridView },
+                                onToggleDark = { darkTheme = !darkTheme },
+                                onImportClick = {
+                                    scope.launch { importFiles(onPickFiles(), openSingle = true) }
+                                },
+                                onOpenSample = {
+                                    scope.launch {
+                                        val sample = onLoadSample()
+                                        if (sample != null) importFiles(listOf(sample), openSingle = true)
+                                        else statusBanner = "Could not load sample.ssnote"
+                                    }
+                                },
+                                onOpenNote = ::openEntry,
+                                onToggleFavourite = { id -> scope.launch { library.toggleFavourite(id) } },
+                                onMoveNote = { id, fid -> scope.launch { library.moveNote(id, fid) } },
+                                onDeleteNote = { id -> scope.launch { library.deleteNote(id) } },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (isDraggingFiles) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(colors.scrim.copy(alpha = 0.65f))
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = colors.card,
+                        modifier = Modifier.border(2.dp, colors.accent, RoundedCornerShape(24.dp)),
+                    ) {
+                        Column(
+                            Modifier.padding(horizontal = 40.dp, vertical = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(AppIcons.SaveAlt, contentDescription = null, modifier = Modifier.size(40.dp), tint = colors.accent)
+                            Text("Drop .ssnote files to import", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                            Text("Notes are stored locally in your browser", fontSize = 14.sp, color = colors.textSecondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebSidebar(
+    catalog: LibraryCatalog,
+    filter: LibraryFilter,
+    persistence: StoragePersistence,
+    pinned: Boolean,
+    showPin: Boolean,
+    onPickFilter: (LibraryFilter) -> Unit,
+    onTogglePin: () -> Unit,
+    onCreateFolder: (String, Long) -> Unit,
+    onDeleteFolder: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SameSameTheme.colors
+    var addingFolder by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var selectedColorIndex by remember { mutableIntStateOf(0) }
+    val favCount = catalog.notes.count { it.favourite }
+    val lockedCount = catalog.notes.count { it.locked }
+
+    Surface(
+        modifier = modifier,
+        color = colors.card,
+        shape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
+    ) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp, vertical = 16.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "SameSame",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                if (showPin) {
+                    Text(
+                        text = if (pinned) "Unpin" else "Pin",
+                        fontSize = 12.sp,
+                        color = colors.accent,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onTogglePin)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            SidebarRow(
+                icon = AppIcons.Notes,
+                label = "All notes",
+                count = catalog.notes.size,
+                selected = filter is LibraryFilter.All,
+                onClick = { onPickFilter(LibraryFilter.All) },
+            )
+            if (favCount > 0 || filter is LibraryFilter.Favourites) {
+                SidebarRow(
+                    icon = AppIcons.StarFilled,
+                    label = "Favourites",
+                    count = favCount,
+                    selected = filter is LibraryFilter.Favourites,
+                    onClick = { onPickFilter(LibraryFilter.Favourites) },
+                )
+            }
+            if (lockedCount > 0 || filter is LibraryFilter.Locked) {
+                SidebarRow(
+                    icon = AppIcons.Lock,
+                    label = "Locked notes",
+                    count = lockedCount,
+                    selected = filter is LibraryFilter.Locked,
+                    onClick = { onPickFilter(LibraryFilter.Locked) },
+                )
+            }
+
+            DottedDivider(Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 8.dp))
+
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(AppIcons.Folder, contentDescription = null, modifier = Modifier.size(20.dp), tint = colors.textSecondary)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "Folders",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.textSecondary,
+                    modifier = Modifier.weight(1f),
+                )
+                ChromeIconButton(
+                    icon = if (addingFolder) AppIcons.Close else AppIcons.Add,
+                    contentDescription = "New folder",
+                    onClick = { addingFolder = !addingFolder },
+                    tint = colors.textPrimary,
+                )
+            }
+
+            if (addingFolder) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.elevated)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = newFolderName,
+                        onValueChange = { newFolderName = it },
+                        placeholder = { Text("Folder name", fontSize = 13.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        FolderColors.take(6).forEachIndexed { idx, color ->
+                            Box(
+                                Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(color)
+                                    .then(if (idx == selectedColorIndex) Modifier.border(2.dp, colors.textPrimary, CircleShape) else Modifier)
+                                    .clickable { selectedColorIndex = idx },
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Button(
+                            onClick = {
+                                val trimmed = newFolderName.trim()
+                                if (trimmed.isNotEmpty()) {
+                                    val c = FolderColors.getOrElse(selectedColorIndex) { FolderColors.first() }
+                                    onCreateFolder(trimmed, c.value.toLong() ushr 32)
+                                    newFolderName = ""
+                                    addingFolder = false
+                                }
+                            },
+                            enabled = newFolderName.isNotBlank(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(12.dp),
+                        ) { Text("Add", fontSize = 12.sp) }
+                    }
+                }
+            }
+
+            for (folder in catalog.folders) {
+                val count = catalog.notes.count { it.folderId == folder.id }
+                val active = (filter as? LibraryFilter.Folder)?.folderId == folder.id
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (active) colors.pill else Color.Transparent)
+                        .clickable { onPickFilter(LibraryFilter.Folder(folder.id)) }
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(Color(folder.colorArgb)))
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = folder.name,
+                        fontSize = 16.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(count.toString(), fontSize = 13.sp, color = colors.textSecondary)
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        imageVector = AppIcons.Trash,
+                        contentDescription = "Delete folder",
+                        tint = colors.textSecondary.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .clickable { onDeleteFolder(folder.id) }
+                            .padding(5.dp),
+                    )
+                }
+            }
+
+            Spacer(Modifier.weight(1f, fill = true))
+            Spacer(Modifier.height(16.dp))
+
+            val storageLabel = when {
+                persistence.persisted -> "OPFS storage · persistent"
+                persistence.supported -> "OPFS storage · local"
+                else -> "Session memory only"
+            }
+            Text(
+                text = storageLabel,
+                fontSize = 11.sp,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SidebarRow(
+    icon: ImageVector,
+    label: String,
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = SameSameTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) colors.pill else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp), tint = if (selected) colors.accent else colors.textSecondary)
+        Spacer(Modifier.width(14.dp))
+        Text(
+            text = label,
+            fontSize = 17.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = colors.textPrimary,
+            modifier = Modifier.weight(1f),
+        )
+        Text(count.toString(), fontSize = 14.sp, color = colors.textSecondary)
+    }
+}
+
+@Composable
+private fun DottedDivider(modifier: Modifier = Modifier) {
+    val color = SameSameTheme.colors.divider
+    Canvas(modifier.height(1.dp)) {
+        drawLine(
+            color = color,
+            start = Offset(0f, 0f),
+            end = Offset(size.width, 0f),
+            strokeWidth = 2f,
+            cap = StrokeCap.Round,
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 8f), 0f),
+        )
+    }
+}
+
+@Composable
+private fun NotesListScreen(
+    catalog: LibraryCatalog,
+    notes: List<CatalogEntry>,
+    filter: LibraryFilter,
+    sort: LibrarySort,
+    searchQuery: String,
+    searching: Boolean,
+    gridView: Boolean,
+    darkTheme: Boolean,
+    showMenuButton: Boolean,
+    statusBanner: String?,
+    loadingNote: Boolean,
+    onDismissBanner: () -> Unit,
+    onOpenMenu: () -> Unit,
+    onToggleSearch: () -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onSortChange: (LibrarySort) -> Unit,
+    onToggleViewMode: () -> Unit,
+    onToggleDark: () -> Unit,
+    onImportClick: () -> Unit,
+    onOpenSample: () -> Unit,
+    onOpenNote: (CatalogEntry) -> Unit,
+    onToggleFavourite: (String) -> Unit,
+    onMoveNote: (String, String?) -> Unit,
+    onDeleteNote: (String) -> Unit,
+) {
+    val colors = SameSameTheme.colors
+    var sortMenuOpen by remember { mutableStateOf(false) }
+
+    val heading = when (filter) {
+        LibraryFilter.All -> "All notes"
+        LibraryFilter.Favourites -> "Favourites"
+        LibraryFilter.Locked -> "Locked notes"
+        is LibraryFilter.Folder -> catalog.folders.firstOrNull { it.id == filter.folderId }?.name ?: "Folder"
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        // Top toolbar matching tablet layout
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (showMenuButton) {
+                ChromeIconButton(
+                    icon = AppIcons.Menu,
+                    contentDescription = "Folders",
+                    onClick = onOpenMenu,
+                    tint = colors.textPrimary,
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Button(
+                onClick = onImportClick,
+                colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                shape = RoundedCornerShape(20.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Icon(AppIcons.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Import .ssnote", fontSize = 13.sp)
+            }
+            ChromeIconButton(
+                icon = if (searching) AppIcons.Close else AppIcons.Search,
+                contentDescription = "Search",
+                onClick = onToggleSearch,
+                tint = colors.textPrimary,
+            )
+            ChromeIconButton(
+                icon = if (gridView) AppIcons.ViewAgenda else AppIcons.ViewModule,
+                contentDescription = "Switch view",
+                onClick = onToggleViewMode,
+                tint = colors.textPrimary,
+            )
+            OutlinedButton(
+                onClick = onToggleDark,
+                shape = RoundedCornerShape(18.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(if (darkTheme) "Light" else "Dark", fontSize = 12.sp, color = colors.textPrimary)
+            }
+        }
+
+        // Big tablet header with note count
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(heading, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = if (notes.size == 1) "1 note" else "${notes.size} notes",
+                fontSize = 14.sp,
+                color = colors.textSecondary,
+            )
+        }
+
+        if (searching) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchQueryChange,
+                placeholder = { Text("Search title, text, or folder…") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(18.dp),
+            )
+        }
+
+        // Sort row
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (loadingNote) {
+                Text("Opening note…", fontSize = 13.sp, color = colors.accent)
+            }
+            Spacer(Modifier.weight(1f))
+            Box {
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { sortMenuOpen = true }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(AppIcons.Sort, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.textSecondary)
+                    Text(sort.label(), fontSize = 13.sp, color = colors.textSecondary)
+                }
+                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                    for (option in LibrarySort.entries) {
+                        DropdownMenuItem(
+                            text = { Text(option.label()) },
+                            onClick = { onSortChange(option); sortMenuOpen = false },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (statusBanner != null) {
+            Surface(
+                color = colors.elevated,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(statusBanner, fontSize = 13.sp, color = colors.textPrimary, modifier = Modifier.weight(1f))
+                    Text(
+                        "Dismiss",
+                        fontSize = 12.sp,
+                        color = colors.accent,
+                        modifier = Modifier.clickable(onClick = onDismissBanner).padding(start = 12.dp),
+                    )
+                }
+            }
+        }
+
+        if (notes.isEmpty()) {
+            Column(
+                Modifier.fillMaxSize().padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = if (searchQuery.isNotBlank()) "No matching notes" else "No notes yet",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = if (searchQuery.isNotBlank()) {
+                        "Try a different search term or switch folders."
+                    } else {
+                        "Import .ssnote files or drop them anywhere on this window. Notes stay stored locally in OPFS."
+                    },
+                    fontSize = 14.sp,
+                    color = colors.textSecondary,
+                )
+                if (searchQuery.isBlank()) {
+                    Row(Modifier.padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(
+                            onClick = onOpenSample,
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                            shape = RoundedCornerShape(20.dp),
+                        ) { Text("Open sample note", fontSize = 13.sp) }
+                        OutlinedButton(onClick = onImportClick, shape = RoundedCornerShape(20.dp)) {
+                            Text("Import .ssnote", fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        } else if (gridView) {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 210.dp),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                items(notes, key = { it.id }) { entry ->
+                    NoteGridCard(
+                        entry = entry,
+                        folders = catalog.folders,
+                        onOpen = { onOpenNote(entry) },
+                        onToggleFavourite = { onToggleFavourite(entry.id) },
+                        onMoveNote = { fid -> onMoveNote(entry.id, fid) },
+                        onDelete = { onDeleteNote(entry.id) },
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                items(notes, key = { it.id }) { entry ->
+                    NoteListRow(
+                        entry = entry,
+                        folders = catalog.folders,
+                        onOpen = { onOpenNote(entry) },
+                        onToggleFavourite = { onToggleFavourite(entry.id) },
+                        onMoveNote = { fid -> onMoveNote(entry.id, fid) },
+                        onDelete = { onDeleteNote(entry.id) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoteGridCard(
+    entry: CatalogEntry,
+    folders: List<CatalogFolder>,
+    onOpen: () -> Unit,
+    onToggleFavourite: () -> Unit,
+    onMoveNote: (String?) -> Unit,
+    onDelete: () -> Unit,
+) {
+    val colors = SameSameTheme.colors
+    var menuOpen by remember { mutableStateOf(false) }
+    val folder = folders.firstOrNull { it.id == entry.folderId }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.card,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, colors.divider, RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onOpen),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = entry.title,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = if (entry.favourite) AppIcons.StarFilled else AppIcons.Star,
+                    contentDescription = "Favourite",
+                    tint = if (entry.favourite) Color(0xFFE5A100) else colors.textSecondary,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onToggleFavourite)
+                        .padding(4.dp),
+                )
+                Box {
+                    Icon(
+                        imageVector = AppIcons.More,
+                        contentDescription = "Note actions",
+                        tint = colors.textSecondary,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .clickable { menuOpen = true }
+                            .padding(4.dp),
+                    )
+                    NoteActionMenu(
+                        expanded = menuOpen,
+                        folders = folders,
+                        currentFolderId = entry.folderId,
+                        onDismiss = { menuOpen = false },
+                        onMove = onMoveNote,
+                        onDelete = onDelete,
+                    )
+                }
+            }
+
+            if (entry.previewText.isNotBlank()) {
+                Text(
+                    text = entry.previewText,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = colors.textSecondary,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.height(72.dp),
+                )
+            } else {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(72.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.elevated),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = when {
+                            entry.locked -> "Locked note"
+                            entry.hasInk -> "Handwritten note"
+                            entry.hasPdf -> "PDF note"
+                            else -> "Empty page"
+                        },
+                        fontSize = 12.sp,
+                        color = colors.textSecondary,
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                MetaChip("${entry.pageCount}p")
+                if (entry.hasInk) MetaChip("Ink")
+                if (entry.hasMedia) MetaChip("Media")
+                if (entry.hasPdf) MetaChip("PDF")
+                if (entry.locked) MetaChip("Locked")
+                if (folder != null) {
+                    Spacer(Modifier.weight(1f))
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(Color(folder.colorArgb)))
+                    Text(folder.name, fontSize = 11.sp, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoteListRow(
+    entry: CatalogEntry,
+    folders: List<CatalogFolder>,
+    onOpen: () -> Unit,
+    onToggleFavourite: () -> Unit,
+    onMoveNote: (String?) -> Unit,
+    onDelete: () -> Unit,
+) {
+    val colors = SameSameTheme.colors
+    var menuOpen by remember { mutableStateOf(false) }
+    val folder = folders.firstOrNull { it.id == entry.folderId }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.card,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, colors.divider, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onOpen),
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(entry.title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (folder != null) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(Color(folder.colorArgb)))
+                        Text(folder.name, fontSize = 12.sp, color = colors.textSecondary)
+                    }
+                }
+                if (entry.previewText.isNotBlank()) {
+                    Text(entry.previewText, fontSize = 13.sp, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MetaChip("${entry.pageCount}p")
+                    if (entry.hasInk) MetaChip("Ink")
+                    if (entry.hasMedia) MetaChip("Media")
+                    if (entry.hasPdf) MetaChip("PDF")
+                    if (entry.locked) MetaChip("Locked")
+                }
+            }
+            Icon(
+                imageVector = if (entry.favourite) AppIcons.StarFilled else AppIcons.Star,
+                contentDescription = "Favourite",
+                tint = if (entry.favourite) Color(0xFFE5A100) else colors.textSecondary,
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onToggleFavourite)
+                    .padding(6.dp),
+            )
+            Box {
+                Icon(
+                    imageVector = AppIcons.More,
+                    contentDescription = "Actions",
+                    tint = colors.textSecondary,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .clickable { menuOpen = true }
+                        .padding(6.dp),
+                )
+                NoteActionMenu(
+                    expanded = menuOpen,
+                    folders = folders,
+                    currentFolderId = entry.folderId,
+                    onDismiss = { menuOpen = false },
+                    onMove = onMoveNote,
+                    onDelete = onDelete,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoteActionMenu(
+    expanded: Boolean,
+    folders: List<CatalogFolder>,
+    currentFolderId: String?,
+    onDismiss: () -> Unit,
+    onMove: (String?) -> Unit,
+    onDelete: () -> Unit,
+) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        if (currentFolderId != null) {
+            DropdownMenuItem(text = { Text("Move to All notes") }, onClick = { onMove(null); onDismiss() })
+        }
+        for (f in folders) {
+            if (f.id != currentFolderId) {
+                DropdownMenuItem(text = { Text("Move to ${f.name}") }, onClick = { onMove(f.id); onDismiss() })
+            }
+        }
+        DropdownMenuItem(text = { Text("Delete note") }, onClick = { onDelete(); onDismiss() })
+    }
+}
+
+@Composable
+private fun MetaChip(label: String) {
+    val colors = SameSameTheme.colors
+    Text(
+        text = label,
+        fontSize = 11.sp,
+        color = colors.textSecondary,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(colors.pill)
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+    )
+}
+
+@Composable
+private fun ReadOnlyNoteScreen(
+    entry: CatalogEntry,
+    bundle: NoteBundle,
+    darkTheme: Boolean,
+    onBack: () -> Unit,
+    onToggleDark: () -> Unit,
+    onToggleFavourite: () -> Unit,
+) {
+    val colors = SameSameTheme.colors
+    var zoom by remember(bundle.noteId) { mutableFloatStateOf(1f) }
+    var selectedPage by remember(bundle.noteId) { mutableIntStateOf(-1) } // -1 = all pages vertical scroll
+    val pages = bundle.document.pages
+    val bodyText = bundle.document.body.text.replace('\uFFFC', ' ').trim()
+    val markdownText = bundle.document.markdown?.content?.trim().orEmpty()
+
+    val mediaImages = remember(bundle.noteId) {
+        bundle.media.entries.mapNotNull { (k, bytes) ->
+            decodeImageBitmap(bytes)?.let { k to it }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(colors.background)) {
+        // Full-window note top bar
+        Surface(color = colors.card, shadowElevation = 1.dp) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ChromeIconButton(
+                    icon = AppIcons.Back,
+                    contentDescription = "Back",
+                    onClick = onBack,
+                    tint = colors.textPrimary,
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = bundle.document.title.ifBlank { entry.title },
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = if (pages.size == 1) "1 page · Read-only" else "${pages.size} pages · Read-only",
+                        fontSize = 12.sp,
+                        color = colors.textSecondary,
+                    )
+                }
+                ChromeIconButton(
+                    icon = AppIcons.Remove,
+                    contentDescription = "Zoom out",
+                    onClick = { zoom = (zoom - 0.15f).coerceAtLeast(0.5f) },
+                    tint = colors.textPrimary,
+                )
+                Text(
+                    text = "${(zoom * 100).toInt()}%",
+                    fontSize = 12.sp,
+                    color = colors.textSecondary,
+                    modifier = Modifier.clickable { zoom = 1f }.padding(horizontal = 4.dp),
+                )
+                ChromeIconButton(
+                    icon = AppIcons.Add,
+                    contentDescription = "Zoom in",
+                    onClick = { zoom = (zoom + 0.15f).coerceAtMost(2.5f) },
+                    tint = colors.textPrimary,
+                )
+                ChromeIconButton(
+                    icon = if (entry.favourite) AppIcons.StarFilled else AppIcons.Star,
+                    contentDescription = "Favourite",
+                    onClick = onToggleFavourite,
+                    tint = if (entry.favourite) Color(0xFFE5A100) else colors.textPrimary,
+                )
+                OutlinedButton(
+                    onClick = onToggleDark,
+                    shape = RoundedCornerShape(18.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Text(if (darkTheme) "Light" else "Dark", fontSize = 12.sp, color = colors.textPrimary)
+                }
+            }
+        }
+
+        if (pages.size > 1) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(colors.card.copy(alpha = 0.7f))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PageChip("All (${pages.size})", selected = selectedPage == -1) { selectedPage = -1 }
+                pages.forEachIndexed { idx, _ ->
+                    PageChip("Page ${idx + 1}", selected = selectedPage == idx) { selectedPage = idx }
+                }
+            }
+        }
+
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            val contentMaxWidth = (860f * zoom).dp
+
+            if (markdownText.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.card,
+                    modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth(),
+                ) {
+                    Text(
+                        text = markdownText,
+                        fontSize = 15.sp,
+                        lineHeight = 22.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = colors.textPrimary,
+                        modifier = Modifier.padding(20.dp),
+                    )
+                }
+            }
+
+            if (bodyText.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.card,
+                    modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth(),
+                ) {
+                    Text(
+                        text = bodyText,
+                        fontSize = 16.sp,
+                        lineHeight = 24.sp,
+                        color = colors.textPrimary,
+                        modifier = Modifier.padding(20.dp),
+                    )
+                }
+            }
+
+            val visiblePages = if (selectedPage in pages.indices) {
+                listOf(selectedPage to pages[selectedPage])
+            } else {
+                pages.mapIndexed { idx, p -> idx to p }
+            }
+
+            for ((idx, page) in visiblePages) {
+                NotePageView(
+                    bundle = bundle,
+                    page = page,
+                    pageIndex = idx,
+                    darkTheme = darkTheme,
+                    modifier = Modifier.widthIn(max = contentMaxWidth),
+                )
+            }
+
+            if (mediaImages.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.card,
+                    modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("Attachments (${mediaImages.size})", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            for ((name, bmp) in mediaImages) {
+                                Image(
+                                    bitmap = bmp,
+                                    contentDescription = name,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .height(160.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .border(1.dp, colors.divider, RoundedCornerShape(10.dp)),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PageChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = SameSameTheme.colors
+    Text(
+        text = label,
+        fontSize = 12.sp,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        color = if (selected) Color.White else colors.textPrimary,
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (selected) colors.accent else colors.pill)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    )
+}
+
+private fun LibrarySort.label(): String = when (this) {
+    LibrarySort.ModifiedNewest -> "Newest first"
+    LibrarySort.ModifiedOldest -> "Oldest first"
+    LibrarySort.TitleAsc -> "Title A–Z"
+    LibrarySort.TitleDesc -> "Title Z–A"
+}

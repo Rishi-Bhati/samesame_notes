@@ -2,59 +2,69 @@
 
 package org.samesame.notes.web.app
 
+import kotlinx.coroutines.await
+import org.samesame.notes.web.viewer.ImportedFile
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.JsAny
+import kotlin.js.JsString
 import kotlin.js.Promise
-import kotlinx.coroutines.await
 
 /**
- * The browser bits the skeleton needs: fetching the bundled sample note and opening a `.ssnote` from the user. Later
- * work packages replace this with the real storage layer (OPFS + the cloud client); the spike kept the same functions
- * for the Electron bridge (`window.samesameNative.openFile()`), which is why the first branch is here already.
+ * Browser I/O bridge for the web composition root: picking `.ssnote` files (single or multi-select),
+ * receiving drag-and-drop files from `index.html`, fetching bundled assets (`sample.ssnote`), and automation hooks.
  */
-fun lastFileName(): String = js("window.samesameLastFile || ''")
+private fun jsPickFiles(): Promise<JsAny?> = js(
+    """(async () => {
+      if (window.samesameNative) {
+        const r = await window.samesameNative.openFile();
+        if (!r) return [];
+        window.samesameLastFile = r.name;
+        return [{ name: r.name, bytes: new Int8Array(r.bytes) }];
+      }
+      if (window.samesameIncoming) {
+        const b = window.samesameIncoming;
+        window.samesameIncoming = null;
+        return [{ name: window.samesameLastFile || 'note.ssnote', bytes: b }];
+      }
+      const input = document.getElementById('note-file');
+      if (input) {
+        return await new Promise(resolve => {
+          let settled = false;
+          const finish = (list) => {
+            if (settled) return;
+            settled = true;
+            input.removeEventListener('change', onChange);
+            window.removeEventListener('focus', onFocus);
+            resolve(list);
+          };
+          const onChange = async () => {
+            const files = input.files ? Array.from(input.files) : [];
+            const out = [];
+            for (const f of files) {
+              out.push({ name: f.name, bytes: new Int8Array(await f.arrayBuffer()) });
+            }
+            window.samesameIncoming = null;
+            input.value = '';
+            finish(out);
+          };
+          const onFocus = () => {
+            setTimeout(() => {
+              if (!settled && (!input.files || input.files.length === 0)) finish([]);
+            }, 400);
+          };
+          input.addEventListener('change', onChange);
+          window.addEventListener('focus', onFocus);
+          input.click();
+        });
+      }
+      return [];
+    })()""",
+)
 
-private fun jsOpenFile(): Promise<JsAny?> = js("""
-  (async () => {
-    if (window.samesameNative) {
-      const r = await window.samesameNative.openFile();
-      if (!r) return null;
-      window.samesameLastFile = r.name;
-      return new Int8Array(r.bytes);
-    }
-    const buffered = (() => { const b = window.samesameIncoming; window.samesameIncoming = null; return b; })();
-    if (buffered) return buffered;
-    const input = document.getElementById('note-file');
-    if (input) {
-      // Await the picker: the change listener in index.html also buffers the bytes for the next call.
-      return await new Promise(resolve => {
-        const done = async () => {
-          input.removeEventListener('change', done);
-          const b = (() => { const x = window.samesameIncoming; window.samesameIncoming = null; return x; })();
-          if (b) return resolve(b);
-          const f = input.files[0];
-          if (!f) return resolve(null);
-          window.samesameLastFile = f.name;
-          resolve(new Int8Array(await f.arrayBuffer()));
-        };
-        input.addEventListener('change', done);
-        input.click();
-      });
-    }
-    if (window.showOpenFilePicker) {
-      try {
-        const [h] = await window.showOpenFilePicker({ types: [{ description: 'SameSame note', accept: { 'application/zip': ['.ssnote'] } }] });
-        const f = await h.getFile();
-        window.samesameLastFile = f.name;
-        return new Int8Array(await f.arrayBuffer());
-      } catch (e) { return null; }
-    }
-    return null;
-  })()
-""")
-
+private fun listLength(a: JsAny): Int = js("a.length")
+private fun itemName(a: JsAny, i: Int): JsString = js("String(a[i].name || '')")
+private fun itemBytes(a: JsAny, i: Int): JsAny = js("a[i].bytes")
 private fun int8Length(a: JsAny): Int = js("a.length")
-
 private fun int8At(a: JsAny, i: Int): Byte = js("a[i]")
 
 private fun toByteArray(a: JsAny): ByteArray {
@@ -62,28 +72,66 @@ private fun toByteArray(a: JsAny): ByteArray {
     return ByteArray(n) { int8At(a, it) }
 }
 
-/** Opens a note file, or null when the user cancels. */
-suspend fun openFileBytes(): ByteArray? =
-    jsOpenFile().await<JsAny?>()?.let { toByteArray(it) }
+private fun toImportedFiles(arr: JsAny?): List<ImportedFile> {
+    if (arr == null) return emptyList()
+    val count = listLength(arr)
+    return List(count) { i ->
+        ImportedFile(
+            name = itemName(arr, i).toString().ifBlank { "note.ssnote" },
+            bytes = toByteArray(itemBytes(arr, i)),
+        )
+    }
+}
 
-private fun jsFetch(url: String): Promise<JsAny?> = js("""
-  (async () => {
-    const r = await fetch(url, { cache: 'no-store' });
-    if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + url);
-    return new Int8Array(await r.arrayBuffer());
-  })()
-""")
+/** Opens the browser file picker for one or more `.ssnote` files. */
+suspend fun pickNoteFiles(): List<ImportedFile> = toImportedFiles(jsPickFiles().await<JsAny?>())
 
-/** Fetches a file next to index.html (the bundled sample note). */
+private fun jsDrainDropped(): JsAny = js(
+    """(() => {
+      const q = window.samesameDropQueue || [];
+      window.samesameDropQueue = [];
+      return q;
+    })()""",
+)
+
+/** Drains any files dropped onto the browser window since the last check. */
+fun drainDroppedFiles(): List<ImportedFile> = toImportedFiles(jsDrainDropped())
+
+/** True while files are currently being dragged over the browser window. */
+fun isWindowDragging(): Boolean = js("!!window.samesameDragging")
+
+/** Subscribes to drag/drop window events; returns an unsubscribe callback. */
+fun subscribeDropEvents(onDropped: () -> Unit, onDragChange: () -> Unit): () -> Unit {
+    jsAddEventListener("samesame-files-dropped", onDropped)
+    jsAddEventListener("samesame-drag-state", onDragChange)
+    return {
+        jsRemoveEventListener("samesame-files-dropped", onDropped)
+        jsRemoveEventListener("samesame-drag-state", onDragChange)
+    }
+}
+
+private fun jsAddEventListener(name: String, cb: () -> Unit): Unit = js("window.addEventListener(name, cb)")
+private fun jsRemoveEventListener(name: String, cb: () -> Unit): Unit = js("window.removeEventListener(name, cb)")
+
+private fun jsFetch(url: String): Promise<JsAny?> = js(
+    """(async () => {
+      const r = await fetch(url, { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + url);
+      return new Int8Array(await r.arrayBuffer());
+    })()""",
+)
+
+/** Fetches a file next to `index.html` (e.g. `sample.ssnote`). */
 suspend fun fetchBytes(url: String): ByteArray = toByteArray(jsFetch(url).await<JsAny?>()!!)
 
-/** `?open=<url>` loads that note at startup: a demo/deep link and how the build is smoke-tested headlessly. */
+/** `?open=<url>` imports and opens that note at startup (demo/deep link and headless smoke tests). */
 fun startupNoteUrl(): String = js("new URLSearchParams(location.search).get('open') || ''")
 
-/** For automation (the perf/regression scripts read `window.samesame`). */
+/** Automation hook read by perf/smoke scripts (`window.samesame`). */
 fun publishText(key: String, value: String): Unit = js("(window.samesame = window.samesame || {})[key] = value")
 
 fun nowMs(): Double = js("performance.now()")
 
-/** Registered by the Electron shell, absent in a browser. */
-fun isDesktopShell(): Boolean = js("!!(window.samesameNative)")
+fun epochMs(): Long = jsEpochMs().toLong()
+
+private fun jsEpochMs(): Double = js("Date.now()")
