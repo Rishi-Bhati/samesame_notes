@@ -92,15 +92,16 @@ fun AppEndPage(
     val close: () -> Unit = remember(state, scope) { { scope.launch { state.close() } } }
 
     fun swipe(opening: Boolean) = Modifier.pointerInput(state, opening) {
-        val allowed = { if (opening) openAllowed.value else closeAllowed.value }
         detectPageSwipe(
             state = state,
             scope = scope,
             opening = opening,
-            allowed = allowed,
+            allowed = { if (opening) openAllowed.value else closeAllowed.value },
             width = { width.intValue.toFloat() },
             canStart = { x ->
-                allowed() && EndPageSwipe.mayStartAt(x, size.width.toFloat(), startPx.value, endPx.value)
+                // Opening only from a page that is fully closed (not mid-close or open).
+                val ready = if (opening) openAllowed.value && state.fraction.value == 0f else closeAllowed.value
+                ready && EndPageSwipe.mayStartAt(x, size.width.toFloat(), startPx.value, endPx.value)
             },
         )
     }
