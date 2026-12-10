@@ -69,7 +69,7 @@ private fun PasswordField(value: String, onChange: (String) -> Unit, hint: Strin
 }
 
 @Composable
-private fun DialogText(text: String, secondary: Boolean = false, error: Boolean = false, modifier: Modifier = Modifier) {
+private fun DialogText(text: String, modifier: Modifier = Modifier, secondary: Boolean = false, error: Boolean = false) {
     val colors = SameSameTheme.colors
     Text(
         text,

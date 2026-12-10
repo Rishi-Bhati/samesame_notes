@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.DpOffset
@@ -352,6 +353,7 @@ internal fun BackupPage(onBack: () -> Unit, viewModel: BackupViewModel = hiltVie
     val secretError by viewModel.secretError.collectAsStateWithLifecycle()
     val secretBusy by viewModel.secretBusy.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
 
     // Encrypt: explicit choice, else on for a new setup (no folder yet) and off for a folder set up before encryption existed.
@@ -547,9 +549,9 @@ internal fun BackupPage(onBack: () -> Unit, viewModel: BackupViewModel = hiltVie
                     lockBusy = false
                     when (result) {
                         BackupViewModel.LockPasswordResult.Ok -> lockDialog = false
-                        BackupViewModel.LockPasswordResult.Wrong -> lockError = context.getString(R.string.feature_settings_backup_lock_password_wrong)
-                        BackupViewModel.LockPasswordResult.LockedOut -> lockError = context.getString(R.string.feature_settings_backup_lock_password_locked_out)
-                        BackupViewModel.LockPasswordResult.TooWeak -> lockError = context.getString(R.string.feature_settings_backup_lock_password_weak)
+                        BackupViewModel.LockPasswordResult.Wrong -> lockError = resources.getString(R.string.feature_settings_backup_lock_password_wrong)
+                        BackupViewModel.LockPasswordResult.LockedOut -> lockError = resources.getString(R.string.feature_settings_backup_lock_password_locked_out)
+                        BackupViewModel.LockPasswordResult.TooWeak -> lockError = resources.getString(R.string.feature_settings_backup_lock_password_weak)
                     }
                 }
             },
@@ -571,7 +573,7 @@ internal fun BackupPage(onBack: () -> Unit, viewModel: BackupViewModel = hiltVie
                     val words = viewModel.recoveryWords(pw)
                     recoveryBusy = false
                     if (words == null) {
-                        recoveryError = context.getString(R.string.feature_settings_backup_confirm_password_wrong)
+                        recoveryError = resources.getString(R.string.feature_settings_backup_confirm_password_wrong)
                     } else {
                         recoveryAsk = false
                         recoveryWords = words
