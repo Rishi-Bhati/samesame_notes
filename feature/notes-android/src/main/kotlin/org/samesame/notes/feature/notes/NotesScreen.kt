@@ -115,18 +115,23 @@ private enum class Page { Notes, ManageFolders, Search, SearchSettings, Move }
 fun NotesRoute(
     onOpenNote: (NoteId) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenSyncSettings: () -> Unit = onOpenSettings,
     onOpenFiles: () -> Unit = {},
     viewModel: NotesViewModel = hiltViewModel(),
     drawerFiles: DrawerFilesViewModel = hiltViewModel(),
+    syncStatusViewModel: SyncStatusViewModel = hiltViewModel(),
 ) = FontSectionScope(FontSection.Notes) {
-    NotesRouteContent(onOpenNote, onOpenSettings, onOpenFiles, viewModel, drawerFiles)
+    val syncStatus by syncStatusViewModel.status.collectAsStateWithLifecycle()
+    NotesRouteContent(onOpenNote, onOpenSettings, onOpenSyncSettings, onOpenFiles, syncStatus, viewModel, drawerFiles)
 }
 
 @Composable
 private fun NotesRouteContent(
     onOpenNote: (NoteId) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenSyncSettings: () -> Unit,
     onOpenFiles: () -> Unit,
+    syncStatus: org.samesame.notes.sync.api.SyncStatus,
     viewModel: NotesViewModel,
     drawerFiles: DrawerFilesViewModel,
 ) {
@@ -139,6 +144,8 @@ private fun NotesRouteContent(
             viewModel = viewModel,
             onOpenNote = onOpenNote,
             onOpenSettings = onOpenSettings,
+            onOpenSyncSettings = onOpenSyncSettings,
+            syncStatus = syncStatus,
             filesCount = filesCount,
             onOpenFiles = onOpenFiles,
             onOpenSearch = { page = Page.Search },
@@ -243,6 +250,8 @@ internal fun NotesScreen(
     viewModel: NotesViewModel,
     onOpenNote: (NoteId) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenSyncSettings: () -> Unit = onOpenSettings,
+    syncStatus: org.samesame.notes.sync.api.SyncStatus = org.samesame.notes.sync.api.SyncStatus.Off,
     filesCount: Int = 0,
     onOpenFiles: () -> Unit = {},
     onOpenSearch: () -> Unit,
@@ -558,6 +567,7 @@ internal fun NotesScreen(
                         },
                         actions = {
                             if (!state.selecting) {
+                                SyncStatusAction(syncStatus, onOpenSyncSettings)
                                 IconButton(onClick = { pdfPicker.launch(arrayOf("application/pdf")) }, modifier = Modifier.size(40.dp)) {
                                     Icon(AppIcons.PdfAdd, stringResource(R.string.feature_notes_import_pdf), tint = SameSameTheme.colors.textPrimary, modifier = Modifier.size(24.dp))
                                 }

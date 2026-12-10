@@ -1,0 +1,868 @@
+package org.samesame.notes.feature.settings
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.samesame.notes.core.designsystem.theme.SameSameTheme
+import org.samesame.notes.core.designsystem.theme.cappedSp
+import org.samesame.notes.feature.camera.QrScanner
+import org.samesame.notes.feature.camera.qrCodeBitmap
+import org.samesame.notes.sync.api.DeviceInfo
+import org.samesame.notes.sync.api.PairingInviteInfo
+import org.samesame.notes.sync.api.SyncController
+import org.samesame.notes.sync.api.SyncPlatform
+import org.samesame.notes.sync.api.SyncSetup
+import org.samesame.notes.sync.api.SyncSetupError
+import org.samesame.notes.sync.api.SyncSetupException
+import org.samesame.notes.sync.api.SyncStatus
+import java.text.DateFormat
+import java.util.Date
+import javax.inject.Inject
+
+internal data class SyncUiState(
+    val busy: Boolean = false,
+    val devices: List<DeviceInfo> = emptyList(),
+    val loadingDevices: Boolean = false,
+    val recoveryWords: List<String>? = null,
+    val activeInvite: PairingInviteInfo? = null,
+    val error: SyncSetupError? = null,
+    val errorDetail: String? = null,
+    val pairedBrowserName: String? = null,
+)
+
+@HiltViewModel
+internal class SyncViewModel @Inject constructor(
+    private val controller: SyncController,
+) : ViewModel() {
+    val setup: StateFlow<SyncSetup> = controller.setup
+    val status: StateFlow<SyncStatus> = controller.status
+
+    private val _ui = MutableStateFlow(SyncUiState())
+    val ui: StateFlow<SyncUiState> = _ui.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            controller.start()
+            if (controller.setup.value.enabled) refreshDevices()
+        }
+    }
+
+    fun refreshDevices() {
+        viewModelScope.launch {
+            _ui.update { it.copy(loadingDevices = true) }
+            try {
+                val list = controller.listDevices()
+                _ui.update { it.copy(devices = list, loadingDevices = false) }
+            } catch (_: Exception) {
+                _ui.update { it.copy(loadingDevices = false) }
+            }
+        }
+    }
+
+    fun createVault(serverUrl: String, setupCode: String, deviceName: String) {
+        runAction {
+            val words = controller.createVault(serverUrl, setupCode, deviceName.ifBlank { defaultDeviceName() })
+            _ui.update { it.copy(recoveryWords = words) }
+            refreshDevices()
+        }
+    }
+
+    fun openPendingRecoveryWords() {
+        runAction {
+            val words = controller.pendingRecoveryWords()
+            _ui.update { it.copy(recoveryWords = words) }
+        }
+    }
+
+    fun confirmRecoveryKit() {
+        runAction {
+            controller.confirmRecoveryKit()
+            _ui.update { it.copy(recoveryWords = null) }
+        }
+    }
+
+    fun dismissRecoveryWords() {
+        _ui.update { it.copy(recoveryWords = null) }
+    }
+
+    fun joinWithInvite(payload: String, deviceName: String) {
+        runAction {
+            controller.joinWithInvite(payload, deviceName.ifBlank { defaultDeviceName() })
+            refreshDevices()
+        }
+    }
+
+    fun joinWithCode(serverUrl: String, accountId: String, code: String, recoveryWords: String, deviceName: String) {
+        runAction {
+            controller.joinWithCode(
+                serverUrl = serverUrl,
+                accountId = accountId,
+                code = code,
+                recoveryWords = recoveryWords,
+                deviceName = deviceName.ifBlank { defaultDeviceName() },
+            )
+            refreshDevices()
+        }
+    }
+
+    fun createInvite() {
+        runAction {
+            val invite = controller.createInvite()
+            _ui.update { it.copy(activeInvite = invite) }
+        }
+    }
+
+    fun dismissInvite() {
+        _ui.update { it.copy(activeInvite = null) }
+    }
+
+    fun approveBrowserPairing(qrUri: String) {
+        runAction {
+            val approval = controller.approveBrowserPairing(qrUri)
+            _ui.update { it.copy(pairedBrowserName = approval.deviceName) }
+            refreshDevices()
+        }
+    }
+
+    fun removeDevice(deviceId: String) {
+        runAction {
+            controller.removeDevice(deviceId)
+            refreshDevices()
+        }
+    }
+
+    fun syncNow() {
+        viewModelScope.launch { controller.syncNow() }
+    }
+
+    fun turnOff() {
+        runAction {
+            controller.turnOff()
+            _ui.update { it.copy(devices = emptyList(), recoveryWords = null, activeInvite = null) }
+        }
+    }
+
+    fun clearError() {
+        _ui.update { it.copy(error = null, errorDetail = null) }
+    }
+
+    fun clearPairedBrowserNotice() {
+        _ui.update { it.copy(pairedBrowserName = null) }
+    }
+
+    private fun runAction(block: suspend () -> Unit) {
+        if (_ui.value.busy) return
+        viewModelScope.launch {
+            _ui.update { it.copy(busy = true, error = null, errorDetail = null) }
+            try {
+                block()
+            } catch (e: SyncSetupException) {
+                _ui.update { it.copy(error = e.error, errorDetail = e.message) }
+            } catch (e: Exception) {
+                _ui.update { it.copy(error = SyncSetupError.Other, errorDetail = e.message) }
+            } finally {
+                _ui.update { it.copy(busy = false) }
+            }
+        }
+    }
+}
+
+private enum class ScanMode { JoinVault, PairBrowser }
+
+private fun defaultDeviceName(): String =
+    listOfNotNull(Build.MANUFACTURER?.takeIf { it.isNotBlank() }, Build.MODEL?.takeIf { it.isNotBlank() })
+        .joinToString(" ")
+        .ifBlank { "Android" }
+
+@Composable
+internal fun SyncPage(
+    onBack: () -> Unit,
+    viewModel: SyncViewModel = hiltViewModel(),
+) {
+    val context = LocalContext.current
+    val setup by viewModel.setup.collectAsStateWithLifecycle()
+    val status by viewModel.status.collectAsStateWithLifecycle()
+    val ui by viewModel.ui.collectAsStateWithLifecycle()
+
+    var serverUrlDraft by rememberSaveable(setup.serverUrl) { mutableStateOf(setup.serverUrl) }
+    var showServerDialog by rememberSaveable { mutableStateOf(false) }
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var showJoinManualDialog by rememberSaveable { mutableStateOf(false) }
+    var showTurnOffDialog by rememberSaveable { mutableStateOf(false) }
+    var deviceToRemove by remember { mutableStateOf<DeviceInfo?>(null) }
+    var scanMode by rememberSaveable { mutableStateOf<ScanMode?>(null) }
+    var pendingScanMode by rememberSaveable { mutableStateOf<ScanMode?>(null) }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val mode = pendingScanMode
+        pendingScanMode = null
+        if (granted && mode != null) {
+            scanMode = mode
+        } else if (!granted) {
+            Toast.makeText(context, R.string.feature_settings_sync_camera_denied, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun launchScanner(mode: ScanMode) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            scanMode = mode
+        } else {
+            pendingScanMode = mode
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    LaunchedEffect(setup.enabled) {
+        if (setup.enabled) viewModel.refreshDevices()
+    }
+
+    LaunchedEffect(ui.pairedBrowserName) {
+        val name = ui.pairedBrowserName ?: return@LaunchedEffect
+        Toast.makeText(context, context.getString(R.string.feature_settings_sync_browser_paired, name), Toast.LENGTH_LONG).show()
+        viewModel.clearPairedBrowserNotice()
+    }
+
+    if (scanMode != null) {
+        val mode = scanMode!!
+        BackHandler { scanMode = null }
+        QrScannerPage(
+            title = stringResource(
+                if (mode == ScanMode.PairBrowser) R.string.feature_settings_sync_pair_browser
+                else R.string.feature_settings_sync_scan_qr,
+            ),
+            hint = stringResource(
+                if (mode == ScanMode.PairBrowser) R.string.feature_settings_sync_pair_browser_hint
+                else R.string.feature_settings_sync_scan_qr_hint,
+            ),
+            onBack = { scanMode = null },
+            onScanned = { text ->
+                scanMode = null
+                when (mode) {
+                    ScanMode.JoinVault -> viewModel.joinWithInvite(text, defaultDeviceName())
+                    ScanMode.PairBrowser -> viewModel.approveBrowserPairing(text)
+                }
+            },
+            onUnavailable = {
+                scanMode = null
+                Toast.makeText(context, R.string.feature_settings_sync_camera_unavailable, Toast.LENGTH_SHORT).show()
+            },
+        )
+        return
+    }
+
+    SettingsScaffold(stringResource(R.string.feature_settings_sync), onBack) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding(),
+        ) {
+            if (!setup.enabled) {
+                SectionHeader(stringResource(R.string.feature_settings_sync_cloud_section))
+                GroupCard {
+                    SettingsRow(
+                        title = stringResource(R.string.feature_settings_sync_server_url),
+                        summary = serverUrlDraft.ifBlank { stringResource(R.string.feature_settings_sync_server_unset) },
+                        enabled = !ui.busy,
+                        onClick = { showServerDialog = true },
+                    )
+                    RowDivider()
+                    SettingsRow(
+                        title = stringResource(R.string.feature_settings_sync_self_host),
+                        summary = stringResource(R.string.feature_settings_sync_self_host_summary),
+                        enabled = !ui.busy,
+                        onClick = {
+                            Toast.makeText(context, R.string.feature_settings_sync_self_host_soon, Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                }
+
+                SectionHeader(stringResource(R.string.feature_settings_sync_setup_section))
+                GroupCard {
+                    SettingsRow(
+                        title = stringResource(R.string.feature_settings_sync_create_vault),
+                        summary = stringResource(R.string.feature_settings_sync_create_vault_summary),
+                        enabled = !ui.busy,
+                        onClick = { showCreateDialog = true },
+                    )
+                    RowDivider()
+                    SettingsRow(
+                        title = stringResource(R.string.feature_settings_sync_scan_qr),
+                        summary = stringResource(R.string.feature_settings_sync_scan_qr_summary),
+                        enabled = !ui.busy,
+                        onClick = { launchScanner(ScanMode.JoinVault) },
+                    )
+                    RowDivider()
+                    SettingsRow(
+                        title = stringResource(R.string.feature_settings_sync_join_manual),
+                        summary = stringResource(R.string.feature_settings_sync_join_manual_summary),
+                        enabled = !ui.busy,
+                        onClick = { showJoinManualDialog = true },
+                    )
+                }
+            } else {
+                if (!setup.recoveryKitConfirmed) {
+                    SectionHeader(stringResource(R.string.feature_settings_sync_recovery_section))
+                    GroupCard {
+                        SettingsRow(
+                            title = stringResource(R.string.feature_settings_sync_save_recovery_kit),
+                            summary = stringResource(R.string.feature_settings_sync_save_recovery_kit_summary),
+                            enabled = !ui.busy,
+                            onClick = viewModel::openPendingRecoveryWords,
+                        )
+                    }
+                }
+
+                SectionHeader(stringResource(R.string.feature_settings_sync_status_section))
+                GroupCard {
+                    SettingsRow(
+                        title = formatSyncStatus(status),
+                        summary = buildString {
+                            append(setup.serverUrl)
+                            if (!setup.accountId.isNullOrBlank()) {
+                                append(" · ")
+                                append(setup.accountId)
+                            }
+                        },
+                    )
+                    RowDivider()
+                    SettingsRow(
+                        title = stringResource(R.string.feature_settings_sync_now),
+                        summary = if (status is SyncStatus.Syncing) stringResource(R.string.feature_settings_sync_in_progress) else null,
+                        enabled = !ui.busy && status !is SyncStatus.Syncing,
+                        onClick = viewModel::syncNow,
+                    )
+                }
+
+                SectionHeader(stringResource(R.string.feature_settings_sync_devices_section))
+                GroupCard {
+                    SettingsRow(
+                        title = stringResource(R.string.feature_settings_sync_pair_browser),
+                        summary = stringResource(R.string.feature_settings_sync_pair_browser_summary),
+                        enabled = !ui.busy,
+                        onClick = { launchScanner(ScanMode.PairBrowser) },
+                    )
+                    RowDivider()
+                    SettingsRow(
+                        title = stringResource(R.string.feature_settings_sync_add_device),
+                        summary = stringResource(R.string.feature_settings_sync_add_device_summary),
+                        enabled = !ui.busy,
+                        onClick = viewModel::createInvite,
+                    )
+                    if (ui.loadingDevices && ui.devices.isEmpty()) {
+                        RowDivider()
+                        SettingsRow(title = stringResource(R.string.feature_settings_sync_devices_loading))
+                    } else {
+                        for (device in ui.devices) {
+                            RowDivider()
+                            val isSelf = device.deviceId == setup.deviceId
+                            val title = if (isSelf) {
+                                stringResource(R.string.feature_settings_sync_device_this, device.deviceName)
+                            } else {
+                                device.deviceName
+                            }
+                            SettingsRow(
+                                title = title,
+                                summary = stringResource(
+                                    R.string.feature_settings_sync_device_meta,
+                                    platformLabel(device.platform),
+                                    formatTimestamp(device.lastSeenAtMs),
+                                ),
+                                enabled = !ui.busy,
+                                onClick = { deviceToRemove = device },
+                            )
+                        }
+                    }
+                }
+
+                SectionHeader(stringResource(R.string.feature_settings_sync_manage_section))
+                GroupCard {
+                    SettingsRow(
+                        title = stringResource(R.string.feature_settings_sync_turn_off),
+                        summary = stringResource(R.string.feature_settings_sync_turn_off_summary),
+                        enabled = !ui.busy,
+                        onClick = { showTurnOffDialog = true },
+                    )
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    if (showServerDialog) {
+        var editingUrl by rememberSaveable { mutableStateOf(serverUrlDraft) }
+        AlertDialog(
+            onDismissRequest = { showServerDialog = false },
+            title = { Text(stringResource(R.string.feature_settings_sync_server_url)) },
+            text = {
+                OutlinedTextField(
+                    value = editingUrl,
+                    onValueChange = { editingUrl = it },
+                    label = { Text(stringResource(R.string.feature_settings_sync_server_url_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { serverUrlDraft = editingUrl.trim(); showServerDialog = false }) {
+                    Text(stringResource(R.string.feature_settings_sync_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showServerDialog = false }) {
+                    Text(stringResource(R.string.feature_settings_cancel))
+                }
+            },
+        )
+    }
+
+    if (showCreateDialog) {
+        CreateVaultDialog(
+            initialServerUrl = serverUrlDraft,
+            initialDeviceName = defaultDeviceName(),
+            onDismiss = { showCreateDialog = false },
+            onConfirm = { url, code, name ->
+                showCreateDialog = false
+                serverUrlDraft = url
+                viewModel.createVault(url, code, name)
+            },
+        )
+    }
+
+    if (showJoinManualDialog) {
+        JoinManualDialog(
+            initialServerUrl = serverUrlDraft,
+            initialDeviceName = defaultDeviceName(),
+            onDismiss = { showJoinManualDialog = false },
+            onConfirm = { url, accountId, code, words, name ->
+                showJoinManualDialog = false
+                serverUrlDraft = url
+                viewModel.joinWithCode(url, accountId, code, words, name)
+            },
+        )
+    }
+
+    val words = ui.recoveryWords
+    if (words != null) {
+        RecoveryKitDialog(
+            words = words,
+            onCopy = {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("SameSame recovery words", words.joinToString(" ")))
+                Toast.makeText(context, R.string.feature_settings_sync_recovery_copied, Toast.LENGTH_SHORT).show()
+            },
+            onConfirmSaved = viewModel::confirmRecoveryKit,
+            onDismiss = viewModel::dismissRecoveryWords,
+        )
+    }
+
+    val invite = ui.activeInvite
+    if (invite != null) {
+        InviteQrDialog(
+            invite = invite,
+            onDismiss = viewModel::dismissInvite,
+        )
+    }
+
+    val removing = deviceToRemove
+    if (removing != null) {
+        AlertDialog(
+            onDismissRequest = { deviceToRemove = null },
+            title = { Text(stringResource(R.string.feature_settings_sync_remove_device_title, removing.deviceName)) },
+            text = { Text(stringResource(R.string.feature_settings_sync_remove_device_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val id = removing.deviceId
+                    deviceToRemove = null
+                    viewModel.removeDevice(id)
+                }) {
+                    Text(stringResource(R.string.feature_settings_sync_remove_action))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deviceToRemove = null }) {
+                    Text(stringResource(R.string.feature_settings_cancel))
+                }
+            },
+        )
+    }
+
+    if (showTurnOffDialog) {
+        AlertDialog(
+            onDismissRequest = { showTurnOffDialog = false },
+            title = { Text(stringResource(R.string.feature_settings_sync_turn_off_title)) },
+            text = { Text(stringResource(R.string.feature_settings_sync_turn_off_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showTurnOffDialog = false
+                    viewModel.turnOff()
+                }) {
+                    Text(stringResource(R.string.feature_settings_sync_turn_off_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTurnOffDialog = false }) {
+                    Text(stringResource(R.string.feature_settings_cancel))
+                }
+            },
+        )
+    }
+
+    val error = ui.error
+    if (error != null) {
+        AlertDialog(
+            onDismissRequest = viewModel::clearError,
+            title = { Text(stringResource(R.string.feature_settings_sync_error_title)) },
+            text = { Text(errorMessage(error, ui.errorDetail)) },
+            confirmButton = {
+                TextButton(onClick = viewModel::clearError) {
+                    Text(stringResource(R.string.feature_settings_sync_ok))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun QrScannerPage(
+    title: String,
+    hint: String,
+    onBack: () -> Unit,
+    onScanned: (String) -> Unit,
+    onUnavailable: () -> Unit,
+) {
+    SettingsScaffold(title, onBack) {
+        Box(Modifier.fillMaxSize().navigationBarsPadding()) {
+            QrScanner(onScanned = onScanned, onUnavailable = onUnavailable, modifier = Modifier.fillMaxSize())
+            Text(
+                text = hint,
+                color = Color.White,
+                fontSize = cappedSp(14f),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(24.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CreateVaultDialog(
+    initialServerUrl: String,
+    initialDeviceName: String,
+    onDismiss: () -> Unit,
+    onConfirm: (serverUrl: String, setupCode: String, deviceName: String) -> Unit,
+) {
+    var serverUrl by rememberSaveable { mutableStateOf(initialServerUrl) }
+    var setupCode by rememberSaveable { mutableStateOf("") }
+    var deviceName by rememberSaveable { mutableStateOf(initialDeviceName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.feature_settings_sync_create_vault)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = serverUrl,
+                    onValueChange = { serverUrl = it },
+                    label = { Text(stringResource(R.string.feature_settings_sync_server_url)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = setupCode,
+                    onValueChange = { setupCode = it },
+                    label = { Text(stringResource(R.string.feature_settings_sync_setup_code)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = deviceName,
+                    onValueChange = { deviceName = it },
+                    label = { Text(stringResource(R.string.feature_settings_sync_device_name)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = serverUrl.isNotBlank() && setupCode.isNotBlank(),
+                onClick = { onConfirm(serverUrl.trim(), setupCode.trim(), deviceName.trim()) },
+            ) {
+                Text(stringResource(R.string.feature_settings_sync_create_action))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.feature_settings_cancel)) }
+        },
+    )
+}
+
+@Composable
+private fun JoinManualDialog(
+    initialServerUrl: String,
+    initialDeviceName: String,
+    onDismiss: () -> Unit,
+    onConfirm: (serverUrl: String, accountId: String, code: String, recoveryWords: String, deviceName: String) -> Unit,
+) {
+    var serverUrl by rememberSaveable { mutableStateOf(initialServerUrl) }
+    var accountId by rememberSaveable { mutableStateOf("") }
+    var code by rememberSaveable { mutableStateOf("") }
+    var words by rememberSaveable { mutableStateOf("") }
+    var deviceName by rememberSaveable { mutableStateOf(initialDeviceName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.feature_settings_sync_join_manual)) },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = serverUrl,
+                    onValueChange = { serverUrl = it },
+                    label = { Text(stringResource(R.string.feature_settings_sync_server_url)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = accountId,
+                    onValueChange = { accountId = it },
+                    label = { Text(stringResource(R.string.feature_settings_sync_vault_id)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = it },
+                    label = { Text(stringResource(R.string.feature_settings_sync_pairing_code)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = words,
+                    onValueChange = { words = it },
+                    label = { Text(stringResource(R.string.feature_settings_sync_recovery_words_label)) },
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = deviceName,
+                    onValueChange = { deviceName = it },
+                    label = { Text(stringResource(R.string.feature_settings_sync_device_name)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = serverUrl.isNotBlank() && accountId.isNotBlank() && code.isNotBlank() && words.isNotBlank(),
+                onClick = { onConfirm(serverUrl.trim(), accountId.trim(), code.trim(), words.trim(), deviceName.trim()) },
+            ) {
+                Text(stringResource(R.string.feature_settings_sync_join_action))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.feature_settings_cancel)) }
+        },
+    )
+}
+
+@Composable
+private fun RecoveryKitDialog(
+    words: List<String>,
+    onCopy: () -> Unit,
+    onConfirmSaved: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.feature_settings_sync_recovery_title)) },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    stringResource(R.string.feature_settings_sync_recovery_explain),
+                    fontSize = cappedSp(13.5f),
+                    color = SameSameTheme.colors.textSecondary,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    words.chunked(2).forEachIndexed { rowIdx, pair ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            pair.forEachIndexed { colIdx, word ->
+                                val num = rowIdx * 2 + colIdx + 1
+                                Text(
+                                    text = "$num. $word",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = cappedSp(13f),
+                                    color = SameSameTheme.colors.textPrimary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirmSaved) {
+                Text(stringResource(R.string.feature_settings_sync_recovery_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onCopy) {
+                Text(stringResource(R.string.feature_settings_sync_recovery_copy))
+            }
+        },
+    )
+}
+
+@Composable
+private fun InviteQrDialog(
+    invite: PairingInviteInfo,
+    onDismiss: () -> Unit,
+) {
+    val sizePx = with(LocalDensity.current) { 220.dp.roundToPx() }
+    val qr = remember(invite.payload, sizePx) { qrCodeBitmap(invite.payload, sizePx) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.feature_settings_sync_add_device)) },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Image(
+                    bitmap = qr,
+                    contentDescription = stringResource(R.string.feature_settings_sync_invite_qr_cd),
+                    modifier = Modifier.size(220.dp).clip(RoundedCornerShape(12.dp)).background(Color.White),
+                )
+                Text(
+                    text = invite.code,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = cappedSp(20f),
+                    color = SameSameTheme.colors.textPrimary,
+                )
+                Text(
+                    text = stringResource(R.string.feature_settings_sync_invite_details, invite.accountId, invite.serverUrl),
+                    fontSize = cappedSp(12.5f),
+                    color = SameSameTheme.colors.textSecondary,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.feature_settings_sync_ok))
+            }
+        },
+    )
+}
+
+@Composable
+private fun formatSyncStatus(status: SyncStatus): String = when (status) {
+    SyncStatus.Off -> stringResource(R.string.feature_settings_sync_status_off)
+    SyncStatus.Pairing -> stringResource(R.string.feature_settings_sync_status_pairing)
+    is SyncStatus.Syncing -> if (status.pendingUpdates > 0) {
+        stringResource(R.string.feature_settings_sync_status_syncing_pending, status.pendingUpdates)
+    } else {
+        stringResource(R.string.feature_settings_sync_status_syncing)
+    }
+    is SyncStatus.UpToDate -> if (status.lastSyncedAtMs > 0L) {
+        stringResource(R.string.feature_settings_sync_status_up_to_date_at, formatTimestamp(status.lastSyncedAtMs))
+    } else {
+        stringResource(R.string.feature_settings_sync_status_up_to_date)
+    }
+    is SyncStatus.Offline -> if (status.pendingUpdates > 0) {
+        stringResource(R.string.feature_settings_sync_status_offline_pending, status.pendingUpdates)
+    } else {
+        stringResource(R.string.feature_settings_sync_status_offline)
+    }
+    is SyncStatus.Error -> stringResource(R.string.feature_settings_sync_status_error, status.message)
+}
+
+@Composable
+private fun platformLabel(platform: SyncPlatform): String = when (platform) {
+    SyncPlatform.ANDROID -> stringResource(R.string.feature_settings_sync_platform_android)
+    SyncPlatform.WEB -> stringResource(R.string.feature_settings_sync_platform_web)
+    SyncPlatform.DESKTOP -> stringResource(R.string.feature_settings_sync_platform_desktop)
+    SyncPlatform.JVM_TEST, SyncPlatform.TS_TEST -> platform.name
+}
+
+@Composable
+private fun errorMessage(error: SyncSetupError, detail: String?): String = when (error) {
+    SyncSetupError.Network -> stringResource(R.string.feature_settings_sync_err_network)
+    SyncSetupError.SetupCode -> stringResource(R.string.feature_settings_sync_err_setup_code)
+    SyncSetupError.PairingCode -> stringResource(R.string.feature_settings_sync_err_pairing_code)
+    SyncSetupError.RecoveryWords -> stringResource(R.string.feature_settings_sync_err_recovery_words)
+    SyncSetupError.WrongVault -> stringResource(R.string.feature_settings_sync_err_wrong_vault)
+    SyncSetupError.InvalidInvite -> stringResource(R.string.feature_settings_sync_err_invalid_invite)
+    SyncSetupError.Other -> detail?.takeIf { it.isNotBlank() } ?: stringResource(R.string.feature_settings_sync_err_other)
+}
+
+private fun formatTimestamp(ms: Long): String {
+    if (ms <= 0L) return "—"
+    return DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(ms))
+}
