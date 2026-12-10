@@ -20,6 +20,7 @@ import org.samesame.notes.core.ink.format.ObjectElement
 import org.samesame.notes.core.ink.format.StrokeElement
 import org.samesame.notes.core.model.PageMode
 import org.samesame.notes.core.model.PageRatio
+import org.samesame.notes.core.model.PageTemplate
 import org.samesame.notes.core.model.document.FloatingObject
 import org.samesame.notes.core.model.document.MarkdownBody
 import org.samesame.notes.core.model.document.NOTE_DOCUMENT_FORMAT_VERSION
@@ -85,8 +86,10 @@ internal class BlobSyncStateStore(private val store: BlobStore) : SyncStateStore
         store.write(STATE_KEY, encoded)
     }
 
-    override suspend fun clear() = mutex.withLock {
-        store.delete(STATE_KEY)
+    override suspend fun clear() {
+        mutex.withLock {
+            store.delete(STATE_KEY)
+        }
     }
 
     companion object {
@@ -333,7 +336,7 @@ internal fun noteRecordsToBundle(records: NoteRecords, media: Map<String, ByteAr
         PageSpec(
             id = p.id,
             template = runCatching { NoteJson.decodeFromString(TemplateRef.serializer(), p.templateJson.value) }
-                .getOrDefault(TemplateRef.Blank),
+                .getOrDefault(TemplateRef.Builtin(PageTemplate.Blank)),
             backgroundColor = p.backgroundColor.value,
             isBookmarked = p.isBookmarked.value,
             pdf = p.pdfJson.value?.let { runCatching { NoteJson.decodeFromString(PdfBackground.serializer(), it) }.getOrNull() },
@@ -397,7 +400,7 @@ internal fun noteRecordsToBundle(records: NoteRecords, media: Map<String, ByteAr
                 val floating = FloatingObject(
                     rect = RectPu(r.left, r.top, r.right, r.bottom),
                     rotationDeg = o.rotationDeg.value,
-                    wrap = runCatching { TextWrap.valueOf(o.wrap.value) }.getOrDefault(TextWrap.AboveText),
+                    wrap = runCatching { TextWrap.valueOf(o.wrap.value) }.getOrDefault(TextWrap.InFront),
                     obj = restoredObj,
                 )
                 val elem = ObjectElement(
@@ -580,7 +583,7 @@ internal class WebSyncController(
             keyStore = keyStore,
             localStore = syncStore,
             stateStore = stateStore,
-            clock = HlcClock(deviceId = session.deviceId, wallClockMs = clock),
+            clock = HlcClock(nodeId = session.deviceId, nowMs = clock),
             nowMs = clock,
             scope = scope,
         )
