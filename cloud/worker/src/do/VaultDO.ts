@@ -55,6 +55,7 @@ import {
   DEFAULT_TOKEN_TTL_SECONDS,
   type Env,
   getServerMode,
+  PAIRING_RELAY_ACCOUNT_ID,
   parsePositiveInt,
   type VaultSocketAttachment,
   type VerifiedDevice,
@@ -386,7 +387,8 @@ export class VaultDO extends DurableObject<Env> {
     let delivered = 0;
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as VaultSocketAttachment | null;
-      if (originDeviceId && att && att.deviceId === originDeviceId) continue;
+      if (!att || att.authenticated === false) continue;
+      if (originDeviceId && att.deviceId === originDeviceId) continue;
       try {
         ws.send(payload);
         delivered++;
@@ -411,9 +413,26 @@ export class VaultDO extends DurableObject<Env> {
     if (method === "POST" && path === "/internal/pair/session") {
       return this.handlePairSessionCreate(request);
     }
+    const pairRelayInfoMatch = path.match(/^\/internal\/pair\/session\/([^/]+)\/relay-info$/);
+    if (method === "GET" && pairRelayInfoMatch) {
+      return this.handlePairSessionRelayInfo(decodeURIComponent(pairRelayInfoMatch[1]));
+    }
+    const pairRelayFinalizeMatch = path.match(/^\/internal\/pair\/session\/([^/]+)\/relay-finalize$/);
+    if (method === "POST" && pairRelayFinalizeMatch) {
+      return this.handlePairSessionRelayFinalize(request, decodeURIComponent(pairRelayFinalizeMatch[1]));
+    }
     const pairPollMatch = path.match(/^\/internal\/pair\/session\/([^/]+)$/);
     if (method === "GET" && pairPollMatch) {
       return this.handlePairSessionPoll(request, decodeURIComponent(pairPollMatch[1]));
+    }
+    if (method === "GET" && path === "/internal/ws/vault") {
+      if (extractBearerToken(request)) {
+        const wsAuth = await this.authenticate(request);
+        if (!wsAuth.ok) return wsAuth.response;
+        return this.handleVaultWebSocket(request, wsAuth.device);
+      }
+      const wsAccountId = this.getMeta("account_id") ?? request.headers.get("X-Account-Id") ?? "default";
+      return this.handleVaultWebSocketUnauthenticated(request, wsAccountId);
     }
     if (method === "POST" && path === "/internal/auth/refresh") {
       return this.handleAuthRefresh(request);
@@ -778,6 +797,7 @@ export class VaultDO extends DurableObject<Env> {
     );
 
     let err: Response | null = null;
+    let foundLocal = false;
     let targetDeviceName = "";
     let targetPlatform: Platform = "web";
 
@@ -795,9 +815,9 @@ export class VaultDO extends DurableObject<Env> {
         )
         .toArray();
       if (rows.length === 0) {
-        err = errorResponse(404, "PAIR_SESSION_NOT_FOUND", "Pairing session not found");
         return;
       }
+      foundLocal = true;
       const row = rows[0];
       if (row.expires_at < now) {
         this.sql.exec("UPDATE pairing_sessions SET status = 'expired' WHERE session_id = ?", sessionId);
@@ -856,6 +876,60 @@ export class VaultDO extends DurableObject<Env> {
 
     if (err) return err;
 
+    if (!foundLocal) {
+      const relayStub = this.env.VAULT_DO.get(this.env.VAULT_DO.idFromName(PAIRING_RELAY_ACCOUNT_ID));
+      const infoRes = await relayStub.fetch(
+        `https://do.internal/internal/pair/session/${encodeURIComponent(sessionId)}/relay-info`
+      );
+      if (!infoRes.ok) {
+        return infoRes;
+      }
+      const info = (await infoRes.json()) as {
+        browserPublicKey: string;
+        deviceName: string;
+        platform: Platform;
+      };
+      targetDeviceName = info.deviceName;
+      targetPlatform = info.platform;
+
+      this.sql.exec(
+        `INSERT INTO devices (device_id, device_name, platform, public_key, refresh_token_hash, created_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        deviceId,
+        info.deviceName,
+        info.platform,
+        info.browserPublicKey,
+        refreshTokenHash,
+        now,
+        now
+      );
+
+      const finalizeRes = await relayStub.fetch(
+        `https://do.internal/internal/pair/session/${encodeURIComponent(sessionId)}/relay-finalize`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            phonePublicKey: body.phonePublicKey,
+            encryptedVaultKey: body.encryptedVaultKey,
+            vaultKeyNonce: body.vaultKeyNonce,
+            approvedByDeviceId: auth.deviceId,
+            approvedAt: now,
+            issuedAccountId: auth.accountId,
+            issuedDeviceId: deviceId,
+            issuedDeviceToken: deviceToken,
+            issuedRefreshToken: refreshToken,
+            issuedTokenExpiresAt: tokenExpiresAt,
+            issuedVaultEpoch: vaultEpoch,
+          }),
+        }
+      );
+      if (!finalizeRes.ok) {
+        this.sql.exec("DELETE FROM devices WHERE device_id = ?", deviceId);
+        return finalizeRes;
+      }
+    }
+
     const resp: PairSessionApproveResponse = {
       ok: true,
       sessionId,
@@ -865,6 +939,122 @@ export class VaultDO extends DurableObject<Env> {
       approvedAt: now,
     };
     return jsonResponse(resp, 200);
+  }
+
+  private handlePairSessionRelayInfo(sessionId: string): Response {
+    const now = Date.now();
+    let err: Response | null = null;
+    let info: { browserPublicKey: string; deviceName: string; platform: string } | null = null;
+
+    this.ctx.storage.transactionSync(() => {
+      const rows = this.sql
+        .exec<{
+          browser_public_key: string;
+          device_name: string;
+          platform: string;
+          status: string;
+          expires_at: number;
+        }>(
+          "SELECT browser_public_key, device_name, platform, status, expires_at FROM pairing_sessions WHERE session_id = ?",
+          sessionId
+        )
+        .toArray();
+      if (rows.length === 0) {
+        err = errorResponse(404, "PAIR_SESSION_NOT_FOUND", "Pairing session not found");
+        return;
+      }
+      const row = rows[0];
+      if (row.expires_at < now) {
+        this.sql.exec("UPDATE pairing_sessions SET status = 'expired' WHERE session_id = ?", sessionId);
+        err = errorResponse(410, "PAIR_SESSION_EXPIRED", "Pairing session expired");
+        return;
+      }
+      if (row.status !== "pending") {
+        err = errorResponse(409, "PAIR_SESSION_NOT_PENDING", `Pairing session is already ${row.status}`);
+        return;
+      }
+      info = {
+        browserPublicKey: row.browser_public_key,
+        deviceName: row.device_name,
+        platform: row.platform,
+      };
+    });
+
+    if (err) return err;
+    return jsonResponse(info, 200);
+  }
+
+  private async handlePairSessionRelayFinalize(request: Request, sessionId: string): Promise<Response> {
+    const body = (await request.json()) as {
+      phonePublicKey: string;
+      encryptedVaultKey: string;
+      vaultKeyNonce: string;
+      approvedByDeviceId: string;
+      approvedAt: number;
+      issuedAccountId: string;
+      issuedDeviceId: string;
+      issuedDeviceToken: string;
+      issuedRefreshToken: string;
+      issuedTokenExpiresAt: number;
+      issuedVaultEpoch: number;
+    };
+    const now = Date.now();
+    let err: Response | null = null;
+
+    this.ctx.storage.transactionSync(() => {
+      const rows = this.sql
+        .exec<{ status: string; expires_at: number }>(
+          "SELECT status, expires_at FROM pairing_sessions WHERE session_id = ?",
+          sessionId
+        )
+        .toArray();
+      if (rows.length === 0) {
+        err = errorResponse(404, "PAIR_SESSION_NOT_FOUND", "Pairing session not found");
+        return;
+      }
+      const row = rows[0];
+      if (row.expires_at < now) {
+        this.sql.exec("UPDATE pairing_sessions SET status = 'expired' WHERE session_id = ?", sessionId);
+        err = errorResponse(410, "PAIR_SESSION_EXPIRED", "Pairing session expired");
+        return;
+      }
+      if (row.status !== "pending") {
+        err = errorResponse(409, "PAIR_SESSION_NOT_PENDING", `Pairing session is already ${row.status}`);
+        return;
+      }
+
+      this.sql.exec(
+        `UPDATE pairing_sessions
+         SET status = 'approved',
+             phone_public_key = ?,
+             encrypted_vault_key = ?,
+             vault_key_nonce = ?,
+             approved_by_device_id = ?,
+             approved_at = ?,
+             issued_account_id = ?,
+             issued_device_id = ?,
+             issued_device_token = ?,
+             issued_refresh_token = ?,
+             issued_token_expires_at = ?,
+             issued_vault_epoch = ?
+         WHERE session_id = ?`,
+        body.phonePublicKey,
+        body.encryptedVaultKey,
+        body.vaultKeyNonce,
+        body.approvedByDeviceId,
+        body.approvedAt,
+        body.issuedAccountId,
+        body.issuedDeviceId,
+        body.issuedDeviceToken,
+        body.issuedRefreshToken,
+        body.issuedTokenExpiresAt,
+        body.issuedVaultEpoch,
+        sessionId
+      );
+    });
+
+    if (err) return err;
+    return jsonResponse({ ok: true }, 200);
   }
 
   private async handlePairSessionPoll(request: Request, sessionId: string): Promise<Response> {
@@ -1091,11 +1281,14 @@ export class VaultDO extends DurableObject<Env> {
       return errorResponse(409, "ALREADY_REVOKED", `Device ${deviceId} is already revoked`);
     }
 
-    for (const ws of this.ctx.getWebSockets(deviceId)) {
-      try {
-        ws.close(4001, "Device revoked");
-      } catch {
-        // ignore
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as VaultSocketAttachment | null;
+      if (att && att.deviceId === deviceId) {
+        try {
+          ws.close(4001, "Device revoked");
+        } catch {
+          // ignore
+        }
       }
     }
 
@@ -1800,6 +1993,24 @@ export class VaultDO extends DurableObject<Env> {
       accountId: auth.accountId,
       deviceId: auth.deviceId,
       vaultEpoch: auth.vaultEpoch,
+      authenticated: true,
+    };
+    server.serializeAttachment(attachment);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private handleVaultWebSocketUnauthenticated(request: Request, accountId: string): Response {
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return errorResponse(426, "UPGRADE_REQUIRED", "Expected WebSocket upgrade");
+    }
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    this.ctx.acceptWebSocket(server);
+    const attachment: VaultSocketAttachment = {
+      accountId,
+      deviceId: "",
+      vaultEpoch: 0,
+      authenticated: false,
     };
     server.serializeAttachment(attachment);
     return new Response(null, { status: 101, webSocket: client });
@@ -1822,12 +2033,83 @@ export class VaultDO extends DurableObject<Env> {
       ws.close(1011, "Missing socket attachment");
       return;
     }
-    if (!this.isDeviceActive(att.deviceId)) {
-      ws.close(4001, "Device revoked");
-      return;
-    }
     if (typeof message !== "string") {
       this.sendWsError(ws, "UNSUPPORTED_FRAME", "Expected JSON text frame");
+      return;
+    }
+
+    if (att.authenticated === false) {
+      let authMsg: { type?: string; token?: string; reqId?: string };
+      try {
+        authMsg = JSON.parse(message) as { type?: string; token?: string; reqId?: string };
+      } catch {
+        this.sendWsError(ws, "BAD_JSON", "Invalid JSON message");
+        ws.close(4003, "Invalid auth message");
+        return;
+      }
+      if (authMsg.type !== "auth" || typeof authMsg.token !== "string" || authMsg.token.trim().length === 0) {
+        this.sendWsError(ws, "UNAUTHORIZED", "First WebSocket message must be auth", authMsg.reqId);
+        ws.close(4003, "Authentication required");
+        return;
+      }
+      const secret = this.env.TOKEN_SECRET;
+      if (!secret || secret.trim().length === 0) {
+        this.sendWsError(ws, "SERVER_MISCONFIGURED", "Server TOKEN_SECRET is not configured", authMsg.reqId);
+        ws.close(1011, "Server misconfigured");
+        return;
+      }
+      const verified = await verifyDeviceToken(secret, authMsg.token.trim());
+      if (!verified.ok) {
+        const isExpired = verified.code === "TOKEN_EXPIRED";
+        this.sendWsError(
+          ws,
+          verified.code,
+          isExpired ? "Device token expired; refresh required" : "Invalid device token",
+          authMsg.reqId
+        );
+        ws.close(isExpired ? 4002 : 4003, isExpired ? "Token expired" : "Unauthorized");
+        return;
+      }
+      const expectedAccountId = this.getMeta("account_id") ?? att.accountId ?? "default";
+      if (verified.payload.accountId !== expectedAccountId) {
+        this.sendWsError(ws, "UNAUTHORIZED", "Token account mismatch", authMsg.reqId);
+        ws.close(4003, "Account mismatch");
+        return;
+      }
+      if (!this.isDeviceActive(verified.payload.deviceId)) {
+        this.sendWsError(ws, "DEVICE_REVOKED", "Device is revoked or unknown", authMsg.reqId);
+        ws.close(4001, "Device revoked");
+        return;
+      }
+      const currentEpoch = this.getVaultEpoch();
+      if (verified.payload.vaultEpoch < currentEpoch) {
+        this.sendWsError(ws, "TOKEN_EPOCH_STALE", "Vault epoch changed; refresh token and re-wrap keys", authMsg.reqId);
+        ws.close(4002, "Token epoch stale");
+        return;
+      }
+      this.sql.exec("UPDATE devices SET last_seen_at = ? WHERE device_id = ?", Date.now(), verified.payload.deviceId);
+      const nextAtt: VaultSocketAttachment = {
+        accountId: verified.payload.accountId,
+        deviceId: verified.payload.deviceId,
+        vaultEpoch: verified.payload.vaultEpoch,
+        authenticated: true,
+      };
+      ws.serializeAttachment(nextAtt);
+      ws.send(
+        JSON.stringify({
+          type: "auth_ok",
+          accountId: nextAtt.accountId,
+          deviceId: nextAtt.deviceId,
+          vaultEpoch: nextAtt.vaultEpoch,
+          serverTime: Date.now(),
+          ...(authMsg.reqId !== undefined ? { reqId: authMsg.reqId } : {}),
+        })
+      );
+      return;
+    }
+
+    if (!this.isDeviceActive(att.deviceId)) {
+      ws.close(4001, "Device revoked");
       return;
     }
 

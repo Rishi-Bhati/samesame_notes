@@ -12,7 +12,7 @@ import { decodeShareToken, verifyDeviceToken } from "./crypto/token.js";
 import { HostedRegistryDO } from "./do/HostedRegistryDO.js";
 import { NoteRoomDO } from "./do/NoteRoomDO.js";
 import { VaultDO } from "./do/VaultDO.js";
-import { type Env, getServerMode, isHostedMode, type VerifiedDevice } from "./env.js";
+import { type Env, getServerMode, isHostedMode, PAIRING_RELAY_ACCOUNT_ID, type VerifiedDevice } from "./env.js";
 import {
   checkClientVersion,
   CORS_HEADERS,
@@ -330,20 +330,27 @@ export default {
     }
     if (method === "POST" && path === "/api/pair/session") {
       return withVersionHeaders(
-        await forwardToDO(getVaultStub(env, accountId), request, "/internal/pair/session", {
-          "X-Account-Id": accountId,
+        await forwardToDO(getVaultStub(env, PAIRING_RELAY_ACCOUNT_ID), request, "/internal/pair/session", {
+          "X-Account-Id": PAIRING_RELAY_ACCOUNT_ID,
         }),
         serverVersion,
         minClientVersion
       );
     }
-    if (
-      (method === "GET" && /^\/api\/pair\/session\/[^/]+$/.test(path)) ||
-      (method === "POST" && /^\/api\/pair\/session\/[^/]+\/approve$/.test(path))
-    ) {
+    if (method === "GET" && /^\/api\/pair\/session\/[^/]+$/.test(path)) {
       return withVersionHeaders(
-        await forwardToDO(getVaultStub(env, accountId), request, path.replace(/^\/api/, "/internal"), {
-          "X-Account-Id": accountId,
+        await forwardToDO(getVaultStub(env, PAIRING_RELAY_ACCOUNT_ID), request, path.replace(/^\/api/, "/internal"), {
+          "X-Account-Id": PAIRING_RELAY_ACCOUNT_ID,
+        }),
+        serverVersion,
+        minClientVersion
+      );
+    }
+    if (method === "POST" && /^\/api\/pair\/session\/[^/]+\/approve$/.test(path)) {
+      const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
+      return withVersionHeaders(
+        await forwardToDO(getVaultStub(env, resolvedAccountId), request, path.replace(/^\/api/, "/internal"), {
+          "X-Account-Id": resolvedAccountId,
         }),
         serverVersion,
         minClientVersion

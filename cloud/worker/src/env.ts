@@ -39,10 +39,13 @@ export interface VerifiedDevice {
   exp: number;
 }
 
+export const PAIRING_RELAY_ACCOUNT_ID = "__pairing_relay__";
+
 export interface VaultSocketAttachment {
   accountId: string;
   deviceId: string;
   vaultEpoch: number;
+  authenticated?: boolean;
 }
 
 export type RoomPermission = "owner" | "edit" | "view";

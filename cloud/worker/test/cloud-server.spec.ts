@@ -876,4 +876,106 @@ describe("SameSame Cloud Production Server", () => {
     const devices = (await devicesRes.json()) as DeviceListResponse;
     expect(devices.devices.some((d) => d.deviceId === approved.deviceId && d.platform === "web")).toBe(true);
   });
+
+  it("pairs a browser without requiring the browser to know or send an accountId", async () => {
+    const acct = uniqueAccount("acct-pair-no-id");
+    const phone = await bootstrapDevice(acct, "Phone Approver", "android");
+
+    // 1. Browser creates pairing session with NO X-Account-Id header
+    const createRes = await SELF.fetch("https://samesame.test/api/pair/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        browserPublicKey: "C".repeat(87),
+        deviceName: "Chromium on Linux",
+        platform: "web",
+        ttlSeconds: 300,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as PairSessionCreateResponse;
+
+    // 2. Phone approves using only its Bearer token (server resolves phone's vault)
+    const approveRes = await SELF.fetch(`https://samesame.test/api/pair/session/${created.sessionId}/approve`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${phone.deviceToken}`,
+      },
+      body: JSON.stringify({
+        phonePublicKey: "Q".repeat(87),
+        encryptedVaultKey: "opaque-vault-key-ciphertext",
+        vaultKeyNonce: "nonce-1234567890",
+      }),
+    });
+    expect(approveRes.status).toBe(200);
+    const approved = (await approveRes.json()) as PairSessionApproveResponse;
+    expect(approved.ok).toBe(true);
+
+    // 3. Browser polls with NO X-Account-Id header and learns the approver's vault accountId
+    const claimRes = await SELF.fetch(`https://samesame.test/api/pair/session/${created.sessionId}`, {
+      headers: { "X-Pairing-Poll-Token": created.pollToken },
+    });
+    expect(claimRes.status).toBe(200);
+    const claimed = (await claimRes.json()) as PairSessionPollResponse;
+    expect(claimed.status).toBe("approved");
+    expect(claimed.accountId).toBe(acct);
+    expect(claimed.deviceId).toBe(approved.deviceId);
+    expect(claimed.deviceToken).toBeTruthy();
+
+    // 4. Browser device is registered in the phone's vault
+    const devicesRes = await SELF.fetch("https://samesame.test/api/devices", {
+      headers: { Authorization: `Bearer ${claimed.deviceToken}` },
+    });
+    expect(devicesRes.status).toBe(200);
+    const devices = (await devicesRes.json()) as DeviceListResponse;
+    expect(devices.devices.some((d) => d.deviceId === approved.deviceId && d.deviceName === "Chromium on Linux")).toBe(true);
+  });
+
+  it("authenticates vault WebSocket via first auth message without token in URL", async () => {
+    const acct = uniqueAccount("acct-ws-first-msg-auth");
+    const dev = await bootstrapDevice(acct, "Browser WS", "web");
+
+    // 1. Connect with NO token in URL or Authorization header
+    const wsRes = await SELF.fetch(`https://samesame.test/ws/vault?accountId=${encodeURIComponent(acct)}`, {
+      headers: { Upgrade: "websocket" },
+    });
+    expect(wsRes.status).toBe(101);
+    const ws = wsRes.webSocket!;
+    ws.accept();
+
+    const received: Array<Record<string, unknown>> = [];
+    ws.addEventListener("message", (ev) => {
+      received.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
+    });
+
+    // 2. Send first-message auth
+    ws.send(JSON.stringify({ type: "auth", token: dev.deviceToken, reqId: "auth-1" }));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(received.length).toBe(1);
+    expect(received[0].type).toBe("auth_ok");
+    expect(received[0].accountId).toBe(acct);
+    expect(received[0].deviceId).toBe(dev.deviceId);
+
+    // 3. Subsequent ping works
+    ws.send(JSON.stringify({ type: "ping", ts: 42 }));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(received.some((m) => m.type === "pong" && m.ts === 42)).toBe(true);
+    ws.close();
+
+    // 4. Unauthenticated message before auth is rejected
+    const badRes = await SELF.fetch(`https://samesame.test/ws/vault?accountId=${encodeURIComponent(acct)}`, {
+      headers: { Upgrade: "websocket" },
+    });
+    expect(badRes.status).toBe(101);
+    const badWs = badRes.webSocket!;
+    badWs.accept();
+    const badMsgs: Array<Record<string, unknown>> = [];
+    badWs.addEventListener("message", (ev) => {
+      badMsgs.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
+    });
+    badWs.send(JSON.stringify({ type: "ping", ts: 1 }));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(badMsgs.some((m) => m.type === "error" && m.code === "UNAUTHORIZED")).toBe(true);
+  });
 });
