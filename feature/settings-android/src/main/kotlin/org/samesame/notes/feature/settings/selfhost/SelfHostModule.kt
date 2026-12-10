@@ -15,7 +15,7 @@ import org.samesame.notes.cloud.deployer.cloudflare.JvmDeployRandom
 import org.samesame.notes.cloud.deployer.cloudflare.UrlConnectionHttpTransport
 import org.samesame.notes.platform.api.AppDirs
 import org.samesame.notes.platform.api.KeyVault
-import org.samesame.notes.sync.api.KeyStore
+import org.samesame.notes.sync.api.SyncController
 import javax.inject.Singleton
 
 @Module
@@ -48,13 +48,8 @@ internal object SelfHostModule {
 
     @Provides
     @Singleton
-    fun syncKeyStore(appDirs: AppDirs, keyVault: KeyVault): KeyStore =
-        AndroidSyncKeyStore(appDirs, keyVault)
-
-    @Provides
-    @Singleton
-    fun cloudOwnerPairer(syncKeyStore: KeyStore): CloudOwnerPairer =
-        AndroidCloudOwnerPairer(syncKeyStore)
+    fun cloudOwnerPairer(syncController: SyncController): CloudOwnerPairer =
+        AndroidCloudOwnerPairer(syncController)
 
     @Provides
     @Singleton

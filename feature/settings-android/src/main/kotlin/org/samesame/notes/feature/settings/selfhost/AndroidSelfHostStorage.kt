@@ -2,21 +2,13 @@ package org.samesame.notes.feature.settings.selfhost
 
 import android.content.Context
 import android.os.Build
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.samesame.notes.cloud.deployer.api.WorkerBundle
 import org.samesame.notes.cloud.deployer.cloudflare.BundleParser
 import org.samesame.notes.platform.api.AppDirs
 import org.samesame.notes.platform.api.KeyVault
-import org.samesame.notes.sync.api.AuthSession
-import org.samesame.notes.sync.api.KeyStore
-import org.samesame.notes.sync.api.SyncPlatform
-import org.samesame.notes.sync.api.WrappedKey
-import org.samesame.notes.sync.cloud.SameSameCloudTransport
+import org.samesame.notes.sync.api.SyncController
 import java.io.File
-import java.security.SecureRandom
 
 private val selfHostJson = Json { ignoreUnknownKeys = true; prettyPrint = false }
 
@@ -81,108 +73,26 @@ class AndroidCloudDeployConfigStore(appDirs: AppDirs) : CloudDeployConfigStore {
 }
 
 /**
- * Android Keystore-sealed [KeyStore] for `sync:cloud` credentials (vault key, device session, wrapped note keys).
- * Stored under `noBackupFilesDir/cloud/sync_keys/` so secrets remain device-bound.
- */
-class AndroidSyncKeyStore(
-    appDirs: AppDirs,
-    private val keyVault: KeyVault,
-) : KeyStore {
-    private val dir = File(appDirs.noBackupDir, "cloud/sync_keys")
-    private val vaultKeyFile = File(dir, "vault_key.bin")
-    private val sessionFile = File(dir, "session.bin")
-    private val noteKeysFile = File(dir, "note_keys.bin")
-    private val lock = Mutex()
-
-    override suspend fun loadVaultKey(): ByteArray? = lock.withLock {
-        if (!vaultKeyFile.isFile) return@withLock null
-        runCatching { keyVault.open(vaultKeyFile.readBytes()) }.getOrNull()
-    }
-
-    override suspend fun saveVaultKey(key: ByteArray) = lock.withLock {
-        writeAtomic(vaultKeyFile, keyVault.seal(key))
-    }
-
-    override suspend fun clearVaultKey() = lock.withLock {
-        vaultKeyFile.delete()
-        Unit
-    }
-
-    override suspend fun loadSession(): AuthSession? = lock.withLock {
-        if (!sessionFile.isFile) return@withLock null
-        runCatching {
-            val text = keyVault.open(sessionFile.readBytes()).decodeToString()
-            selfHostJson.decodeFromString(AuthSession.serializer(), text)
-        }.getOrNull()
-    }
-
-    override suspend fun saveSession(session: AuthSession) = lock.withLock {
-        val text = selfHostJson.encodeToString(AuthSession.serializer(), session)
-        writeAtomic(sessionFile, keyVault.seal(text.encodeToByteArray()))
-    }
-
-    override suspend fun clearSession() = lock.withLock {
-        sessionFile.delete()
-        Unit
-    }
-
-    override suspend fun loadWrappedNoteKey(noteId: String): WrappedKey? = lock.withLock {
-        readNoteKeysLocked()[noteId]
-    }
-
-    override suspend fun saveWrappedNoteKey(noteId: String, wrapped: WrappedKey) = lock.withLock {
-        val current = readNoteKeysLocked().toMutableMap()
-        current[noteId] = wrapped
-        writeNoteKeysLocked(current)
-    }
-
-    override suspend fun removeWrappedNoteKey(noteId: String) = lock.withLock {
-        val current = readNoteKeysLocked().toMutableMap()
-        if (current.remove(noteId) != null) writeNoteKeysLocked(current)
-    }
-
-    override suspend fun listWrappedNoteKeys(): Map<String, WrappedKey> = lock.withLock {
-        readNoteKeysLocked()
-    }
-
-    private fun readNoteKeysLocked(): Map<String, WrappedKey> {
-        if (!noteKeysFile.isFile) return emptyMap()
-        return runCatching {
-            val text = keyVault.open(noteKeysFile.readBytes()).decodeToString()
-            selfHostJson.decodeFromString<Map<String, WrappedKey>>(text)
-        }.getOrDefault(emptyMap())
-    }
-
-    private fun writeNoteKeysLocked(map: Map<String, WrappedKey>) {
-        val text = selfHostJson.encodeToString(map)
-        writeAtomic(noteKeysFile, keyVault.seal(text.encodeToByteArray()))
-    }
-}
-
-/**
- * Pairs this Android device as the owner of a freshly deployed SameSame Cloud via `sync:cloud`
- * ([SameSameCloudTransport.bootstrap]). Ensures a 256-bit vault key exists in [AndroidSyncKeyStore] first.
+ * Pairs this Android device as the owner of a freshly deployed SameSame Cloud via [SyncController].
+ * When a vault already exists on this device, moves it to the new cloud while keeping the vault key.
  */
 class AndroidCloudOwnerPairer(
-    private val syncKeyStore: KeyStore,
+    private val syncController: SyncController,
 ) : CloudOwnerPairer {
     override suspend fun pairAsOwner(serverUrl: String, setupCode: String, deviceName: String): PairingOutcome {
         return try {
-            if (syncKeyStore.loadVaultKey() == null) {
-                val vaultKey = ByteArray(32).also { SecureRandom().nextBytes(it) }
-                syncKeyStore.saveVaultKey(vaultKey)
-            }
-            val transport = SameSameCloudTransport(
-                serverUrl = serverUrl,
-                keyStore = syncKeyStore,
-            )
+            syncController.start()
             val label = deviceName.ifBlank { Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android device" }
-            val session = transport.bootstrap(
-                setupCode = setupCode,
-                deviceName = label,
-                platform = SyncPlatform.ANDROID,
+            val wasEnabled = syncController.setup.value.enabled
+            if (wasEnabled) {
+                syncController.moveToCloud(serverUrl = serverUrl, setupCode = setupCode, deviceName = label)
+            } else {
+                syncController.createVault(serverUrl = serverUrl, setupCode = setupCode, deviceName = label)
+            }
+            PairingOutcome.Success(
+                deviceId = syncController.setup.value.deviceId,
+                movedFromPreviousCloud = wasEnabled,
             )
-            PairingOutcome.Success(session)
         } catch (e: Exception) {
             PairingOutcome.Failure(e.message ?: "Could not pair this device with your new cloud.")
         }

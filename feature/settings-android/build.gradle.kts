@@ -33,7 +33,6 @@ dependencies {
     implementation(projects.cloud.deployer.deployerApi)
     implementation(projects.cloud.deployer.deployerCloudflare)
     implementation(projects.sync.api)
-    implementation(projects.sync.cloud)
     implementation(projects.platform.api)
     implementation(projects.feature.lockAndroid)
     implementation(projects.feature.shareAndroid)
