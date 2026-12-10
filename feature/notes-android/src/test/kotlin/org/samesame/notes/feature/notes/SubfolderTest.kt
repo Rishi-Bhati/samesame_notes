@@ -14,9 +14,11 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
+import org.samesame.notes.core.data.repository.AppSettingsRepository
 import org.samesame.notes.core.data.repository.FolderRepository
 import org.samesame.notes.core.data.repository.NoteRepository
 import org.samesame.notes.core.data.repository.UserPreferencesRepository
+import org.samesame.notes.core.model.AppSettings
 import org.samesame.notes.core.model.Folder
 import org.samesame.notes.core.model.FolderId
 import org.samesame.notes.core.model.Limits
@@ -153,10 +155,15 @@ class SubfolderTest {
         override suspend fun setShowFolderCards(show: Boolean) = Unit
     }
 
+    private val fakeSettings = object : AppSettingsRepository {
+        override val settings = MutableStateFlow(AppSettings())
+        override suspend fun update(transform: (AppSettings) -> AppSettings) = Unit
+    }
+
     @Test
     fun createFolderUnderPassesTheSelectedFolderAsParent() = runTest(dispatcher) {
         val calls = CreateCalls()
-        val vm = NotesViewModel(fakeNotes(), fakeFolders(calls), fakePrefs, androidx.lifecycle.SavedStateHandle())
+        val vm = NotesViewModel(fakeNotes(), fakeFolders(calls), fakePrefs, androidx.lifecycle.SavedStateHandle(), fakeSettings)
 
         vm.createFolderUnder("Child", 123L, FolderId("parent"))
         advanceUntilIdle()
@@ -170,7 +177,7 @@ class SubfolderTest {
     @Test
     fun createFolderUnderWithNullParentStaysTopLevel() = runTest(dispatcher) {
         val calls = CreateCalls()
-        val vm = NotesViewModel(fakeNotes(), fakeFolders(calls), fakePrefs, androidx.lifecycle.SavedStateHandle())
+        val vm = NotesViewModel(fakeNotes(), fakeFolders(calls), fakePrefs, androidx.lifecycle.SavedStateHandle(), fakeSettings)
 
         vm.createFolderUnder("Top", null, null)
         advanceUntilIdle()
@@ -194,7 +201,7 @@ class SubfolderTest {
             override suspend fun lockedNoteIdsIn(ids: List<FolderId>): List<org.samesame.notes.core.model.NoteId> = emptyList()
             override suspend fun purgeExpiredTrash() = Unit
         }
-        val vm = NotesViewModel(fakeNotes(), refusing, fakePrefs, androidx.lifecycle.SavedStateHandle())
+        val vm = NotesViewModel(fakeNotes(), refusing, fakePrefs, androidx.lifecycle.SavedStateHandle(), fakeSettings)
 
         vm.createFolderUnder("Too deep", null, FolderId("deep"))
         advanceUntilIdle()

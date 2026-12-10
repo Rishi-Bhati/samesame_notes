@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.SavedStateHandle
 import dagger.hilt.android.lifecycle.HiltViewModel
+import org.samesame.notes.core.data.repository.AppSettingsRepository
 import org.samesame.notes.core.data.repository.FolderRepository
 import org.samesame.notes.core.data.repository.NoteRepository
 import org.samesame.notes.core.data.repository.UserPreferencesRepository
@@ -19,9 +20,11 @@ class NotesViewModel @Inject constructor(
     folders: FolderRepository,
     preferences: UserPreferencesRepository,
     savedState: SavedStateHandle,
+    appSettings: AppSettingsRepository,
 ) : NotesStateHolder(
     notes, folders, preferences, SavedStateHandleViewState(savedState), AndroidPreviewDecoder,
     runCatching { android.content.res.Resources.getSystem().displayMetrics.widthPixels }.getOrDefault(0), // 0 in JVM tests
+    appSettings,
 )
 
 /**

@@ -15,9 +15,11 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
+import org.samesame.notes.core.data.repository.AppSettingsRepository
 import org.samesame.notes.core.data.repository.FolderRepository
 import org.samesame.notes.core.data.repository.NoteRepository
 import org.samesame.notes.core.data.repository.UserPreferencesRepository
+import org.samesame.notes.core.model.AppSettings
 import org.samesame.notes.core.model.Folder
 import org.samesame.notes.core.model.FolderId
 import org.samesame.notes.core.model.NoteCounts
@@ -68,9 +70,14 @@ class SortDirectionToggleTest {
         override suspend fun setShowFolderCards(show: Boolean) { preferences.value = preferences.value.copy(showFolderCards = show) }
     }
 
+    private val fakeSettings = object : AppSettingsRepository {
+        override val settings = MutableStateFlow(AppSettings())
+        override suspend fun update(transform: (AppSettings) -> AppSettings) = Unit
+    }
+
     @Test
     fun eachTapFlipsTheDirection() = runTest(dispatcher) {
-        val vm = NotesViewModel(notes, folders, prefs, androidx.lifecycle.SavedStateHandle())
+        val vm = NotesViewModel(notes, folders, prefs, androidx.lifecycle.SavedStateHandle(), fakeSettings)
         val job = backgroundScope.launch(dispatcher) { vm.uiState.collect {} }
         advanceUntilIdle()
         assertThat(vm.uiState.value.preferences.sortDirection).isEqualTo(SortDirection.Descending)

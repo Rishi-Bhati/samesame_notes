@@ -17,9 +17,11 @@ import org.junit.Before
 import org.junit.Test
 import org.samesame.notes.core.data.pdf.PdfImportError
 import org.samesame.notes.core.data.pdf.PdfImportException
+import org.samesame.notes.core.data.repository.AppSettingsRepository
 import org.samesame.notes.core.data.repository.FolderRepository
 import org.samesame.notes.core.data.repository.NoteRepository
 import org.samesame.notes.core.data.repository.UserPreferencesRepository
+import org.samesame.notes.core.model.AppSettings
 import org.samesame.notes.core.model.Folder
 import org.samesame.notes.core.model.FolderId
 import org.samesame.notes.core.model.Note
@@ -121,8 +123,13 @@ class NotesActionsTest {
         override suspend fun setShowFolderCards(show: Boolean) = Unit
     }
 
+    private val fakeSettings = object : AppSettingsRepository {
+        override val settings = MutableStateFlow(AppSettings())
+        override suspend fun update(transform: (AppSettings) -> AppSettings) = Unit
+    }
+
     private fun viewModel(calls: Calls, notes: List<Note>) =
-        NotesViewModel(fakeNotes(notes, calls), fakeFolders(calls), fakePrefs, androidx.lifecycle.SavedStateHandle())
+        NotesViewModel(fakeNotes(notes, calls), fakeFolders(calls), fakePrefs, androidx.lifecycle.SavedStateHandle(), fakeSettings)
 
     @Test
     fun moveSendsTheSelectionToTheChosenFolderAndLeavesSelectionMode() = runTest(dispatcher) {
@@ -352,7 +359,7 @@ class NotesActionsTest {
     fun folderAndSelectionAreWrittenToTheSavedState() = runTest(dispatcher) {
         val calls = Calls()
         val saved = androidx.lifecycle.SavedStateHandle()
-        val vm = NotesViewModel(fakeNotes(listOf(note("a"), note("b")), calls), fakeFolders(calls), fakePrefs, saved)
+        val vm = NotesViewModel(fakeNotes(listOf(note("a"), note("b")), calls), fakeFolders(calls), fakePrefs, saved, fakeSettings)
         val job = backgroundScope.launch(dispatcher) { vm.uiState.collect {} }
         advanceUntilIdle()
 
@@ -377,7 +384,7 @@ class NotesActionsTest {
                 "notes.folderSelection" to arrayListOf<String>(),
             ),
         )
-        val vm = NotesViewModel(fakeNotes(listOf(note("a"), note("b")), calls), fakeFolders(calls), fakePrefs, saved)
+        val vm = NotesViewModel(fakeNotes(listOf(note("a"), note("b")), calls), fakeFolders(calls), fakePrefs, saved, fakeSettings)
         val job = backgroundScope.launch(dispatcher) { vm.uiState.collect {} }
         advanceUntilIdle()
 
@@ -390,7 +397,7 @@ class NotesActionsTest {
     @Test
     fun createMarkdownNoteForwardsCurrentFolder() = runTest(dispatcher) {
         val calls = Calls()
-        val vm = NotesViewModel(fakeNotes(emptyList(), calls), fakeFolders(calls), fakePrefs, androidx.lifecycle.SavedStateHandle())
+        val vm = NotesViewModel(fakeNotes(emptyList(), calls), fakeFolders(calls), fakePrefs, androidx.lifecycle.SavedStateHandle(), fakeSettings)
         val job = backgroundScope.launch(dispatcher) { vm.uiState.collect {} }
         advanceUntilIdle()
 
