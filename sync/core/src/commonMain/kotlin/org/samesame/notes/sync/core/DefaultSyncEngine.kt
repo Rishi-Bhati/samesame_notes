@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+import org.samesame.notes.sync.api.AuthSession
 import org.samesame.notes.sync.api.CatalogEntry
 import org.samesame.notes.sync.api.CatalogRecordUpload
 import org.samesame.notes.sync.api.ConflictCopy
@@ -468,10 +469,12 @@ class DefaultSyncEngine(
                     runCatching { transport.disconnect() }
                     return
                 }
-                // Refresh session to pick up new vaultEpoch or detect revocation.
+                // Refresh session to pick up new vaultEpoch or detect revocation. SEC-4: skip it when this device
+                // already holds a token for the new epoch (it is the one that removed the other device and
+                // refreshed right away), so the same refresh token is not spent twice.
                 val refreshedOk = runCatching {
-                    val refreshed = transport.refreshSession()
-                    keyStore.saveSession(refreshed)
+                    val held = keyStore.loadSession()
+                    if (held == null || held.vaultEpoch < event.vaultEpoch) refreshSessionAndSave()
                 }.onFailure { err ->
                     if (err is SyncTransportException && (err.httpStatus == 401 || err.httpStatus == 403)) {
                         _status.value = SyncStatus.Error(
@@ -850,13 +853,24 @@ class DefaultSyncEngine(
         )
     }
 
+    /**
+     * Refreshes through the transport. The cloud transport saves the new session itself; only store the result
+     * when nothing else was saved meanwhile (SEC-4: overwriting a newer session with an older one would make the
+     * next refresh replay a spent refresh token, which the server treats as theft).
+     */
+    private suspend fun refreshSessionAndSave(): AuthSession {
+        val before = keyStore.loadSession()?.refreshToken
+        val refreshed = transport.refreshSession()
+        if (keyStore.loadSession()?.refreshToken == before) keyStore.saveSession(refreshed)
+        return refreshed
+    }
+
     private suspend fun <T> withTokenRefresh(block: suspend () -> T): T {
         return try {
             block()
         } catch (e: SyncTransportException) {
             if (e.httpStatus == 401 && (e.errorCode == "TOKEN_EXPIRED" || e.errorCode == "TOKEN_EPOCH_STALE")) {
-                val refreshed = transport.refreshSession()
-                keyStore.saveSession(refreshed)
+                refreshSessionAndSave()
                 block()
             } else {
                 throw e

@@ -17,6 +17,7 @@ import org.samesame.notes.sync.api.ConflictCopy
 import org.samesame.notes.sync.api.KeyStore
 import org.samesame.notes.sync.api.LocalNoteStore
 import org.samesame.notes.sync.api.SyncPlatform
+import org.samesame.notes.sync.api.SyncStatus
 import org.samesame.notes.sync.api.WrappedKey
 import org.samesame.notes.sync.cloud.SameSameCloudTransport
 import org.samesame.notes.sync.cloud.createDefaultCloudHttpClient
@@ -248,6 +249,12 @@ private fun parseFlags(args: List<String>): Map<String, String> {
     return out
 }
 
+/**
+ * Process exit code for the engine's status after a command: 1 when sync ended in an error (e.g. DEVICE_REVOKED),
+ * so scripts can tell failure from success; 0 otherwise.
+ */
+internal fun exitCodeFor(status: SyncStatus): Int = if (status is SyncStatus.Error) 1 else 0
+
 fun main(args: Array<String>) = runBlocking {
     if (args.isEmpty()) usage()
     val cmd = args[0]
@@ -260,6 +267,7 @@ fun main(args: Array<String>) = runBlocking {
     println("text-crdt engine: ${crdtFactory.engineName} (available=${crdtFactory.isAvailable})")
 
     val httpClient = createDefaultCloudHttpClient()
+    var finalStatus: SyncStatus? = null
     try {
         when (cmd) {
             "join" -> {
@@ -288,6 +296,7 @@ fun main(args: Array<String>) = runBlocking {
                     textCrdtFactory = crdtFactory,
                 )
                 engine.syncNow()
+                finalStatus = engine.status.value
                 println("paired deviceId=${session.deviceId} accountId=${session.accountId} status=${engine.status.value}")
                 printNotes(localStore)
             }
@@ -340,12 +349,18 @@ fun main(args: Array<String>) = runBlocking {
                         println("body:\n$bodyText")
                     }
                 }
+                finalStatus = engine.status.value
             }
 
             else -> usage()
         }
     } finally {
         httpClient.close()
+    }
+    val status = finalStatus
+    if (status != null && exitCodeFor(status) != 0) {
+        System.err.println("sync failed: $status")
+        exitProcess(exitCodeFor(status))
     }
 }
 
