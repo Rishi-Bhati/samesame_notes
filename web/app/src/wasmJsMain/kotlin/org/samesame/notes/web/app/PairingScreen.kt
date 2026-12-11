@@ -61,19 +61,53 @@ import kotlin.js.Promise
 
 private fun browserOrigin(): String = js("(globalThis.location && /^https?:$/.test(globalThis.location.protocol)) ? globalThis.location.origin : ''")
 
-/** GETs `<origin>/api/health` (3 s timeout) and returns the body, or '' when it fails or isn't JSON. */
+/**
+ * Quietly probes `<origin>/api/health` (3 s timeout) and returns the body, or '' when it fails or isn't JSON.
+ * Uses the service worker probe path when active (turning non-200 into a synthetic 200 so static hosts don't log
+ * a 404 console error), and otherwise only probes `/api/health` if the page response carries `X-Server-Version`.
+ */
 private fun jsFetchOwnHealth(path: String): Promise<JsAny?> = js(
     """(async () => {
       try {
         if (!globalThis.location || !/^https?:$/.test(globalThis.location.protocol)) return '';
         const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const timer = ctl ? setTimeout(() => ctl.abort(), 3000) : null;
-        const res = await fetch(globalThis.location.origin + path, { cache: 'no-store', signal: ctl ? ctl.signal : undefined });
+        const signal = ctl ? ctl.signal : undefined;
+        const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : null;
+        if (sw && !sw.controller && sw.getRegistration) {
+          const reg = await Promise.race([
+            sw.getRegistration(),
+            new Promise(r => setTimeout(() => r(null), 150))
+          ]);
+          if (reg && (reg.installing || reg.waiting) && !sw.controller) {
+            await new Promise(resolve => {
+              const done = () => { sw.removeEventListener('controllerchange', done); resolve(); };
+              sw.addEventListener('controllerchange', done);
+              setTimeout(done, 400);
+            });
+          }
+        }
+        if (sw && sw.controller) {
+          const res = await fetch(globalThis.location.origin + path, {
+            cache: 'no-store',
+            headers: { 'X-SameSame-Probe': '1' },
+            signal
+          });
+          if (timer) clearTimeout(timer);
+          if (!res.ok) return '';
+          const type = res.headers.get('content-type') || '';
+          return type.indexOf('json') >= 0 ? await res.text() : '';
+        }
+        const selfRes = await fetch(globalThis.location.href, { cache: 'no-store', signal });
+        if (selfRes.headers && selfRes.headers.get('x-server-version')) {
+          const res = await fetch(globalThis.location.origin + path, { cache: 'no-store', signal });
+          if (timer) clearTimeout(timer);
+          if (!res.ok) return '';
+          const type = res.headers.get('content-type') || '';
+          return type.indexOf('json') >= 0 ? await res.text() : '';
+        }
         if (timer) clearTimeout(timer);
-        if (!res.ok) return '';
-        const type = res.headers.get('content-type') || '';
-        if (type.indexOf('json') < 0) return '';
-        return await res.text();
+        return '';
       } catch (_) {
         return '';
       }

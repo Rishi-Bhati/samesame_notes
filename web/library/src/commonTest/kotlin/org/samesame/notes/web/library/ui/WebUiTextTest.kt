@@ -34,6 +34,7 @@ class WebUiTextTest {
     @Test
     fun cloudHealthDetection() {
         assertTrue(PairingServerDefault.isCloudHealthBody("""{"ok":true,"service": "samesame-cloud","mode":"hosted"}"""))
+        assertFalse(PairingServerDefault.isCloudHealthBody("""{"ok":false}"""))
         assertFalse(PairingServerDefault.isCloudHealthBody("<!doctype html><html>"))
         assertFalse(PairingServerDefault.isCloudHealthBody(null))
     }
@@ -41,8 +42,10 @@ class WebUiTextTest {
     @Test
     fun folderDeleteWording() {
         assertEquals("“Work” will be deleted.", FolderDeletePrompt.message("Work", 0))
-        assertEquals("“Work” will be deleted. Its note stays in All notes.", FolderDeletePrompt.message("Work", 1))
+        assertEquals("“Work” will be deleted. Its 1 note stays in All notes.", FolderDeletePrompt.message("Work", 1))
         assertEquals("“Work” will be deleted. Its 3 notes stay in All notes.", FolderDeletePrompt.message("Work", 3))
+        assertEquals("Folder “Work” deleted", FolderDeletePrompt.doneBanner("Work", 0))
+        assertEquals("Folder “Work” deleted · 1 note moved to All notes", FolderDeletePrompt.doneBanner("Work", 1))
         assertEquals("Folder “Work” deleted · 3 notes moved to All notes", FolderDeletePrompt.doneBanner("Work", 3))
     }
 }
