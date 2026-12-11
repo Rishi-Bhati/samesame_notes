@@ -1,5 +1,6 @@
 package org.samesame.notes.feature.notes
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,11 +68,14 @@ internal fun SearchScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     var menu by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { focus.requestFocus() }
+    // Both ways out of search (bar arrow, system Back) forget the query.
+    val leave = { viewModel.close(); onBack() }
+    BackHandler(onBack = leave)
 
     Column(Modifier.fillMaxSize().background(colors.background).imePadding()) {
         SimpleTopBar(
             navigationIcon = {
-                IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = leave, modifier = Modifier.size(40.dp)) {
                     Icon(AppIcons.Back, stringResource(R.string.feature_notes_back), tint = colors.textPrimary)
                 }
             },

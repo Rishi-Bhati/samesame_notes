@@ -205,7 +205,6 @@ private fun NotesRouteContent(
             }
         }
         Page.Search -> {
-            BackHandler { page = Page.Notes }
             SearchScreen(onBack = { page = Page.Notes }, onOpenNote = onOpenNote, onSearchSettings = { page = Page.SearchSettings })
         }
         Page.SearchSettings -> {

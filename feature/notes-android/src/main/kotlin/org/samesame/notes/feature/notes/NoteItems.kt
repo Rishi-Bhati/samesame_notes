@@ -319,8 +319,12 @@ internal fun FolderCard(
         Column(
             Modifier.fillMaxSize().padding(top = 5.dp).background(colors.card, RoundedCornerShape(12.dp)).padding(horizontal = 9.dp, vertical = 6.dp),
         ) {
-            Text(folder.noteCount.toString(), fontSize = 11.sp, color = colors.textSecondary)
-            Text(folder.name, style = SameSameText.CardTitle, fontWeight = FontWeight.Bold, color = colors.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // Reference sub-folder tile sizes (10 sp count, 12 sp name): two lines of the name fit in the 66 dp tile.
+            Text(folder.noteCount.toString(), fontSize = 10.sp, lineHeight = 14.sp, color = colors.textSecondary)
+            Text(
+                folder.name, style = SameSameText.CardTitle.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                fontWeight = FontWeight.Bold, color = colors.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
         }
         SelectionFade(selecting) { fade ->
             SelectionCircle(selected, Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = 4.dp).then(fade))
