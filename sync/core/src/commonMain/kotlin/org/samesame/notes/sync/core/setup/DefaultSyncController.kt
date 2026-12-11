@@ -123,16 +123,24 @@ class DefaultSyncController(
         ensureLoaded()
         val url = normalizeUrl(serverUrl)
         stopEngineLocked()
-        forgetLocked()
+        // Nothing local is cleared until the cloud accepted the setup code: a refused code (cloud already has an
+        // owner, wrong code, offline) must leave this device's current sync exactly as it was.
+        val oldSession = keyStore.loadSession()
         val accountId = newAccountId()
         val t = transportFactory.create(url, accountId, keyStore)
         _status.value = SyncStatus.Pairing
-        try {
+        val session = try {
             t.bootstrap(setupCode.trim(), deviceName, platform)
         } catch (e: Exception) {
-            _status.value = SyncStatus.Off
+            if (oldSession != null) keyStore.saveSession(oldSession) else keyStore.clearSession()
+            if (_setup.value.enabled) launchEngineLocked()
+            if (_engine.value == null) _status.value = SyncStatus.Off
             throw mapError(e, SyncSetupError.SetupCode)
         }
+        // Accepted: now leave the previous vault and keep only the new cloud's session.
+        forgetLocked()
+        keyStore.saveSession(session)
+        _status.value = SyncStatus.Pairing
         val vaultKey = SyncCrypto.generateRandomKey()
         keyStore.saveVaultKey(vaultKey)
         // S13: register derived recovery-code verifier hash on server so destructive actions require recovery proof.

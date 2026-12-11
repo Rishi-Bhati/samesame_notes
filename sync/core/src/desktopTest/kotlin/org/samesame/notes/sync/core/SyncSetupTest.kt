@@ -485,6 +485,81 @@ class SyncSetupTest {
         }
     }
 
+    /** INT7: a refused setup code (owner exists, wrong code, offline) must not wipe this device's working sync. */
+    @Test
+    fun refusedBootstrapKeepsThePreviousSessionSettingsAndVaultKey(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val keyStore = InMemoryKeyStore()
+            val settingsStore = InMemorySyncSettingsStore()
+            val stateStore = InMemorySyncStateStore()
+            var resets = 0
+            var failNextBootstrap: Exception? = null
+            val controller = controllerWith(scope, keyStore, settingsStore, stateStore, onVaultReset = { resets++ }) { t ->
+                failNextBootstrap?.let { t.bootstrapError = it }
+            }
+            controller.createVault("https://samesame-dev.rishibhati.in", "SETUP-1", "Pixel")
+            controller.confirmRecoveryKit()
+            keyStore.saveWrappedNoteKey("note-1", WrappedKey("ct", "iv"))
+            val session = keyStore.loadSession()
+            val vaultKey = keyStore.loadVaultKey()!!.copyOf()
+            val settings = settingsStore.load()
+            val setup = controller.setup.value
+            val resetsBefore = resets
+
+            val refusals = listOf(
+                SyncTransportException(409, "SETUP_CODE_USED", "used") to SyncSetupError.SetupCodeUsed,
+                SyncTransportException(401, "INVALID_SETUP_CODE", "bad") to SyncSetupError.SetupCode,
+                SyncTransportException(message = "offline", isTransient = true) to SyncSetupError.Network,
+            )
+            for ((error, expected) in refusals) {
+                failNextBootstrap = error
+                val ex = assertThrows(SyncSetupException::class.java) {
+                    runBlocking { controller.createVault("https://own.example.com", "OWN-1", "Pixel") }
+                }
+                assertThat(ex.error).isEqualTo(expected)
+                assertThat(keyStore.loadSession()).isEqualTo(session)
+                assertThat(keyStore.loadVaultKey()).isEqualTo(vaultKey)
+                assertThat(keyStore.loadWrappedNoteKey("note-1")).isNotNull()
+                assertThat(settingsStore.load()).isEqualTo(settings)
+                assertThat(controller.setup.value).isEqualTo(setup)
+                assertThat(controller.engine.value).isNotNull()
+                assertThat(resets).isEqualTo(resetsBefore)
+            }
+
+            // Accepted: only now is the previous vault forgotten and the new one saved.
+            failNextBootstrap = null
+            controller.createVault("https://own.example.com", "OWN-1", "Pixel")
+            assertThat(controller.setup.value.enabled).isTrue()
+            assertThat(controller.setup.value.serverUrl).isEqualTo("https://own.example.com")
+            assertThat(controller.setup.value.accountId).isNotEqualTo(setup.accountId)
+            assertThat(keyStore.loadSession()?.serverUrl).isEqualTo("https://own.example.com")
+            assertThat(keyStore.loadVaultKey()).isNotEqualTo(vaultKey)
+            assertThat(keyStore.listWrappedNoteKeys()).isEmpty()
+            assertThat(resets).isEqualTo(resetsBefore + 1)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun refusedFirstBootstrapLeavesSyncOff(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val keyStore = InMemoryKeyStore()
+            val controller = controllerWith(scope, keyStore) { it.bootstrapError = SyncTransportException(409, "SETUP_CODE_USED", "used") }
+            assertThrows(SyncSetupException::class.java) {
+                runBlocking { controller.createVault("https://own.example.com", "OWN-1", "Pixel") }
+            }
+            assertThat(controller.setup.value.enabled).isFalse()
+            assertThat(controller.status.value).isEqualTo(SyncStatus.Off)
+            assertThat(keyStore.loadSession()).isNull()
+            assertThat(keyStore.loadVaultKey()).isNull()
+        } finally {
+            scope.cancel()
+        }
+    }
+
     /** SEC-3 K4b: after a rotation the same 24 words still open the vault, also after moving to another cloud. */
     @Test
     fun recoveryWordsStayTheFirstKeyAfterRotationAndAMove(): Unit = runBlocking {
