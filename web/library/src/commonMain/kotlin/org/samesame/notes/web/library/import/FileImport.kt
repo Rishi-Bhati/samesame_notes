@@ -92,6 +92,34 @@ fun interface PdfInspector {
     suspend fun inspect(bytes: ByteArray, password: String?): PdfInspection
 }
 
+/** What a [PdfPasswordRemover] made of a protected PDF. */
+sealed interface PdfPasswordRemoval {
+    /** [bytes] is the same document without encryption: it opens with no password. */
+    class Unlocked(val bytes: ByteArray) : PdfPasswordRemoval
+
+    /** The password did not unlock the file. */
+    data object WrongPassword : PdfPasswordRemoval
+
+    /** The file could not be unlocked; [message] is shown to the user. */
+    data class Failed(val message: String) : PdfPasswordRemoval
+}
+
+/**
+ * Makes an unlocked copy of a password-protected PDF, as the Android importer does (`PdfPasswordManager.unlock`):
+ * the note keeps that copy, so it opens on every device without a password, and the password itself is never stored.
+ * `web:app` wires the pure Kotlin `web:pdf-unlock` implementation; tests use a fake.
+ */
+fun interface PdfPasswordRemover {
+    suspend fun removePassword(bytes: ByteArray, password: String): PdfPasswordRemoval
+
+    companion object {
+        /** No remover: a password-protected PDF cannot be imported. */
+        val None: PdfPasswordRemover = PdfPasswordRemover { _, _ ->
+            PdfPasswordRemoval.Failed("SameSame cannot remove this PDF's password")
+        }
+    }
+}
+
 /** Asks the user for a PDF password. [wrongPassword] is true when the previous attempt was rejected. */
 fun interface PdfPasswordPrompt {
     /** Returns the password, or null when the user gives up (the file is then left out quietly). */
@@ -118,6 +146,9 @@ sealed interface FileImportResult {
  * * `.pdf` becomes the same PDF-backed note shape the Android app creates: one page per PDF page, the original
  *   PDF kept in `media/pdf-import.pdf`, each page `TemplateRef.Image` + `PdfBackground` with its own point size so
  *   the viewer (lazy pdf.js) and export work identically to an imported `.ssnote`.
+ * * A password-protected `.pdf` is stored as an unlocked copy ([PdfPasswordRemover]), never as the encrypted
+ *   original: the viewer, export and other devices open the note's PDF without a password, and the password is not
+ *   kept anywhere. Same as Android's import.
  * * Anything else gets [ImportFileTypes.UNSUPPORTED_MESSAGE].
  */
 class FileImporter(
@@ -127,6 +158,7 @@ class FileImporter(
     private val newNoteId: () -> String = {
         "pdf-${Random.nextLong().and(Long.MAX_VALUE).toString(16)}"
     },
+    private val passwordRemover: PdfPasswordRemover = PdfPasswordRemover.None,
 ) {
     suspend fun importFile(
         fileName: String,
@@ -162,7 +194,10 @@ class FileImporter(
         var prompts = 0
         while (true) {
             when (val inspection = pdfInspector.inspect(bytes, password)) {
-                is PdfInspection.Ready -> return createNote(fileName, bytes, inspection.pages, folderId)
+                is PdfInspection.Ready -> {
+                    if (password == null) return createNote(fileName, bytes, inspection.pages, folderId)
+                    return createUnlockedNote(fileName, bytes, password, inspection.pages.size, folderId)
+                }
                 is PdfInspection.PasswordRequired -> {
                     if (prompts >= MAX_PASSWORD_PROMPTS) {
                         return FileImportResult.Failed("$fileName: Wrong password")
@@ -173,6 +208,33 @@ class FileImporter(
                 }
                 is PdfInspection.Invalid -> return FileImportResult.Failed("$fileName: ${inspection.message}")
             }
+        }
+    }
+
+    /**
+     * Stores the unlocked copy of a protected PDF. The copy must open without a password and keep the page count;
+     * otherwise nothing is stored (an encrypted original would only show blank pages later).
+     */
+    private suspend fun createUnlockedNote(
+        fileName: String,
+        bytes: ByteArray,
+        password: String,
+        pageCount: Int,
+        folderId: String?,
+    ): FileImportResult {
+        val unlocked = when (val removal = passwordRemover.removePassword(bytes, password)) {
+            is PdfPasswordRemoval.Unlocked -> removal.bytes
+            PdfPasswordRemoval.WrongPassword -> return FileImportResult.Failed("$fileName: Wrong password")
+            is PdfPasswordRemoval.Failed -> return FileImportResult.Failed("$fileName: ${removal.message}")
+        }
+        return when (val check = pdfInspector.inspect(unlocked, null)) {
+            is PdfInspection.Ready ->
+                if (check.pages.size == pageCount) {
+                    createNote(fileName, unlocked, check.pages, folderId)
+                } else {
+                    FileImportResult.Failed("$fileName: $UNLOCK_FAILED")
+                }
+            else -> FileImportResult.Failed("$fileName: $UNLOCK_FAILED")
         }
     }
 
@@ -204,6 +266,7 @@ class FileImporter(
     private companion object {
         /** Three prompts: one for a missing password, then two answers for a mistyped one. */
         const val MAX_PASSWORD_PROMPTS = 3
+        const val UNLOCK_FAILED = "Could not remove the PDF's password"
     }
 }
 

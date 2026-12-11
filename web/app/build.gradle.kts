@@ -36,6 +36,7 @@ kotlin {
             implementation(projects.web.storageApi)
             implementation(projects.web.storageOpfs)
             implementation(projects.web.library)
+            implementation(projects.web.pdfUnlock)
             implementation(projects.web.viewer)
             implementation(libs.compose.mp.runtime)
             implementation(libs.compose.mp.ui)

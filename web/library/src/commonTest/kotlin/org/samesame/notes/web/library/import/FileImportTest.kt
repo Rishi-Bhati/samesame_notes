@@ -135,15 +135,18 @@ class FileImportTest {
         val library = emptyLibrary()
         val importer = FileImporter(
             library = library,
-            pdfInspector = PdfInspector { _, password ->
+            pdfInspector = PdfInspector { bytes, password ->
                 when (password) {
-                    null -> PdfInspection.PasswordRequired()
+                    null ->
+                        if (bytes.contentEquals(unlockedBytes)) PdfInspection.Ready(listOf(PdfPageSize(612f, 792f)))
+                        else PdfInspection.PasswordRequired()
                     "test1234" -> PdfInspection.Ready(listOf(PdfPageSize(612f, 792f)))
                     else -> PdfInspection.PasswordRequired(wrongPassword = true)
                 }
             },
             clock = { 1_000L },
             newNoteId = { "pdf-protected" },
+            passwordRemover = { _, _ -> PdfPasswordRemoval.Unlocked(unlockedBytes) },
         )
         val asked = ArrayList<Pair<String, Boolean>>()
         val prompt = PdfPasswordPrompt { name, wrong ->
@@ -205,6 +208,169 @@ class FileImportTest {
 
         assertIs<FileImportResult.Imported>(result)
         assertEquals("A note", result.entry.title)
+    }
+
+    // --- password-protected PDFs: the note keeps an unlocked copy, like Android (BUG-1, WEB-7) ---
+
+    private val encryptedBytes = "%PDF-1.4\n1 0 obj <</Filter /Standard>> endobj\ntrailer <</Encrypt 1 0 R>>\n".encodeToByteArray()
+    private val unlockedBytes = "%PDF-1.4\n% unlocked copy\n".encodeToByteArray()
+
+    /** pdf.js stand-in: the encrypted file needs test1234, the unlocked copy opens without a password. */
+    private val protectedInspector = PdfInspector { bytes, password ->
+        when {
+            bytes.contentEquals(unlockedBytes) ->
+                if (password == null) PdfInspection.Ready(listOf(PdfPageSize(595f, 842f), PdfPageSize(595f, 842f)))
+                else error("the unlocked copy must be checked without a password")
+            password == null -> PdfInspection.PasswordRequired()
+            password == "test1234" -> PdfInspection.Ready(listOf(PdfPageSize(595f, 842f), PdfPageSize(595f, 842f)))
+            else -> PdfInspection.PasswordRequired(wrongPassword = true)
+        }
+    }
+
+    private class RecordingRemover(private val result: (ByteArray, String) -> PdfPasswordRemoval) : PdfPasswordRemover {
+        val calls = ArrayList<String>()
+        override suspend fun removePassword(bytes: ByteArray, password: String): PdfPasswordRemoval {
+            calls += password
+            return result(bytes, password)
+        }
+    }
+
+    @Test
+    fun protectedPdfIsStoredAsTheUnlockedCopyAndOpensAfterReload() = runTest {
+        val store = InMemoryBlobStore()
+        val library = BlobNoteLibrary(store = store, clock = { 1_000L })
+        val remover = RecordingRemover { bytes, _ ->
+            assertContentEquals(encryptedBytes, bytes)
+            PdfPasswordRemoval.Unlocked(unlockedBytes)
+        }
+        val importer = FileImporter(
+            library = library,
+            pdfInspector = protectedInspector,
+            clock = { 1_000L },
+            newNoteId = { "pdf-locked" },
+            passwordRemover = remover,
+        )
+
+        val result = importer.importFile("protected.pdf", encryptedBytes, passwordPrompt = { _, _ -> "test1234" })
+
+        val imported = assertIs<FileImportResult.Imported>(result)
+        assertEquals("protected", imported.entry.title)
+        assertEquals(2, imported.entry.pageCount)
+        assertEquals(listOf("test1234"), remover.calls)
+        // The stored note holds the unlocked copy, never the encrypted original...
+        val opened = library.openNote("pdf-locked")
+        assertContentEquals(unlockedBytes, opened.media[PdfNoteFactory.PDF_MEDIA_NAME])
+        assertTrue(opened.document.pages.all { it.pdf?.media == PdfNoteFactory.PDF_MEDIA_NAME })
+        // ...and the same after a reload (what the viewer renders from).
+        val reloaded = BlobNoteLibrary(store = store, clock = { 2_000L })
+        reloaded.load()
+        val again = reloaded.openNote("pdf-locked")
+        assertContentEquals(unlockedBytes, again.media[PdfNoteFactory.PDF_MEDIA_NAME])
+        // A synced/exported bundle carries the same unlocked PDF, so Android opens it without asking.
+        val exported = NoteBundle.read(reloaded.readRawBundle("pdf-locked")!!)
+        assertContentEquals(unlockedBytes, exported.media[PdfNoteFactory.PDF_MEDIA_NAME])
+    }
+
+    @Test
+    fun thePasswordIsNeverStored() = runTest {
+        val store = InMemoryBlobStore()
+        val library = BlobNoteLibrary(store = store, clock = { 1_000L })
+        val importer = FileImporter(
+            library = library,
+            pdfInspector = protectedInspector,
+            clock = { 1_000L },
+            newNoteId = { "pdf-secret" },
+            passwordRemover = { _, _ -> PdfPasswordRemoval.Unlocked(unlockedBytes) },
+        )
+
+        assertIs<FileImportResult.Imported>(
+            importer.importFile("protected.pdf", encryptedBytes, passwordPrompt = { _, _ -> "test1234" }),
+        )
+
+        val needle = "test1234".encodeToByteArray()
+        for (key in store.list("")) {
+            val blob = store.read(key) ?: continue
+            assertTrue(!blob.containsBytes(needle), "password found in stored blob $key")
+            // Bundles are zips with deflated JSON: look inside them too.
+            if (blob.size > 4 && blob[0] == 'P'.code.toByte() && blob[1] == 'K'.code.toByte()) {
+                val bundle = NoteBundle.read(blob)
+                assertTrue(!bundle.document.toString().contains("test1234"))
+                bundle.media.values.forEach { assertTrue(!it.containsBytes(needle)) }
+            }
+        }
+    }
+
+    @Test
+    fun aFailedUnlockStoresNothing() = runTest {
+        val library = emptyLibrary()
+        val importer = FileImporter(
+            library = library,
+            pdfInspector = protectedInspector,
+            clock = { 1_000L },
+            passwordRemover = { _, _ -> PdfPasswordRemoval.Failed("This PDF uses a kind of protection SameSame cannot open") },
+        )
+
+        val result = importer.importFile("protected.pdf", encryptedBytes, passwordPrompt = { _, _ -> "test1234" })
+
+        assertEquals(
+            FileImportResult.Failed("protected.pdf: This PDF uses a kind of protection SameSame cannot open"),
+            result,
+        )
+        assertTrue(library.catalog.value.notes.isEmpty())
+    }
+
+    @Test
+    fun anUnlockedCopyThatStillNeedsAPasswordIsRejected() = runTest {
+        val library = emptyLibrary()
+        val importer = FileImporter(
+            library = library,
+            pdfInspector = protectedInspector,
+            clock = { 1_000L },
+            // A broken remover that hands back the encrypted original.
+            passwordRemover = { bytes, _ -> PdfPasswordRemoval.Unlocked(bytes) },
+        )
+
+        val result = importer.importFile("protected.pdf", encryptedBytes, passwordPrompt = { _, _ -> "test1234" })
+
+        assertEquals(FileImportResult.Failed("protected.pdf: Could not remove the PDF's password"), result)
+        assertTrue(library.catalog.value.notes.isEmpty())
+    }
+
+    @Test
+    fun withoutARemoverAProtectedPdfFailsInsteadOfStoringTheEncryptedFile() = runTest {
+        val library = emptyLibrary()
+        val importer = FileImporter(library = library, pdfInspector = protectedInspector, clock = { 1_000L })
+
+        val result = importer.importFile("protected.pdf", encryptedBytes, passwordPrompt = { _, _ -> "test1234" })
+
+        assertEquals(FileImportResult.Failed("protected.pdf: SameSame cannot remove this PDF's password"), result)
+        assertTrue(library.catalog.value.notes.isEmpty())
+    }
+
+    @Test
+    fun plainPdfDoesNotGoThroughTheRemover() = runTest {
+        val library = emptyLibrary()
+        val remover = RecordingRemover { _, _ -> error("not called for a plain PDF") }
+        val importer = FileImporter(
+            library = library,
+            pdfInspector = { _, _ -> PdfInspection.Ready(listOf(PdfPageSize(612f, 792f))) },
+            clock = { 1_000L },
+            newNoteId = { "pdf-plain" },
+            passwordRemover = remover,
+        )
+
+        assertIs<FileImportResult.Imported>(importer.importFile("plain.pdf", pdfBytes))
+        assertContentEquals(pdfBytes, library.openNote("pdf-plain").media[PdfNoteFactory.PDF_MEDIA_NAME])
+        assertTrue(remover.calls.isEmpty())
+    }
+
+    private fun ByteArray.containsBytes(needle: ByteArray): Boolean {
+        if (needle.isEmpty() || needle.size > size) return false
+        outer@ for (i in 0..size - needle.size) {
+            for (j in needle.indices) if (this[i + j] != needle[j]) continue@outer
+            return true
+        }
+        return false
     }
 
     private fun emptyLibrary(): BlobNoteLibrary =

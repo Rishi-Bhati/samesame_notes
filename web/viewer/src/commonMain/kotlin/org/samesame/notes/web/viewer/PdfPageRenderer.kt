@@ -14,6 +14,11 @@ sealed interface PdfRenderResult {
     data class TextFallback(
         val text: String,
         val reason: String,
+        /**
+         * The stored PDF is still encrypted (a note imported before the web importer stored unlocked copies). It
+         * cannot render without the password, which SameSame never keeps: the file has to be imported again.
+         */
+        val passwordProtected: Boolean = false,
     ) : PdfRenderResult
 }
 

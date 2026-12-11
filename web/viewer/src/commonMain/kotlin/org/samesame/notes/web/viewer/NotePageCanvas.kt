@@ -335,9 +335,12 @@ fun NotePageView(
             // PDF badge while loading or when falling back to text-only mode.
             val pdf = page.pdf
             if (pdf != null && effectiveBackground == null) {
+                val result = pdfResult
                 val badgeText = when {
                     pdfLoading -> "Loading PDF page ${pdf.pageIndex + 1}…"
-                    pdfResult is PdfRenderResult.TextFallback -> "PDF page ${pdf.pageIndex + 1} · text-only fallback"
+                    result is PdfRenderResult.TextFallback && result.passwordProtected ->
+                        "PDF page ${pdf.pageIndex + 1} · password-protected, import the file again"
+                    result is PdfRenderResult.TextFallback -> "PDF page ${pdf.pageIndex + 1} · text-only fallback"
                     else -> "PDF page ${pdf.pageIndex + 1}"
                 }
                 Row(
