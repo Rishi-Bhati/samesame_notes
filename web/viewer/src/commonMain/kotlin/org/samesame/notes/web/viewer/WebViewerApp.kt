@@ -137,7 +137,7 @@ data class ViewerPreferences(
 /**
  * Root UI for the SameSame web viewer (WEB-1), following the tablet layout and `core:designsystem`:
  * folders drawer (overlay or docked on wide screens), notes grid/list with client-side search,
- * `.ssnote` import (picker or drop), light/dark theme, and full-window read-only note view with real ink.
+ * `.ssnote`/`.pdf` import (picker or drop), light/dark theme, and full-window read-only note view with real ink.
  */
 @Composable
 fun WebViewerApp(
@@ -1818,7 +1818,7 @@ private fun PdfPasswordDialog(
                     ) { Text("Cancel", fontSize = 13.sp) }
                     Spacer(Modifier.width(8.dp))
                     Button(
-                        onClick = ::submit,
+                        onClick = { submit() },
                         enabled = password.isNotEmpty(),
                         shape = RoundedCornerShape(16.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
