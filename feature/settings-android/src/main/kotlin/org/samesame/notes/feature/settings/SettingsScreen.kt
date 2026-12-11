@@ -198,7 +198,7 @@ internal fun RowDivider() {
     Box(Modifier.padding(horizontal = 20.dp).fillMaxWidth().height(1.dp).background(SameSameTheme.colors.divider))
 }
 
-/** A settings row: 55dp minimum, 17sp capped title, optional 12.5sp summary and trailing switch (end inset 27dp). */
+/** A settings row: 55dp minimum, 17sp capped title, optional 12.5sp summary and trailing switch or accessory (end inset 27dp for switch). */
 @Composable
 internal fun SettingsRow(
     title: String,
@@ -207,21 +207,36 @@ internal fun SettingsRow(
     onChecked: ((Boolean) -> Unit)? = null,
     enabled: Boolean = true,
     onClick: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     val colors = SameSameTheme.colors
+    val hasTrailing = checked != null || trailing != null
     Row(
         Modifier.fillMaxWidth().heightIn(min = 55.dp)
             .then(if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick) else if (checked != null && onChecked != null) Modifier.clickable(enabled = enabled) { onChecked(!checked) } else Modifier)
-            .padding(start = 24.dp, end = if (checked != null) 27.dp else 24.dp, top = if (summary != null) 15.dp else 0.dp, bottom = if (summary != null) 15.dp else 0.dp),
+            .padding(
+                start = 24.dp,
+                end = when {
+                    checked != null -> 27.dp
+                    trailing != null -> 12.dp
+                    else -> 24.dp
+                },
+                top = if (summary != null) 15.dp else 0.dp,
+                bottom = if (summary != null) 15.dp else 0.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f).padding(end = if (checked != null) 16.dp else 0.dp), verticalArrangement = Arrangement.Center) {
+        Column(Modifier.weight(1f).padding(end = if (hasTrailing) 12.dp else 0.dp), verticalArrangement = Arrangement.Center) {
             Text(title, fontSize = cappedSp(17f), lineHeight = cappedSp(22f), color = colors.textPrimary)
             if (summary != null) {
                 Text(summary, fontSize = cappedSp(12.5f), lineHeight = cappedSp(16f), color = colors.textTertiary)
             }
         }
-        if (checked != null) AppSwitch(checked, null)
+        if (checked != null) {
+            AppSwitch(checked, null)
+        } else if (trailing != null) {
+            trailing()
+        }
     }
 }
 
