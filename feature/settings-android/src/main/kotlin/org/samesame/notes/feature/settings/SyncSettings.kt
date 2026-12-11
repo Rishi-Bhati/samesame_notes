@@ -417,6 +417,11 @@ internal fun SyncPage(
                     .verticalScroll(rememberScrollState())
                     .navigationBarsPadding(),
             ) {
+            HostedAccountSection(
+                onPairFromOtherDevice = { launchScanner(ScanMode.JoinVault) },
+                onRecoveryKitReady = { viewModel.openPendingRecoveryWords() },
+                onAccountChanged = { viewModel.refreshDevices() },
+            )
             if (!setup.enabled) {
                 SectionHeader(stringResource(R.string.feature_settings_sync_cloud_section))
                 GroupCard {
