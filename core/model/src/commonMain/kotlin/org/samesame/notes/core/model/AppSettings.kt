@@ -38,7 +38,7 @@ data class AppSettings(
     /** Automatic backups run only while the device is charging. */
     val backupOnlyWhileCharging: Boolean = true,
     /** How many complete backups this app keeps in the chosen folder. */
-    val backupKeepCount: Int = 5,
+    val backupKeepCount: Int = 3,
     /** Time of the last backup attempt, or null when none ran yet. */
     val backupLastTime: Long? = null,
     /** Notes in the last successful backup, or null when the last attempt failed or none ran yet. */
