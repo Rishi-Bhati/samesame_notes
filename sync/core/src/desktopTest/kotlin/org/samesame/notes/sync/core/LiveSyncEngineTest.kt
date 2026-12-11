@@ -49,6 +49,7 @@ import kotlin.test.assertTrue
  *
  * The engines run in `backgroundScope`, whose work `advanceUntilIdle()` skips: tests use `runCurrent()` /
  * `advanceTimeBy()` so the event collectors subscribe before anything is pushed (a SharedFlow drops unseen events).
+ * Desktop only: on wasmJs the engine's crypto awaits real WebCrypto promises, which a virtual clock can't drive.
  */
 class LiveSyncEngineTest {
 
