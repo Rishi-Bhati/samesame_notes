@@ -2,6 +2,7 @@ import com.android.build.api.dsl.KotlinMultiplatformAndroidLibraryTarget
 import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.plugins.ExtensionAware
+import org.gradle.api.tasks.bundling.Jar
 import org.gradle.api.tasks.testing.Test
 import org.gradle.kotlin.dsl.configure
 import org.gradle.kotlin.dsl.withType
@@ -70,6 +71,13 @@ class KmpLibraryConventionPlugin : Plugin<Project> {
                 implementation(libs.library("androidx-test-runner"))
             }
         }
+
+        // Project names are only the last path segment, so `:platform:api` and `:sync:api` both produced
+        // `api-desktop.jar` and `installDist`/`distZip` failed on the duplicate lib/ entry. Name every jar
+        // after the full project path (`platform-api-desktop.jar`, `sync-api-desktop.jar`) so no two
+        // modules can collide and every jar is kept.
+        val jarBaseName = path.removePrefix(":").replace(':', '-')
+        tasks.withType<Jar>().configureEach { archiveBaseName.set(jarBaseName) }
 
         // Not every module has tests in every source set.
         tasks.withType<Test>().configureEach { failOnNoDiscoveredTests.set(false) }
