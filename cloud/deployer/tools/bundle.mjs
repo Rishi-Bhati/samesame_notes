@@ -4,18 +4,31 @@
  * and `cloud/deployer/bundle/bundle.json` (the facts the deployer needs, taken from `cloud/worker/wrangler.jsonc` so
  * there is one source of truth).
  *
- *   node cloud/deployer/tools/bundle.mjs
+ *   node cloud/deployer/tools/bundle.mjs           rebuild worker.mjs + bundle.json
+ *   node cloud/deployer/tools/bundle.mjs --check   fail (exit 1) when the committed bundle is stale; needs no esbuild
+ *   node cloud/deployer/tools/bundle.mjs --check --full   also rebuild into a temp folder and compare byte for byte
+ *   node cloud/deployer/tools/bundle.mjs --out DIR  build into DIR instead (used by the fresh-build test)
  *
- * esbuild is found, in order, from: $ESBUILD, a local `node_modules/.bin/esbuild`, the PATH, and the copy that comes
- * with a cached npx wrangler (this repo already uses wrangler for local dev). Nothing is downloaded.
+ * esbuild is found, in order, from: $ESBUILD, `cloud/node_modules/.bin/esbuild` (the version pinned by
+ * cloud/package-lock.json through wrangler; use this one so the output is reproducible), other local
+ * `node_modules/.bin/esbuild`, the PATH, and the copy that comes with a cached npx wrangler. Nothing is downloaded.
  *
  * The output is committed so the deployer CLI and the apps can ship it as an asset; re-run this script whenever
  * `cloud/worker` changes. `bundle.json` deliberately carries no name and no secrets: the account's own worker name
  * and the one-time SETUP_CODE are chosen by whoever deploys.
+ *
+ * Staleness guard: `bundle.json` records every source file esbuild read (`sources`), their SHA-256 (`sourceHash`)
+ * and the output's SHA-256 (`moduleSha256`). `--check`, the Android build (feature/settings-android task
+ * `verifyCloudWorkerBundle`, run before every assemble/test/lint) and the cloud vitest suite recompute these and fail
+ * when a worker source changed without a rebuild. `build` (first 12 hex of `sourceHash`) is uploaded as the
+ * CLOUD_BUILD var, reported by GET /api/health, and is how the app spots an older self-hosted cloud even when the
+ * version string did not change.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -23,7 +36,11 @@ const deployerRoot = resolve(here, "..");
 const repoRoot = resolve(deployerRoot, "../..");
 const workerRoot = join(repoRoot, "cloud/worker");
 // Named `bundle/`, not `dist/`: this output is committed and shipped as an app asset (cloud/.gitignore ignores dist/).
-const outDir = join(deployerRoot, "bundle");
+const committedDir = join(deployerRoot, "bundle");
+const args = process.argv.slice(2);
+const checkOnly = args.includes("--check");
+const outIndex = args.indexOf("--out");
+const outDir = outIndex >= 0 ? resolve(args[outIndex + 1]) : committedDir;
 
 const workerEntry = join(workerRoot, "src/index.ts");
 const wranglerFile = join(workerRoot, "wrangler.jsonc");
@@ -34,6 +51,7 @@ const indexSource = readFileSync(workerEntry, "utf8");
 function findEsbuild() {
   if (process.env.ESBUILD) return process.env.ESBUILD;
   const local = [
+    join(repoRoot, "cloud/node_modules/.bin/esbuild"),
     join(deployerRoot, "tools/node_modules/.bin/esbuild"),
     join(deployerRoot, "node_modules/.bin/esbuild"),
     join(repoRoot, "node_modules/.bin/esbuild"),
@@ -115,6 +133,73 @@ function readJsonc(file) {
   return JSON.parse(out);
 }
 
+// ---------------------------------------------------------------- source fingerprint
+
+/** Repo-relative, forward slashes: the same string on every OS (the Gradle check reads these paths). */
+function repoPath(file) {
+  return relative(repoRoot, file).split(sep).join("/");
+}
+
+/**
+ * SHA-256 over every source, in the listed (sorted) order: path, NUL, content with CRLF turned into LF, NUL.
+ * Keep in step with `verifyCloudWorkerBundle` in feature/settings-android/build.gradle.kts.
+ */
+function sourceHashOf(paths) {
+  const h = createHash("sha256");
+  for (const p of paths) {
+    const text = readFileSync(join(repoRoot, p), "utf8").replace(/\r\n/g, "\n");
+    h.update(p, "utf8");
+    h.update("\0");
+    h.update(text, "utf8");
+    h.update("\0");
+  }
+  return h.digest("hex");
+}
+
+function sha256File(file) {
+  return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+
+if (checkOnly) {
+  const fail = (why) => {
+    console.error(`cloud/deployer/bundle is stale: ${why}\nRebuild it: node cloud/deployer/tools/bundle.mjs (then commit cloud/deployer/bundle/).`);
+    process.exit(1);
+  };
+  const manifestFile = join(committedDir, "bundle.json");
+  if (!existsSync(manifestFile)) fail("bundle.json is missing");
+  const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
+  if (!Array.isArray(manifest.sources) || !manifest.sourceHash || !manifest.moduleSha256) {
+    fail("bundle.json has no sources/sourceHash/moduleSha256 (built by an older bundle.mjs)");
+  }
+  const missing = manifest.sources.filter((p) => !existsSync(join(repoRoot, p)));
+  if (missing.length > 0) fail(`sources no longer exist: ${missing.join(", ")}`);
+  const now = sourceHashOf(manifest.sources);
+  if (now !== manifest.sourceHash) fail(`worker sources changed (sourceHash ${manifest.sourceHash.slice(0, 12)} -> ${now.slice(0, 12)})`);
+  const moduleFile = join(committedDir, manifest.moduleName ?? "worker.mjs");
+  if (!existsSync(moduleFile) || sha256File(moduleFile) !== manifest.moduleSha256) {
+    fail(`${manifest.moduleName} does not match moduleSha256 in bundle.json`);
+  }
+  if (args.includes("--full")) {
+    const tmp = mkdtempSync(join(tmpdir(), "samesame-bundle-"));
+    try {
+      execFileSync(process.execPath, [fileURLToPath(import.meta.url), "--out", tmp], { stdio: ["ignore", "ignore", "inherit"] });
+      const fresh = JSON.parse(readFileSync(join(tmp, "bundle.json"), "utf8"));
+      if (fresh.esbuildVersion !== manifest.esbuildVersion) {
+        fail(`built with esbuild ${manifest.esbuildVersion}, this machine has ${fresh.esbuildVersion} (use cloud/node_modules after npm ci)`);
+      }
+      for (const name of ["bundle.json", manifest.moduleName ?? "worker.mjs"]) {
+        if (!readFileSync(join(tmp, name)).equals(readFileSync(join(committedDir, name)))) {
+          fail(`a fresh build gives a different ${name}`);
+        }
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+  console.log(`cloud/deployer/bundle is up to date (build ${manifest.build}, ${manifest.sources.length} sources)`);
+  process.exit(0);
+}
+
 // ---------------------------------------------------------------- bundle
 
 const wrangler = readJsonc(wranglerFile);
@@ -162,6 +247,9 @@ for (const m of migrations) {
 
 mkdirSync(outDir, { recursive: true });
 const moduleFile = join(outDir, "worker.mjs");
+const metaFile = join(outDir, "meta.json");
+const esbuild = findEsbuild();
+const esbuildVersion = execFileSync(esbuild, ["--version"], { encoding: "utf8" }).trim();
 execFileSync(
   findEsbuild(),
   [
@@ -174,22 +262,41 @@ execFileSync(
     // Provided by the Workers runtime itself, never bundled (this is what wrangler does too).
     "--external:cloudflare:workers",
     "--outfile=" + moduleFile,
+    "--metafile=" + metaFile,
     "--log-level=warning",
   ],
   { stdio: "inherit", cwd: workerRoot },
 );
 
+// Every file esbuild read (type-only imports are erased and never reach the output, so they are not listed),
+// plus the two files that shape bundle.json: wrangler.jsonc and this script.
+const meta = JSON.parse(readFileSync(metaFile, "utf8"));
+rmSync(metaFile);
+const sources = [
+  ...new Set([
+    ...Object.keys(meta.inputs).map((p) => repoPath(resolve(workerRoot, p))),
+    repoPath(wranglerFile),
+    repoPath(fileURLToPath(import.meta.url)),
+  ]),
+].sort();
+const sourceHash = sourceHashOf(sources);
+
 const bundle = {
   version,
+  build: sourceHash.slice(0, 12),
   minClientVersion,
   compatibilityDate,
   moduleName: "worker.mjs",
   durableObjects,
   migrations,
+  esbuildVersion,
+  moduleSha256: sha256File(moduleFile),
+  sourceHash,
+  sources,
 };
 writeFileSync(join(outDir, "bundle.json"), JSON.stringify(bundle, null, 2) + "\n");
 
 const bytes = statSync(moduleFile).size;
 console.log(`worker.mjs  ${(bytes / 1024).toFixed(1)} KB`);
-console.log(`bundle.json ${JSON.stringify(bundle)}`);
+console.log(`bundle.json ${JSON.stringify({ ...bundle, sources: `${sources.length} files` })}`);
 console.log(`wrote ${outDir}`);

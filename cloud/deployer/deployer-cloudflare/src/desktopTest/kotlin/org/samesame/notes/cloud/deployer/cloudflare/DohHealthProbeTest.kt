@@ -92,8 +92,8 @@ class DohHealthProbeTest {
             }
         }
         val probe = DohHealthProbe(transport, Sleeper { }, maxAttempts = 3, intervalMillis = 1000L)
-        val version = probe.waitForHealth("https://notes.example.com")
-        assertEquals("0.2.0", version)
+        val health = probe.waitForHealth("https://notes.example.com")
+        assertEquals("0.2.0", health.version)
         assertTrue(seenUrls.any { it.contains("type=AAAA") })
     }
 

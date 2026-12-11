@@ -68,7 +68,7 @@ class SelfHostWizardStateHolderTest {
         override fun newTokenSecret(): String = "0123456789abcdef".repeat(4)
     }
 
-    private fun testBundle(version: String = "0.2.0") = WorkerBundle(
+    private fun testBundle(version: String = "0.2.0", build: String? = null) = WorkerBundle(
         moduleName = "worker.mjs",
         moduleBytes = "export default {}\nexport class VaultDO {}\nexport class NoteRoomDO {}\n".encodeToByteArray(),
         version = version,
@@ -79,6 +79,7 @@ class SelfHostWizardStateHolderTest {
         ),
         migrations = listOf(MigrationStep("v1", listOf("VaultDO", "NoteRoomDO"))),
         minClientVersion = "0.5.0",
+        build = build,
     )
 
     private fun createHolder(
@@ -87,6 +88,7 @@ class SelfHostWizardStateHolderTest {
         tokenStore: InMemoryTokenStore = InMemoryTokenStore(),
         configStore: InMemoryConfigStore = InMemoryConfigStore(),
         bundleVersion: String = "0.2.0",
+        bundleBuild: String? = null,
         pairedCalls: MutableList<Pair<String, String>> = mutableListOf(),
         movedFromPreviousCloud: Boolean = false,
     ): SelfHostWizardStateHolder {
@@ -101,7 +103,7 @@ class SelfHostWizardStateHolderTest {
             deployer = deployer,
             tokenStore = tokenStore,
             configStore = configStore,
-            bundleProvider = WorkerBundleProvider { testBundle(bundleVersion) },
+            bundleProvider = WorkerBundleProvider { testBundle(bundleVersion, bundleBuild) },
             ownerPairer = CloudOwnerPairer { url, code, _ ->
                 pairedCalls += url to code
                 PairingOutcome.Success(
@@ -319,5 +321,52 @@ class SelfHostWizardStateHolderTest {
 
         holder.dismissMovedNotice()
         assertFalse(holder.state.value.movedFromPreviousCloud)
+    }
+    /** DEPLOY1: the owner's cloud came from the stale bundle; same "0.2.0", no build. The app must offer and do the update. */
+    @Test
+    fun `old cloud at the same version without a build is updated in place`() = runTest(testDispatcher) {
+        val cfToken = "cfut_oldcloudtoken0123456789abcdef012"
+        val fake = FakeCloudflare(token = cfToken).apply {
+            serverVersion = "0.2.0"
+            seedDeployedWorker("samesame-cloud", "samesame-owner", migrationTag = "v1")
+        }
+        val tokenStore = InMemoryTokenStore(cfToken)
+        val configStore = InMemoryConfigStore(
+            DeployedCloudInfo(
+                url = "https://samesame-cloud.samesame-owner.workers.dev",
+                accountId = FakeCloudflare.DEFAULT_ACCOUNT_ID,
+                workerName = "samesame-cloud",
+                serverVersion = "0.2.0",
+                accountSubdomain = "samesame-owner",
+                pairedAsOwner = true,
+                pairedDeviceId = "dev-owner-1",
+            ),
+        )
+        val holder = createHolder(fake, this, tokenStore, configStore, bundleVersion = "0.2.0", bundleBuild = "newbuild0001")
+        assertTrue(holder.state.value.updateAvailable)
+        assertEquals("0.2.0 (newbuild0001)", holder.state.value.bundledVersionLabel)
+
+        holder.checkForCloudUpdate()
+        advanceUntilIdle()
+        assertTrue(holder.state.value.updateAvailable)
+        assertNull(configStore.load()?.serverBuild)
+
+        holder.startUpdateMyCloud()
+        advanceUntilIdle()
+
+        val st = holder.state.value
+        assertEquals(WizardStage.Done, st.stage)
+        assertNull(st.setupCode)
+        assertFalse(st.updateAvailable)
+        val saved = assertNotNull(configStore.load())
+        assertEquals("newbuild0001", saved.serverBuild)
+        assertTrue(saved.pairedAsOwner)
+        val script = assertNotNull(fake.script("samesame-cloud"))
+        assertEquals("OLD-SETUP-CODE", script.setupCode)
+        assertEquals("old-token-secret", script.tokenSecret)
+
+        holder.checkForCloudUpdate()
+        advanceUntilIdle()
+        assertFalse(holder.state.value.updateAvailable)
     }
 }

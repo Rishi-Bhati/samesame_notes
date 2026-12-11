@@ -263,7 +263,7 @@ export default {
     }
 
     if (method === "GET" && path === "/api/health") {
-      const health: HealthResponse & { mode: "selfhost" | "hosted"; signupsOpen?: boolean } = {
+      const health: HealthResponse & { mode: "selfhost" | "hosted"; build?: string; signupsOpen?: boolean } = {
         ok: true,
         service: "samesame-cloud",
         mode,
@@ -273,6 +273,9 @@ export default {
         blobStore: env.BLOBS_R2 ? "r2" : "sqlite",
         serverTime: Date.now(),
       };
+      // Lets the app spot an older self-hosted cloud even when serverVersion did not change.
+      const build = env.CLOUD_BUILD?.trim();
+      if (build) health.build = build;
       if (hosted) {
         const regStatus = await getHostedRegistryStatus(env);
         if (regStatus) {

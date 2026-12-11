@@ -80,10 +80,24 @@ class WorkerBundle(
     val migrations: List<MigrationStep>,
     /** Minimum client app version accepted by this server bundle (`MIN_CLIENT_VERSION`). */
     val minClientVersion: String = "0.5.0",
+    /**
+     * Fingerprint of the worker sources this bundle was built from (`bundle.json` `build`). Uploaded as the
+     * `CLOUD_BUILD` var and reported by `/api/health` as `build`, so an older cloud is spotted even when [version]
+     * did not change. Null for bundles built before it existed.
+     */
+    val build: String? = null,
 ) {
     init {
         require(migrations.map { it.tag }.toSet().size == migrations.size) { "duplicate migration tag" }
     }
+
+    /**
+     * True when a cloud reporting [serverVersion] / [serverBuild] on `/api/health` runs different server code than
+     * this bundle: another version, or (when this bundle has a [build]) another or no build. An unknown version
+     * (cloud not reachable) also counts, so "Update my cloud" stays offered.
+     */
+    fun differsFrom(serverVersion: String?, serverBuild: String?): Boolean =
+        serverVersion != version || (build != null && serverBuild != build)
 }
 
 data class DurableObjectBinding(val bindingName: String, val className: String)
@@ -158,6 +172,8 @@ sealed interface DeployResult {
         val serverVersion: String,
         /** Non-fatal things to show (for example: the health check passed only after a wait). */
         val notes: List<String> = emptyList(),
+        /** `build` the cloud reported on `/api/health` after the upload (null when it reported none). */
+        val serverBuild: String? = null,
     ) : DeployResult
 
     data class Failure(val error: DeployError) : DeployResult
@@ -229,9 +245,11 @@ sealed interface InspectResult {
         val accountSubdomain: String?,
         /** `/api/health` version if reachable, else null. */
         val serverVersion: String?,
-        /** True when the bundled version differs from the deployed one (or the deployed one is unknown). */
+        /** True when the deployed cloud runs other code than the bundle ([WorkerBundle.differsFrom]). */
         val updateAvailable: Boolean,
         val hasTokenSecret: Boolean = false,
+        /** `/api/health` `build` if reachable and reported, else null (clouds deployed before builds existed). */
+        val serverBuild: String? = null,
     ) : InspectResult
 
     data class Failure(val error: DeployError) : InspectResult

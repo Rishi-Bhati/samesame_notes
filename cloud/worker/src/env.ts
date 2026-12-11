@@ -14,6 +14,8 @@ export interface Env {
   MAX_BLOB_BYTES?: string;
   MIN_CLIENT_VERSION?: string;
   SERVER_VERSION?: string;
+  /** Fingerprint of the deployed bundle (set by the self-host deployer from bundle.json `build`); shown on /api/health. */
+  CLOUD_BUILD?: string;
   NOTIFY_COALESCE_MS?: string;
   RATE_LIMIT_WINDOW_MS?: string;
   RATE_LIMIT_MAX_BOOTSTRAP?: string;

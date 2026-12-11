@@ -112,8 +112,9 @@ internal fun SyncSettingsPage(
                         title = cloud.url.removePrefix("https://"),
                         summary = buildString {
                             append("Server ${cloud.serverVersion}")
+                            cloud.serverBuild?.let { append(" ($it)") }
                             if (cloud.pairedAsOwner) append(" • Paired as owner")
-                            if (state.updateAvailable) append(" • Update available (${state.bundledVersion})")
+                            if (state.updateAvailable) append(" • Update available (${state.bundledVersionLabel})")
                         },
                         onClick = { openUrl(context, cloud.url) },
                     )
@@ -124,7 +125,7 @@ internal fun SyncSettingsPage(
                             state.checkingUpdate -> stringResource(R.string.feature_settings_sync_checking_update)
                             state.updateAvailable -> stringResource(
                                 R.string.feature_settings_sync_update_available_summary,
-                                state.bundledVersion,
+                                state.bundledVersionLabel,
                             )
                             else -> stringResource(R.string.feature_settings_sync_up_to_date_summary, cloud.serverVersion)
                         },

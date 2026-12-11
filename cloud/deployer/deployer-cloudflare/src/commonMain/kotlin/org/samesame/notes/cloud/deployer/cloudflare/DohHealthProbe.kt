@@ -32,7 +32,8 @@ class DohHealthProbe(
     private val intervalMillis: Long = DEFAULT_INTERVAL_MILLIS,
     private val isCancelled: () -> Boolean = { false },
 ) {
-    data class HealthResponse(val version: String?)
+    /** What `/api/health` reported: `serverVersion` (older drafts said `version`), `build`, and `mode`. */
+    data class HealthResponse(val version: String?, val build: String? = null, val mode: String? = null)
 
     /**
      * Checks whether [host] resolves via DNS-over-HTTPS (A, then AAAA, then CNAME).
@@ -70,20 +71,24 @@ class DohHealthProbe(
             null
         } ?: return null
         if ((obj["ok"] as? JsonPrimitive)?.content != "true" || obj.str("service") != "samesame-cloud") return null
-        return HealthResponse(obj.str("version"))
+        return HealthResponse(
+            version = obj.str("serverVersion") ?: obj.str("version"),
+            build = obj.str("build"),
+            mode = obj.str("mode"),
+        )
     }
 
     /**
      * Polls DoH until DNS exists, then polls `GET <url>/api/health`, up to [maxAttempts] tries separated by
      * [intervalMillis]. Emits progress updates on every attempt via [progress].
      *
-     * Returns the server version string (or `""` if none was reported) on success, or throws [HealthProbeFailed].
+     * Returns what the health endpoint reported on success, or throws [HealthProbeFailed].
      */
     fun waitForHealth(
         url: String,
         progress: DeployProgress = DeployProgress.None,
         notes: MutableList<String> = mutableListOf(),
-    ): String {
+    ): HealthResponse {
         val host = extractHost(url)
         val totalSeconds = ((maxAttempts * intervalMillis) / 1_000L).coerceAtLeast(1L)
         var dnsReady = dohEndpoint == null || host == null || isLoopbackHost(host)
@@ -110,7 +115,7 @@ class DohHealthProbe(
             val health = fetchHealth(url)
             if (health != null) {
                 if (attempt > 0) notes += "Your cloud answered after ${attempt + 1} tries."
-                return health.version ?: ""
+                return health
             }
             if (attempt + 1 < maxAttempts) sleeper.sleep(intervalMillis)
         }

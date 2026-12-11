@@ -23,6 +23,7 @@ import org.samesame.notes.cloud.deployer.api.DeployRequest
 import org.samesame.notes.cloud.deployer.api.DeployResult
 import org.samesame.notes.cloud.deployer.api.DeployStep
 import org.samesame.notes.cloud.deployer.api.InspectResult
+import org.samesame.notes.cloud.deployer.api.WorkerBundle
 import org.samesame.notes.cloud.deployer.api.ZoneRef
 import org.samesame.notes.cloud.deployer.api.ZonesResult
 import org.samesame.notes.cloud.deployer.cloudflare.TokenLink
@@ -59,6 +60,8 @@ data class SelfHostWizardUiState(
     val deployedCloud: DeployedCloudInfo? = null,
     val hasStoredToken: Boolean = false,
     val bundledVersion: String = "0.2.0",
+    /** Fingerprint of the bundled server code (`bundle.json` `build`); an older cloud differs even at the same version. */
+    val bundledBuild: String? = null,
     val updateAvailable: Boolean = false,
     val checkingUpdate: Boolean = false,
     val isUpdating: Boolean = false,
@@ -107,6 +110,10 @@ data class SelfHostWizardUiState(
             permissions = if (wantCustomDomainToken) TokenLink.CUSTOM_DOMAIN else TokenLink.FREE_ADDRESS,
         )
 
+    /** "0.2.0 (a476465e6ba4)" for the "Update available" line. */
+    val bundledVersionLabel: String
+        get() = bundledBuild?.let { "$bundledVersion ($it)" } ?: bundledVersion
+
     val customHostnamePreview: String?
         get() {
             val zone = selectedZone?.name ?: return null
@@ -144,12 +151,14 @@ open class SelfHostWizardStateHolder(
     private fun initialState(): SelfHostWizardUiState {
         val deployed = configStore.load()
         val hasToken = tokenStore.hasToken()
-        val bundled = runCatching { bundleProvider.loadBundle().version }.getOrDefault("0.2.0")
+        val bundle = runCatching { bundleProvider.loadBundle() }.getOrNull()
+        val bundled = bundle?.version ?: "0.2.0"
         return SelfHostWizardUiState(
             deployedCloud = deployed,
             hasStoredToken = hasToken,
             bundledVersion = bundled,
-            updateAvailable = deployed != null && deployed.serverVersion != bundled,
+            bundledBuild = bundle?.build,
+            updateAvailable = isOutdated(deployed, bundle, bundled),
             proposedSubdomain = "samesame-${random.newShortId()}",
         )
     }
@@ -157,15 +166,26 @@ open class SelfHostWizardStateHolder(
     fun refreshSyncSummary() {
         val deployed = configStore.load()
         val hasToken = tokenStore.hasToken()
-        val bundled = runCatching { bundleProvider.loadBundle().version }.getOrDefault(_state.value.bundledVersion)
+        val bundle = runCatching { bundleProvider.loadBundle() }.getOrNull()
+        val bundled = bundle?.version ?: _state.value.bundledVersion
         _state.update {
             it.copy(
                 deployedCloud = deployed,
                 hasStoredToken = hasToken,
                 bundledVersion = bundled,
-                updateAvailable = deployed != null && deployed.serverVersion != bundled,
+                bundledBuild = bundle?.build ?: it.bundledBuild,
+                updateAvailable = isOutdated(deployed, bundle, bundled),
             )
         }
+    }
+
+    /**
+     * True when the saved cloud runs other server code than the bundled one. Compares the build fingerprint too:
+     * the stale 2026-12-10 bundle and the fixed one are both "0.2.0" (DEPLOY1).
+     */
+    private fun isOutdated(deployed: DeployedCloudInfo?, bundle: WorkerBundle?, bundledVersion: String): Boolean {
+        if (deployed == null) return false
+        return bundle?.differsFrom(deployed.serverVersion, deployed.serverBuild) ?: (deployed.serverVersion != bundledVersion)
     }
 
     /** Calls `CloudDeployer.inspect` in the background to check whether an update is available on Cloudflare. */
@@ -195,8 +215,11 @@ open class SelfHostWizardStateHolder(
             }
             when (result) {
                 is InspectResult.Found -> {
+                    val reachable = result.serverVersion != null
                     val updated = deployed.copy(
                         serverVersion = result.serverVersion ?: deployed.serverVersion,
+                        // Only a health answer can say "no build"; an unreachable cloud keeps what we knew.
+                        serverBuild = if (reachable) result.serverBuild else deployed.serverBuild,
                         accountSubdomain = result.accountSubdomain ?: deployed.accountSubdomain,
                     )
                     configStore.save(updated)
@@ -558,12 +581,14 @@ open class SelfHostWizardStateHolder(
                         accountSubdomain = subdomain,
                         pairedAsOwner = existing?.pairedAsOwner ?: false,
                         pairedDeviceId = existing?.pairedDeviceId,
+                        serverBuild = result.serverBuild,
                     )
                     configStore.save(savedInfo)
+                    val bundle = runCatching { bundleProvider.loadBundle() }.getOrNull()
                     _state.update {
                         it.copy(
                             deployedCloud = savedInfo,
-                            updateAvailable = savedInfo.serverVersion != it.bundledVersion,
+                            updateAvailable = isOutdated(savedInfo, bundle, it.bundledVersion),
                             completedSteps = DeployStep.entries.toSet(),
                             currentStep = null,
                             deployedUrl = result.url,

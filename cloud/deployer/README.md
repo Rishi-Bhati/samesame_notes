@@ -10,7 +10,7 @@ so it can be developed and tested without the Android build.
 | `deployer-cloudflare` | The Cloudflare implementation: account, workers.dev name, multipart Worker upload with Durable Object migrations and the setup-code secret, custom domain, health check. |
 | `deployer-fake` | An in-memory Cloudflare API used by the tests, `--dry-run` and `--fake`. Never contacts Cloudflare. |
 | `deployer-jvm` | JDK HTTP client, a socket server for the fake, and the `samesame-deploy` command line. |
-| `bundle/` | The built Worker (`worker.mjs` + `bundle.json`), committed so the app can ship it as an asset. Rebuild with `node tools/bundle.mjs`. |
+| `bundle/` | The built Worker (`worker.mjs` + `bundle.json`), committed so the app can ship it as an asset. Rebuild with `node tools/bundle.mjs` after **any** `cloud/worker` change (the build fails until you do, see below). |
 
 ## Run it
 
@@ -29,6 +29,36 @@ cloud/deployer/deployer-jvm/build/install/deployer-jvm/bin/deployer-jvm --dry-ru
 ```
 
 `--token-link` prints the Cloudflare "create token" page with the permissions already filled in.
+
+## Keeping the bundle fresh
+
+A stale bundle once shipped a server without the pairing relay to a real account (DEPLOY1, 2026-12-11), so staleness
+now fails the build:
+
+```sh
+# Rebuild (use the esbuild pinned by cloud/package-lock.json so the output is reproducible):
+(cd cloud && npm ci) && node cloud/deployer/tools/bundle.mjs
+# Check only (no esbuild needed); --full also rebuilds into a temp folder and compares byte for byte:
+node cloud/deployer/tools/bundle.mjs --check [--full]
+```
+
+- `bundle.json` lists every file esbuild read plus `wrangler.jsonc` and `bundle.mjs` (`sources`), their SHA-256
+  (`sourceHash`), the SHA-256 of `worker.mjs` (`moduleSha256`) and the esbuild version.
+- **Android CI**: `:feature:settings-android:verifyCloudWorkerBundle` recomputes both hashes in Kotlin and runs
+  before `copyCloudWorkerBundle` (wired into `preBuild`), so `testDebugUnitTest`, `assembleDebug`, `lint` and
+  `assembleRelease` all fail on a stale bundle.
+- **Cloud checks**: `npm test` in `cloud/` runs `bundle.mjs --check --full` before vitest.
+- `build` (first 12 hex of `sourceHash`) is uploaded as the `CLOUD_BUILD` var and reported by `GET /api/health` as
+  `build`. The app's "Update my cloud" compares version **and** build (`WorkerBundle.differsFrom`), so an older cloud
+  with the same version string (or no build at all) is offered the update.
+
+## Updating an existing cloud
+
+`update()` (Settings > Sync > "Update my cloud") and a re-run of the setup wizard (`deploy()`) over an existing
+Worker both upload over the same Worker name: secrets are kept (`keep_bindings: ["secret_text"]`, no new
+SETUP_CODE/TOKEN_SECRET), Durable Object data stays, and only the migrations after the deployed tag are sent
+(`old_tag` = deployed, e.g. `v1` -> `v2`). Tables added later inside a Durable Object create themselves on first use.
+Covered by `UpgradeOldCloudTest` against `deployer-fake` (`FakeCloudflare.seedDeployedWorker`).
 
 ## Rules
 
