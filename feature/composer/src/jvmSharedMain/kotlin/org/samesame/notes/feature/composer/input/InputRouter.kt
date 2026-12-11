@@ -223,7 +223,9 @@ class InputRouter(
                     val tool = if (p.kind == PointerKind.StylusEraser || (stylus && p.button)) InputTool.Eraser else s.tool
                     val drawing = tool == InputTool.Pen || tool == InputTool.Highlighter
                     when {
-                        !pageHit(p.position) -> gesture(GestureKind.Ignored)
+                        // The selected object's handles may stick out past the page: those presses still count.
+                        !pageHit(p.position) && !(tool == InputTool.Selection && startsObjectGesture(p.position)) ->
+                            gesture(GestureKind.Ignored)
                         drawing -> gesture(GestureKind.Ink, tool)
                         else -> gesture(GestureKind.Tool, tool)
                     }

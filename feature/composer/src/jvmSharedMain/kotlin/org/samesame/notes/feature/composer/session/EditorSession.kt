@@ -322,7 +322,8 @@ class EditorSession(
     /**
      * Writes image [bytes] into the bundle ([extension] e.g. "png") and puts a floating image on
      * [pageId] centred at [centerPu] (page space). One command. [libraryFileId] is the Files entry a "Show in note" picture came
-     * from (null for every other picture); the picture is otherwise exactly a normal inserted one.
+     * from (null for every other picture); the picture is otherwise exactly a normal inserted one. The new picture is
+     * selected (the reference selects it), so its handles show at once.
      */
     suspend fun insertImage(
         pageId: String, bytes: ByteArray, extension: String, widthPu: Float, heightPu: Float, centerPu: Offset,
@@ -334,7 +335,10 @@ class EditorSession(
         val objectId = randomElementId()
         // A new image goes to the bottom layer (below text and ink) so the user can write on top of it.
         val json = FloatingObject(ImageObject(objectId.value.toString(), media, widthPu, heightPu, libraryFileId = libraryFileId), rect, wrap = TextWrap.Behind).toJson()
-        return editElements(pageId) { listOf(ObjectElement(objectId, json, box(rect.left, rect.top, rect.right, rect.bottom))) + it }
+        val el = ObjectElement(objectId, json, box(rect.left, rect.top, rect.right, rect.bottom))
+        if (!editElements(pageId) { listOf(el) + it }) return false
+        selection.select(pageId, listOf(el))
+        return true
     }
 
     /** Bytes of a bundle file (a drawing's stroke payload); null when missing. */

@@ -39,6 +39,9 @@ open class SearchStateHolder(
 
     val historyEnabled: StateFlow<Boolean> = history.enabled.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
+    /** The user left search: the next visit starts empty (as in the reference). Opening a result keeps the query. */
+    fun close() { query.value = "" }
+
     /** Called when the user submits the keyboard's search action or opens a result. */
     fun remember(keyword: String) { viewModelScope.launch { history.add(keyword) } }
     fun forget(keyword: String) { viewModelScope.launch { history.remove(keyword) } }
