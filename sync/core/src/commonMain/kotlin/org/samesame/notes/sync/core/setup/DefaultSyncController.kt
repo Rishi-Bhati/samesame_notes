@@ -25,6 +25,7 @@ import org.samesame.notes.sync.api.SyncTransportFactory
 import org.samesame.notes.sync.core.crypto.CryptoPrimitives
 import org.samesame.notes.sync.core.crypto.Encoding
 import org.samesame.notes.sync.core.crypto.RecoveryCode
+import org.samesame.notes.sync.core.rotation.VaultKeyChain
 import org.samesame.notes.sync.core.crypto.SyncCrypto
 import org.samesame.notes.sync.core.outbox.SyncStateStore
 import org.samesame.notes.sync.core.pairing.PairingQrPayload
@@ -177,9 +178,16 @@ class DefaultSyncController(
             // Leave the old cloud on this device only (its data stays there) and start over on the new one with the
             // same vault key: per-note keys, cursors and the local publish bookkeeping belong to the old vault.
             for (noteId in keyStore.listWrappedNoteKeys().keys) keyStore.removeWrappedNoteKey(noteId)
+            val oldRootKey = recoveryRootKey(vaultKey)
             keyStore.clearRetiredVaultKeys()
-            // S13: the new account needs the recovery-code verifier too.
-            runCatching { t.registerRecoveryVerifier(SyncCrypto.deriveRecoveryVerifier(vaultKey)) }
+            // SEC-3 K4b: the recovery words are the vault's first key. If keys were rotated since, start the new
+            // cloud's chain with one link from that first key, so the same words (and S13 verifier) keep working.
+            val rootKey = oldRootKey
+            if (!rootKey.contentEquals(vaultKey)) {
+                runCatching { t.publishVaultKeyRotation(VaultKeyChain.seal(rootKey, vaultKey, epoch = 1L, prevEpoch = 0L)) }
+                keyStore.addRetiredVaultKey(rootKey)
+            }
+            runCatching { t.registerRecoveryVerifier(SyncCrypto.deriveRecoveryVerifier(rootKey)) }
             stateStore.clear()
             onVaultReset()
             settingsStore.save(oldSettings.copy(serverUrl = url, accountId = accountId))
@@ -192,8 +200,15 @@ class DefaultSyncController(
     override suspend fun pendingRecoveryWords(): List<String>? = mutex.withLock {
         ensureLoaded()
         if (settingsStore.load().recoveryKitConfirmed) return null
-        keyStore.loadVaultKey()?.let(RecoveryCode::encode)
+        keyStore.loadVaultKey()?.let { RecoveryCode.encode(recoveryRootKey(it)) }
     }
+
+    /**
+     * The key the 24 recovery words encode: the vault's first key (SEC-3 K4b). After a rotation it is the oldest
+     * retired key, because every device keeps chain keys oldest first; with no rotation it is the active key.
+     */
+    private suspend fun recoveryRootKey(activeKey: ByteArray): ByteArray =
+        keyStore.loadRetiredVaultKeys().firstOrNull() ?: activeKey
 
     override suspend fun confirmRecoveryKit() = mutex.withLock {
         settingsStore.save(settingsStore.load().copy(recoveryKitConfirmed = true))
@@ -239,14 +254,24 @@ class DefaultSyncController(
             val opens = try {
                 val page = t.pullCatalog(cursor = 0, limit = 1)
                 val rec = page.records.firstOrNull()
-                rec == null || runCatching {
-                    SyncCrypto.decryptJsonStringWithFallback(
-                        SyncCrypto.deriveCatalogKey(vaultKey),
-                        rec.payload,
-                        primaryAad = SyncCrypto.aadCatalogV2(rec.recordId),
-                        legacyAad = rec.recordId,
-                    )
-                }.isSuccess
+                // SEC-3 K4b: the words are the first vault key; the record may be sealed with a later rotated key,
+                // which the rotation chain reaches from the words.
+                val candidates = if (rec == null) {
+                    emptyList()
+                } else {
+                    val chain = runCatching { t.listVaultKeyRotations(sinceEpoch = 0L) }.getOrDefault(emptyList())
+                    listOf(vaultKey) + VaultKeyChain.resolve(chain, listOf(vaultKey)).keysByEpoch.values
+                }
+                rec == null || candidates.any { key ->
+                    runCatching {
+                        SyncCrypto.decryptJsonStringWithFallback(
+                            SyncCrypto.deriveCatalogKey(key),
+                            rec.payload,
+                            primaryAad = SyncCrypto.aadCatalogV2(rec.recordId),
+                            legacyAad = rec.recordId,
+                        )
+                    }.isSuccess
+                }
             } catch (e: Exception) {
                 true // Can't check now (offline); the engine reports a key mismatch later.
             }
@@ -318,8 +343,9 @@ class DefaultSyncController(
     override suspend fun removeDevice(deviceId: String) {
         val (t, self) = mutex.withLock { transport to keyStore.loadSession()?.deviceId }
         if (t == null) return
+        var newEpoch = 0L
         try {
-            t.revokeDevice(deviceId)
+            newEpoch = t.revokeDevice(deviceId)
         } catch (e: SyncTransportException) {
             // Treat already-revoked as success so a stale list or double tap doesn't surface an error.
             if (e.errorCode != "ALREADY_REVOKED") {
@@ -338,7 +364,7 @@ class DefaultSyncController(
             val engine = mutex.withLock { _engine.value }
             if (engine != null) {
                 runCatching {
-                    engine.rotateVaultKey()
+                    engine.rotateVaultKey(newEpoch)
                     engine.flushOutbox()
                 }
             }

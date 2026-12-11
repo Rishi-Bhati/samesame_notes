@@ -104,6 +104,8 @@ import org.samesame.notes.sync.api.PairingCode
 import org.samesame.notes.sync.api.SnapshotUploadResult
 import org.samesame.notes.sync.api.SyncPlatform
 import org.samesame.notes.sync.api.SyncTransport
+import org.samesame.notes.sync.api.VaultKeyRotationPublishResult
+import org.samesame.notes.sync.api.VaultKeyRotationRecord
 import org.samesame.notes.sync.api.SyncTransportException
 import org.samesame.notes.sync.api.VaultEvent
 import kotlin.math.min
@@ -472,6 +474,38 @@ class SameSameCloudTransport(
         if (!response.status.isSuccess()) {
             throw parseHttpError(response.status.value, text)
         }
+    }
+
+    override suspend fun listVaultKeyRotations(sinceEpoch: Long): List<VaultKeyRotationRecord> =
+        getJson("/api/vault/key-rotations?sinceEpoch=$sinceEpoch", VaultKeyRotationListWire.serializer()).rotations
+
+    override suspend fun publishVaultKeyRotation(rotation: VaultKeyRotationRecord): VaultKeyRotationPublishResult {
+        val body = VaultKeyRotationPublishWire(
+            epoch = rotation.epoch,
+            prevEpoch = rotation.prevEpoch,
+            keyId = rotation.keyId,
+            sealed = rotation.sealed,
+            backSealed = rotation.backSealed,
+        )
+        val payloadText = json.encodeToString(VaultKeyRotationPublishWire.serializer(), body)
+        val response = executeHttp(authenticated = true) { session ->
+            httpClient.post("$baseUrl/api/vault/key-rotations") {
+                applyHeaders(session, authenticated = true)
+                contentType(ContentType.Application.Json)
+                setBody(payloadText)
+            }
+        }
+        val text = response.bodyAsText()
+        if (response.status.value == 409) {
+            val conflict = runCatching { json.decodeFromString(VaultKeyRotationConflictWire.serializer(), text) }.getOrNull()
+            if (conflict?.code == "ROTATION_CONFLICT") {
+                return VaultKeyRotationPublishResult.Conflict(latestEpoch = conflict.latestEpoch)
+            }
+        }
+        if (!response.status.isSuccess()) {
+            throw parseHttpError(response.status.value, text)
+        }
+        return VaultKeyRotationPublishResult.Accepted
     }
 
     override suspend fun deleteAccount(recoveryProof: String?) {
@@ -1024,3 +1058,25 @@ class SameSameCloudTransport(
         updatedAtMs = updatedAt,
     )
 }
+
+@kotlinx.serialization.Serializable
+private data class VaultKeyRotationListWire(
+    val rotations: List<VaultKeyRotationRecord> = emptyList(),
+    val latestEpoch: Long = 0L,
+    val vaultEpoch: Long = 0L,
+)
+
+@kotlinx.serialization.Serializable
+private data class VaultKeyRotationPublishWire(
+    val epoch: Long,
+    val prevEpoch: Long,
+    val keyId: String,
+    val sealed: org.samesame.notes.sync.api.EncryptedPayload,
+    val backSealed: org.samesame.notes.sync.api.EncryptedPayload,
+)
+
+@kotlinx.serialization.Serializable
+private data class VaultKeyRotationConflictWire(
+    val code: String? = null,
+    val latestEpoch: Long = 0L,
+)
