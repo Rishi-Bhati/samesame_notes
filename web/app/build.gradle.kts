@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.kotlin.compose)
@@ -9,7 +11,7 @@ plugins {
 // core:document and draws its pages. Later work packages add the notes list, sync, the editor and settings.
 //
 // Production output: <build dir>/dist/wasmJs/productionExecutable (index.html, samesame.js, the two wasm files,
-// manifest.webmanifest, sw.js). For offline: python3 web/app/tools/precache.py <that dir> writes precache.json.
+// manifest.webmanifest, sw.js, and precache.json, the offline file list written by precacheList below).
 kotlin {
     @OptIn(org.jetbrains.kotlin.gradle.ExperimentalWasmDsl::class)
     wasmJs {
@@ -71,3 +73,32 @@ plugins.withType<org.jetbrains.kotlin.gradle.targets.wasm.binaryen.BinaryenPlugi
 
 // Not every task needs tests; the app has none yet (its code is the UI, tested through the shared modules).
 tasks.withType<Test>().configureEach { failOnNoDiscoveredTests.set(false) }
+
+// Offline support (sw.js): list every file of the production build in precache.json and stamp the worker with a hash
+// of their contents. Runs after every production distribution, so a served build can never miss the list.
+val precacheList = tasks.register("precacheList") {
+    val distDir = layout.buildDirectory.dir("dist/wasmJs/productionExecutable")
+    doLast {
+        val dist = distDir.get().asFile
+        val files = dist.walkTopDown()
+            .filter { it.isFile && it.name != "precache.json" && it.name != "sw.js" }
+            .filterNot { it.name.endsWith(".map") || it.name.endsWith(".LICENSE.txt") }
+            .map { it.relativeTo(dist).invariantSeparatorsPath to it }
+            .sortedBy { it.first }
+            .toList()
+        check(files.any { it.first == "index.html" }) { "No production build in $dist" }
+        val digest = MessageDigest.getInstance("SHA-256")
+        files.forEach { (path, file) ->
+            digest.update(path.toByteArray())
+            digest.update(file.readBytes())
+        }
+        val build = digest.digest().take(8).joinToString("") { "%02x".format(it) }
+        dist.resolve("precache.json").writeText(
+            files.joinToString(",\n", "[\n", "\n]\n") { "\"" + it.first + "\"" },
+        )
+        val worker = dist.resolve("sw.js")
+        worker.writeText(worker.readText().replace(Regex("const BUILD = '[^']*';"), "const BUILD = '$build';"))
+    }
+}
+tasks.matching { it.name == "wasmJsBrowserDistribution" }.configureEach { finalizedBy(precacheList) }
+precacheList.configure { mustRunAfter("wasmJsBrowserDistribution") }

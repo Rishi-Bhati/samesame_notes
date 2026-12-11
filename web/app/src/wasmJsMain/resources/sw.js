@@ -1,12 +1,19 @@
-// Offline support: on install, cache every file of the build (listed in precache.json, written by
-// tools/precache.py after the production build); serve cache first, fall back to the network and cache what comes back.
-const CACHE = 'samesame-v2';
+// Offline support: on install, cache every file of the build (listed in precache.json, which the Gradle task
+// precacheList writes after the production build); serve cache first, fall back to the network and cache what comes back.
+// precacheList also stamps BUILD with a hash of the files, so a new build installs a new worker and a fresh cache.
+const BUILD = 'dev';
+const CACHE = 'samesame-' + BUILD;
 
 self.addEventListener('install', e => {
   e.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    const list = await (await fetch('precache.json', { cache: 'no-store' })).json();
-    await cache.addAll(['./', ...list]);
+    let list = [];
+    try {
+      const res = await fetch('precache.json', { cache: 'no-store' });
+      if (res.ok) list = await res.json();
+    } catch (_) {} // no list (a development build): what the app fetches is cached as it goes
+    // One by one: a single missing file must not throw the whole install away.
+    await Promise.allSettled(['./', ...list].map(url => cache.add(new Request(url, { cache: 'reload' }))));
     await self.skipWaiting();
   })());
 });

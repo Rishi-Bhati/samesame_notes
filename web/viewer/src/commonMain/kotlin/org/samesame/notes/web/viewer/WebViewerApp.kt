@@ -1,5 +1,12 @@
 package org.samesame.notes.web.viewer
 
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.DisposableEffect
+import kotlin.math.roundToInt
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -162,6 +169,7 @@ fun WebViewerApp(
     pdfPageRenderer: PdfPageRenderer = TextFallbackPdfPageRenderer,
     noteExporter: NoteExporter? = null,
     onDownloadFile: (ExportedFile) -> Unit = {},
+    subscribeZoomWheel: ((onWheel: (deltaPx: Float) -> Unit) -> (() -> Unit))? = null,
 ) {
     val resolvedExporter = remember(noteExporter, pdfPageRenderer) {
         noteExporter ?: DefaultNoteExporter(createPageRasterizer(pdfPageRenderer))
@@ -368,6 +376,7 @@ fun WebViewerApp(
                                 onBack = { openBundle = null },
                                 onToggleDark = { updateDarkTheme(!darkTheme) },
                                 onToggleFavourite = { scope.launch { library.toggleFavourite(latestEntry.id) } },
+                                subscribeZoomWheel = subscribeZoomWheel,
                             )
                         } else {
                             AppPushDrawer(
@@ -375,33 +384,37 @@ fun WebViewerApp(
                                 drawerWidth = TabletDrawerWidth,
                                 gesturesEnabled = false,
                                 drawerContent = {
-                                    WebSidebar(
-                                        catalog = catalog,
-                                        filter = filter,
-                                        persistence = persistence,
-                                        pinned = sidebarPinned,
-                                        showPin = wide,
-                                        syncConnected = syncConnected,
-                                        syncRevoked = syncRevoked,
-                                        syncStatusLabel = syncStatusLabel,
-                                        onOpenSync = onOpenSync?.let { fn -> { scope.launch { drawerState.close() }; fn() } },
-                                        onSyncNow = onSyncNow,
-                                        onPickFilter = {
-                                            filter = it
-                                            searching = false
-                                            searchQuery = ""
-                                            scope.launch { drawerState.close() }
-                                        },
-                                        onTogglePin = {
-                                            sidebarPinned = !sidebarPinned
-                                            scope.launch { drawerState.close() }
-                                        },
-                                        onCreateFolder = { name, color -> scope.launch { library.createFolder(name, color) } },
-                                        onDeleteFolder = { fid ->
-                                            deleteFolder(fid)
-                                        },
-                                        modifier = Modifier.width(TabletDrawerWidth).fillMaxHeight(),
-                                    )
+                                    // Not composed while docked: a hidden second sidebar would repeat every
+                                    // button (Pair phone, folders) in the accessibility tree.
+                                    if (!docked) {
+                                        WebSidebar(
+                                            catalog = catalog,
+                                            filter = filter,
+                                            persistence = persistence,
+                                            pinned = sidebarPinned,
+                                            showPin = wide,
+                                            syncConnected = syncConnected,
+                                            syncRevoked = syncRevoked,
+                                            syncStatusLabel = syncStatusLabel,
+                                            onOpenSync = onOpenSync?.let { fn -> { scope.launch { drawerState.close() }; fn() } },
+                                            onSyncNow = onSyncNow,
+                                            onPickFilter = {
+                                                filter = it
+                                                searching = false
+                                                searchQuery = ""
+                                                scope.launch { drawerState.close() }
+                                            },
+                                            onTogglePin = {
+                                                sidebarPinned = !sidebarPinned
+                                                scope.launch { drawerState.close() }
+                                            },
+                                            onCreateFolder = { name, color -> scope.launch { library.createFolder(name, color) } },
+                                            onDeleteFolder = { fid ->
+                                                deleteFolder(fid)
+                                            },
+                                            modifier = Modifier.width(TabletDrawerWidth).fillMaxHeight(),
+                                        )
+                                    }
                                 },
                             ) {
                                 NotesListScreen(
@@ -415,6 +428,8 @@ fun WebViewerApp(
                                     darkTheme = darkTheme,
                                     compact = compact,
                                     showMenuButton = !docked,
+                                    // The docked sidebar has its own Pair/Account button.
+                                    showSyncButton = !docked,
                                     statusBanner = statusBanner,
                                     loadingNote = loadingNote,
                                     importingFiles = importingFiles,
@@ -571,15 +586,13 @@ private fun WebSidebar(
                 selected = filter is LibraryFilter.All,
                 onClick = { onPickFilter(LibraryFilter.All) },
             )
-            if (favCount > 0 || filter is LibraryFilter.Favourites) {
-                SidebarRow(
-                    icon = AppIcons.StarFilled,
-                    label = "Favourites",
-                    count = favCount,
-                    selected = filter is LibraryFilter.Favourites,
-                    onClick = { onPickFilter(LibraryFilter.Favourites) },
-                )
-            }
+            SidebarRow(
+                icon = AppIcons.StarFilled,
+                label = "Favourites",
+                count = favCount,
+                selected = filter is LibraryFilter.Favourites,
+                onClick = { onPickFilter(LibraryFilter.Favourites) },
+            )
             if (lockedCount > 0 || filter is LibraryFilter.Locked) {
                 SidebarRow(
                     icon = AppIcons.Lock,
@@ -820,6 +833,7 @@ private fun NotesListScreen(
     darkTheme: Boolean,
     compact: Boolean,
     showMenuButton: Boolean,
+    showSyncButton: Boolean,
     statusBanner: String?,
     loadingNote: Boolean,
     importingFiles: Boolean,
@@ -869,7 +883,7 @@ private fun NotesListScreen(
                 )
             }
             Spacer(Modifier.weight(1f))
-            if (onOpenSync != null) {
+            if (onOpenSync != null && showSyncButton) {
                 if (compact) {
                     ChromeIconButton(
                         icon = if (syncRevoked) AppIcons.SyncError else AppIcons.Sync,
@@ -1071,22 +1085,26 @@ private fun NotesListScreen(
                 verticalArrangement = Arrangement.Center,
             ) {
                 Text(
-                    text = if (searchQuery.isNotBlank()) "No matching notes" else "No notes yet",
+                    text = when {
+                        searchQuery.isNotBlank() -> "No matching notes"
+                        filter is LibraryFilter.Favourites -> "No favourites yet"
+                        else -> "No notes yet"
+                    },
                     fontSize = 22.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.textPrimary,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = if (searchQuery.isNotBlank()) {
-                        "Try a different search term or switch folders."
-                    } else {
-                        "Import .ssnote or .pdf files or drop them anywhere on this window. Notes stay stored locally in OPFS."
+                    text = when {
+                        searchQuery.isNotBlank() -> "Try a different search term or switch folders."
+                        filter is LibraryFilter.Favourites -> "Tap the star on a note to keep it here."
+                        else -> "Import .ssnote or .pdf files or drop them anywhere on this window. Notes stay stored locally in OPFS."
                     },
                     fontSize = 14.sp,
                     color = colors.textSecondary,
                 )
-                if (searchQuery.isBlank()) {
+                if (searchQuery.isBlank() && filter !is LibraryFilter.Favourites) {
                     Row(Modifier.padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(
                             onClick = onOpenSample,
@@ -1364,6 +1382,7 @@ private fun MetaChip(label: String) {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReadOnlyNoteScreen(
     entry: CatalogEntry,
@@ -1377,6 +1396,7 @@ private fun ReadOnlyNoteScreen(
     onBack: () -> Unit,
     onToggleDark: () -> Unit,
     onToggleFavourite: () -> Unit,
+    subscribeZoomWheel: ((onWheel: (deltaPx: Float) -> Unit) -> (() -> Unit))?,
 ) {
     val colors = SameSameTheme.colors
     var zoom by remember(bundle.noteId) { mutableFloatStateOf(1f) }
@@ -1396,6 +1416,11 @@ private fun ReadOnlyNoteScreen(
         page.pdf != null ||
             page.template is TemplateRef.Image ||
             bundle.layer(page.id).isNotEmpty()
+    }
+
+    DisposableEffect(bundle.noteId, subscribeZoomWheel) {
+        val unsubscribe = subscribeZoomWheel?.invoke { delta -> zoom = ViewerZoom.wheel(zoom, delta) }
+        onDispose { unsubscribe?.invoke() }
     }
 
     fun runExport(format: WebExportFormat) {
@@ -1500,7 +1525,7 @@ private fun ReadOnlyNoteScreen(
                         fontSize = if (compact) 16.sp else 18.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.textPrimary,
-                        maxLines = 1,
+                        maxLines = if (compact) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
@@ -1516,24 +1541,7 @@ private fun ReadOnlyNoteScreen(
                     )
                 }
                 if (!compact) {
-                    ChromeIconButton(
-                        icon = AppIcons.Remove,
-                        contentDescription = "Zoom out",
-                        onClick = { zoom = (zoom - 0.15f).coerceAtLeast(0.5f); focusBody() },
-                        tint = colors.textPrimary,
-                    )
-                    Text(
-                        text = "${(zoom * 100).toInt()}%",
-                        fontSize = 12.sp,
-                        color = colors.textSecondary,
-                        modifier = Modifier.clickable { zoom = 1f; focusBody() }.padding(horizontal = 4.dp),
-                    )
-                    ChromeIconButton(
-                        icon = AppIcons.Add,
-                        contentDescription = "Zoom in",
-                        onClick = { zoom = (zoom + 0.15f).coerceAtMost(2.5f); focusBody() },
-                        tint = colors.textPrimary,
-                    )
+                    ZoomControls(zoom = zoom, onZoom = { zoom = it; focusBody() })
                 }
                 ChromeIconButton(
                     icon = if (entry.favourite) AppIcons.StarFilled else AppIcons.Star,
@@ -1541,12 +1549,15 @@ private fun ReadOnlyNoteScreen(
                     onClick = { onToggleFavourite(); focusBody() },
                     tint = if (entry.favourite) Color(0xFFE5A100) else colors.textPrimary,
                 )
-                OutlinedButton(
-                    onClick = { onToggleDark(); focusBody() },
-                    shape = RoundedCornerShape(18.dp),
-                    contentPadding = PaddingValues(horizontal = if (compact) 8.dp else 12.dp, vertical = 6.dp),
-                ) {
-                    Text(if (darkTheme) "Light" else "Dark", fontSize = 12.sp, color = colors.textPrimary, maxLines = 1)
+                // On a phone the theme switch lives in the menu, leaving the width to the title.
+                if (!compact) {
+                    OutlinedButton(
+                        onClick = { onToggleDark(); focusBody() },
+                        shape = RoundedCornerShape(18.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(if (darkTheme) "Light" else "Dark", fontSize = 12.sp, color = colors.textPrimary, maxLines = 1)
+                    }
                 }
                 Box {
                     ChromeIconButton(
@@ -1565,24 +1576,10 @@ private fun ReadOnlyNoteScreen(
                         )
                         if (compact) {
                             DropdownMenuItem(
-                                text = { Text("Zoom in") },
+                                text = { Text(if (darkTheme) "Light theme" else "Dark theme") },
                                 onClick = {
-                                    zoom = (zoom + 0.15f).coerceAtMost(2.5f)
                                     overflowMenuOpen = false
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Zoom out") },
-                                onClick = {
-                                    zoom = (zoom - 0.15f).coerceAtLeast(0.5f)
-                                    overflowMenuOpen = false
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Reset zoom (${(zoom * 100).toInt()}%)") },
-                                onClick = {
-                                    zoom = 1f
-                                    overflowMenuOpen = false
+                                    onToggleDark()
                                 },
                             )
                         }
@@ -1615,136 +1612,186 @@ private fun ReadOnlyNoteScreen(
         }
 
         if (pages.size > 1) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(colors.card.copy(alpha = 0.7f))
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = if (compact) 10.dp else 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            val chips: @Composable () -> Unit = {
                 PageChip("All (${pages.size})", selected = selectedPage == -1) { selectedPage = -1; focusBody() }
                 pages.forEachIndexed { idx, _ ->
                     PageChip("Page ${idx + 1}", selected = selectedPage == idx) { selectedPage = idx; focusBody() }
                 }
             }
+            val bar = Modifier.fillMaxWidth().background(colors.card.copy(alpha = 0.7f))
+            if (compact) {
+                // Wraps, so no chip runs off a phone screen; a long document scrolls within three rows.
+                FlowRow(
+                    bar.heightIn(max = 112.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) { chips() }
+            } else {
+                Row(
+                    bar.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) { chips() }
+            }
         }
 
-        val contentMaxWidth = (860f * zoom).dp
         val visiblePages = if (selectedPage in pages.indices) {
             listOf(selectedPage to pages[selectedPage])
         } else {
             pages.mapIndexed { idx, p -> idx to p }
         }
 
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
+        BoxWithConstraints(
+            Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                // Clicking anywhere on the page gives the body keyboard focus back (observed, not consumed).
-                .pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) {
+                // Two fingers zoom; observed first and consumed, so the list does not scroll at the same time.
+                .pointerInput(bundle.noteId) {
+                    awaitEachGesture {
+                        do {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
-                            if (event.type == PointerEventType.Press) focusBody()
-                        }
+                            if (event.changes.count { it.pressed } >= 2) {
+                                zoom = ViewerZoom.clamp(zoom * event.calculateZoom())
+                                event.changes.forEach { it.consume() }
+                            }
+                        } while (event.changes.any { it.pressed })
                     }
-                }
-                // Mouse wheel / trackpad fallback (WEB-4 item 5): if no scrollable consumed a wheel event, scroll here.
-                .pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Final)
-                            if (event.type != PointerEventType.Scroll) continue
-                            val unconsumed = event.changes.filterNot { it.isConsumed }
-                            if (unconsumed.isEmpty()) continue
-                            val dy = unconsumed.sumOf { it.scrollDelta.y.toDouble() }.toFloat()
-                            if (dy == 0f) continue
-                            unconsumed.forEach { it.consume() }
-                            scrollScope.launch { listState.scrollBy(wheelDeltaToPx(dy, density.density)) }
-                        }
-                    }
-                }
-                .focusRequester(focusRequester)
-                .focusable()
-                .onPreviewKeyEvent { ev ->
-                    ev.type == KeyEventType.KeyDown && handleScrollKey(ev.key, includeSpace = true)
                 },
-            contentPadding = PaddingValues(
-                horizontal = if (compact) 10.dp else 20.dp,
-                vertical = if (compact) 12.dp else 20.dp,
-            ),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 20.dp),
         ) {
-            if (markdownText.isNotEmpty()) {
-                item(key = "markdown") {
-                    MarkdownReadOnlyView(
-                        markdown = markdownText,
-                        media = bundle.media,
-                        modifier = Modifier.widthIn(max = contentMaxWidth),
-                    )
-                }
-            }
+            val side = if (compact) 10.dp else 20.dp
+            // Zoom scales the fit-width page; once it is wider than the window the view scrolls sideways.
+            val contentMaxWidth = minOf(maxWidth - side * 2, 860.dp) *
+                (if (isPureMarkdownNote) minOf(zoom, 1f) else zoom)
+            val listWidth = maxOf(maxWidth, contentMaxWidth + side * 2)
 
-            if (bodyText.isNotEmpty()) {
-                item(key = "body") {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.card,
-                        modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = bodyText,
-                            fontSize = 16.sp,
-                            lineHeight = 24.sp,
-                            color = colors.textPrimary,
-                            modifier = Modifier.padding(20.dp),
-                        )
-                    }
-                }
-            }
-
-            if (!isPureMarkdownNote) {
-                items(visiblePages, key = { (idx, page) -> "page_${page.id}_$idx" }) { (idx, page) ->
-                    NotePageView(
-                        bundle = bundle,
-                        page = page,
-                        pageIndex = idx,
-                        darkTheme = darkTheme,
-                        pdfPageRenderer = pdfPageRenderer,
-                        modifier = Modifier.widthIn(max = contentMaxWidth),
-                    )
-                }
-            }
-
-            if (mediaImages.isNotEmpty()) {
-                item(key = "attachments") {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.card,
-                        modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Attachments (${mediaImages.size})", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
-                            Row(
-                                Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                for ((name, bmp) in mediaImages) {
-                                    Image(
-                                        bitmap = bmp,
-                                        contentDescription = name,
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier
-                                            .height(160.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .border(1.dp, colors.divider, RoundedCornerShape(10.dp)),
-                                    )
+            Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .width(listWidth)
+                        .fillMaxHeight()
+                        // Clicking anywhere on the page gives the body keyboard focus back (observed, not consumed).
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (event.type == PointerEventType.Press) focusBody()
                                 }
                             }
                         }
+                        // Mouse wheel / trackpad fallback (WEB-4 item 5): if no scrollable consumed a wheel event, scroll here.
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Final)
+                                    if (event.type != PointerEventType.Scroll) continue
+                                    val unconsumed = event.changes.filterNot { it.isConsumed }
+                                    if (unconsumed.isEmpty()) continue
+                                    val dy = unconsumed.sumOf { it.scrollDelta.y.toDouble() }.toFloat()
+                                    if (dy == 0f) continue
+                                    unconsumed.forEach { it.consume() }
+                                    scrollScope.launch { listState.scrollBy(wheelDeltaToPx(dy, density.density)) }
+                                }
+                            }
+                        }
+                        .focusRequester(focusRequester)
+                        .focusable()
+                        .onPreviewKeyEvent { ev ->
+                            ev.type == KeyEventType.KeyDown && handleScrollKey(ev.key, includeSpace = true)
+                        },
+                    contentPadding = PaddingValues(
+                        start = side,
+                        end = side,
+                        top = if (compact) 12.dp else 20.dp,
+                        // Room to scroll the last page clear of the floating zoom controls on a phone.
+                        bottom = if (compact) 72.dp else 20.dp,
+                    ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 20.dp),
+                ) {
+                    if (markdownText.isNotEmpty()) {
+                        item(key = "markdown") {
+                            MarkdownReadOnlyView(
+                                markdown = markdownText,
+                                media = bundle.media,
+                                modifier = Modifier.widthIn(max = contentMaxWidth),
+                            )
+                        }
+                    }
+
+                    if (bodyText.isNotEmpty()) {
+                        item(key = "body") {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.card,
+                                modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = bodyText,
+                                    fontSize = 16.sp,
+                                    lineHeight = 24.sp,
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.padding(20.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    if (!isPureMarkdownNote) {
+                        items(visiblePages, key = { (idx, page) -> "page_${page.id}_$idx" }) { (idx, page) ->
+                            NotePageView(
+                                bundle = bundle,
+                                page = page,
+                                pageIndex = idx,
+                                darkTheme = darkTheme,
+                                pdfPageRenderer = pdfPageRenderer,
+                                modifier = Modifier.widthIn(max = contentMaxWidth),
+                            )
+                        }
+                    }
+
+                    if (mediaImages.isNotEmpty()) {
+                        item(key = "attachments") {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.card,
+                                modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth(),
+                            ) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text("Attachments (${mediaImages.size})", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                                    Row(
+                                        Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        for ((name, bmp) in mediaImages) {
+                                            Image(
+                                                bitmap = bmp,
+                                                contentDescription = name,
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .height(160.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .border(1.dp, colors.divider, RoundedCornerShape(10.dp)),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (compact && !isPureMarkdownNote) {
+                Surface(
+                    color = colors.card,
+                    shape = RoundedCornerShape(24.dp),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+                ) {
+                    Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ZoomControls(zoom = zoom, onZoom = { zoom = it; focusBody() })
                     }
                 }
             }
@@ -2013,6 +2060,30 @@ private fun SaveFormatRow(
             )
         }
     }
+}
+
+/** The -, percentage (tap to reset) and + of the note view: in the top bar, or floating on a phone. */
+@Composable
+private fun ZoomControls(zoom: Float, onZoom: (Float) -> Unit) {
+    val colors = SameSameTheme.colors
+    ChromeIconButton(
+        icon = AppIcons.Remove,
+        contentDescription = "Zoom out",
+        onClick = { onZoom(ViewerZoom.stepOut(zoom)) },
+        tint = colors.textPrimary,
+    )
+    Text(
+        text = "${(zoom * 100).roundToInt()}%",
+        fontSize = 12.sp,
+        color = colors.textSecondary,
+        modifier = Modifier.clickable { onZoom(1f) }.padding(horizontal = 4.dp),
+    )
+    ChromeIconButton(
+        icon = AppIcons.Add,
+        contentDescription = "Zoom in",
+        onClick = { onZoom(ViewerZoom.stepIn(zoom)) },
+        tint = colors.textPrimary,
+    )
 }
 
 @Composable

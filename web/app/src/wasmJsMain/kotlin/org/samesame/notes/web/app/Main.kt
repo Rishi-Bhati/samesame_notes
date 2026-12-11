@@ -149,6 +149,7 @@ fun App() {
             pdfPageRenderer = pdfPageRenderer,
             noteExporter = noteExporter,
             onDownloadFile = ::downloadBrowserFile,
+            subscribeZoomWheel = ::subscribeZoomWheel,
         )
 
         // Overlay PairingScreen above WebViewerApp so closing it never drops an open note.
