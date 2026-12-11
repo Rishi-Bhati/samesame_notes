@@ -80,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.samesame.notes.core.designsystem.component.AppPushDrawer
 import org.samesame.notes.core.designsystem.component.ChromeIconButton
@@ -106,6 +107,10 @@ import org.samesame.notes.web.library.import.FileImportResult
 import org.samesame.notes.web.library.import.FileImporter
 import org.samesame.notes.web.library.import.PdfPasswordPrompt
 import org.samesame.notes.web.library.ui.FolderDeletePrompt
+import org.samesame.notes.web.library.ui.NoteDeletePrompt
+import org.samesame.notes.web.library.DeletedNote
+import org.samesame.notes.web.library.NoteDeleteScope
+import org.samesame.notes.web.library.import.ImportQueue
 import org.samesame.notes.web.storage.StoragePersistence
 
 /** Width of the tablet drawer (matches Android/desktop `TabletDrawerWidth`). */
@@ -178,8 +183,13 @@ fun WebViewerApp(
     var openBundle by remember { mutableStateOf<Pair<CatalogEntry, NoteBundle>?>(null) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var loadingNote by remember { mutableStateOf(false) }
-    var importingFiles by remember { mutableStateOf(false) }
+    val importQueue = remember { ImportQueue() }
+    val pendingImports by importQueue.pending.collectAsState()
     var passwordRequest by remember { mutableStateOf<PdfPasswordRequest?>(null) }
+    // "Importing…" is hidden while the password dialog waits for the user (it isn't importing then).
+    val importingFiles = pendingImports > 0 && passwordRequest == null
+    var pendingNoteDelete by remember { mutableStateOf<CatalogEntry?>(null) }
+    var undoDelete by remember { mutableStateOf<DeletedNote?>(null) }
 
     fun updateDarkTheme(next: Boolean) {
         darkThemeOverride = next
@@ -227,8 +237,7 @@ fun WebViewerApp(
     fun importFiles(files: List<ImportedFile>, openSingle: Boolean = true) {
         if (files.isEmpty()) return
         scope.launch {
-            importingFiles = true
-            try {
+            importQueue.run {
                 val activeFolderId = (filter as? LibraryFilter.Folder)?.folderId
                 val imported = ArrayList<CatalogEntry>()
                 val errors = ArrayList<String>()
@@ -259,9 +268,35 @@ fun WebViewerApp(
                 if (openSingle && imported.size == 1 && !imported.first().locked) {
                     openEntry(imported.first(), clearBanner = false)
                 }
-            } finally {
-                importingFiles = false
             }
+        }
+    }
+
+    fun deleteNote(entry: CatalogEntry) {
+        scope.launch {
+            try {
+                val deleted = library.deleteNote(entry.id)
+                undoDelete = deleted
+                if (deleted == null) statusBanner = "Couldn't delete \u201C${entry.title}\u201D"
+            } catch (e: Exception) {
+                statusBanner = "Couldn't delete \u201C${entry.title}\u201D: ${e.message ?: e::class.simpleName}"
+            }
+        }
+    }
+
+    fun undoLastDelete() {
+        val deleted = undoDelete ?: return
+        undoDelete = null
+        scope.launch {
+            val restored = runCatching { library.restoreNote(deleted) }.getOrDefault(false)
+            if (!restored) statusBanner = NoteDeletePrompt.UNDO_FAILED
+        }
+    }
+
+    LaunchedEffect(undoDelete) {
+        if (undoDelete != null) {
+            delay(NoteDeletePrompt.UNDO_WINDOW_MS)
+            undoDelete = null
         }
     }
 
@@ -319,6 +354,17 @@ fun WebViewerApp(
                         passwordRequest = null
                         if (!request.answer.isCompleted) request.answer.complete(answer)
                     },
+                )
+            }
+            pendingNoteDelete?.let { entry ->
+                NoteDeleteDialog(
+                    noteTitle = entry.title,
+                    scope = library.deleteScope(entry.id),
+                    onConfirm = {
+                        pendingNoteDelete = null
+                        deleteNote(entry)
+                    },
+                    onDismiss = { pendingNoteDelete = null },
                 )
             }
             TooltipOverlayHost(Modifier.fillMaxSize()) {
@@ -448,7 +494,9 @@ fun WebViewerApp(
                                     onOpenNote = ::openEntry,
                                     onToggleFavourite = { id -> scope.launch { library.toggleFavourite(id) } },
                                     onMoveNote = { id, fid -> scope.launch { library.moveNote(id, fid) } },
-                                    onDeleteNote = { id -> scope.launch { library.deleteNote(id) } },
+                                    onDeleteNote = { id ->
+                                        pendingNoteDelete = catalog.notes.firstOrNull { it.id == id }
+                                    },
                                 )
                             }
                         }
@@ -479,6 +527,18 @@ fun WebViewerApp(
                             }
                         }
                     }
+                }
+
+                if (undoDelete != null) {
+                    UndoSnackbar(
+                        message = NoteDeletePrompt.DONE,
+                        actionLabel = NoteDeletePrompt.UNDO,
+                        onAction = ::undoLastDelete,
+                        onDismiss = { undoDelete = null },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 16.dp, vertical = 20.dp),
+                    )
                 }
             }
             }
@@ -1825,6 +1885,115 @@ private fun PdfPasswordDialog(
                     ) { Text("Unlock", fontSize = 13.sp) }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Confirmation before deleting a note (WEB-8). A note imported here is deleted from this browser only (Undo follows);
+ * a synced note can't be deleted from the read-only web copy, so the dialog explains that and offers only OK.
+ */
+@Composable
+private fun NoteDeleteDialog(
+    noteTitle: String,
+    scope: NoteDeleteScope,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = SameSameTheme.colors
+    val canDelete = NoteDeletePrompt.canDelete(scope)
+    WebDialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = colors.card,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 380.dp)
+                .border(1.dp, colors.divider, RoundedCornerShape(22.dp)),
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = NoteDeletePrompt.title(scope),
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                )
+                Text(
+                    text = NoteDeletePrompt.message(noteTitle, scope),
+                    fontSize = 14.sp,
+                    color = colors.textSecondary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    if (canDelete) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        ) { Text(NoteDeletePrompt.CANCEL, fontSize = 13.sp) }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = onConfirm,
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                        ) { Text(NoteDeletePrompt.CONFIRM, fontSize = 13.sp) }
+                    } else {
+                        Button(
+                            onClick = onDismiss,
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        ) { Text(NoteDeletePrompt.OK, fontSize = 13.sp) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Bottom snackbar with one action (WEB-8: "Note deleted · Undo"); the caller removes it after its time-out. */
+@Composable
+private fun UndoSnackbar(
+    message: String,
+    actionLabel: String,
+    onAction: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SameSameTheme.colors
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.textPrimary,
+        shadowElevation = 6.dp,
+        modifier = modifier.widthIn(min = 240.dp, max = 480.dp),
+    ) {
+        Row(
+            Modifier.padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(message, fontSize = 14.sp, color = colors.background, modifier = Modifier.weight(1f, fill = false))
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = actionLabel,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onAction)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+            ChromeIconButton(
+                icon = AppIcons.Close,
+                contentDescription = "Dismiss",
+                onClick = onDismiss,
+                tint = colors.background,
+            )
         }
     }
 }

@@ -21,46 +21,45 @@ private fun jsPickFiles(): Promise<JsAny?> = js(
       if (window.samesameNative) {
         const r = await window.samesameNative.openFile();
         if (!r) return [];
-        window.samesameLastFile = r.name;
         return [{ name: r.name, bytes: new Int8Array(r.bytes) }];
       }
-      if (window.samesameIncoming) {
-        const b = window.samesameIncoming;
-        window.samesameIncoming = null;
-        return [{ name: window.samesameLastFile || 'note.ssnote', bytes: b }];
-      }
       const input = document.getElementById('note-file');
-      if (input) {
-        return await new Promise(resolve => {
-          let settled = false;
-          const finish = (list) => {
-            if (settled) return;
-            settled = true;
-            input.removeEventListener('change', onChange);
-            window.removeEventListener('focus', onFocus);
-            resolve(list);
-          };
-          const onChange = async () => {
-            const files = input.files ? Array.from(input.files) : [];
-            const out = [];
-            for (const f of files) {
-              out.push({ name: f.name, bytes: new Int8Array(await f.arrayBuffer()) });
-            }
-            window.samesameIncoming = null;
-            input.value = '';
-            finish(out);
-          };
-          const onFocus = () => {
-            setTimeout(() => {
-              if (!settled && (!input.files || input.files.length === 0)) finish([]);
-            }, 400);
-          };
-          input.addEventListener('change', onChange);
-          window.addEventListener('focus', onFocus);
-          input.click();
-        });
+      if (!input) return [];
+      // A picker left open by an earlier click (no change/cancel/focus event reached us) ends empty now, so it
+      // can't take this pick's files.
+      if (window.samesamePick) {
+        const stale = window.samesamePick;
+        window.samesamePick = null;
+        stale.settle([]);
       }
-      return [];
+      const files = await new Promise(resolve => {
+        let done = false;
+        const pick = {
+          settle: (list) => {
+            if (done) return;
+            done = true;
+            window.removeEventListener('focus', onFocus);
+            if (window.samesamePick === pick) window.samesamePick = null;
+            resolve(list);
+          },
+        };
+        // Fallback for browsers without the input 'cancel' event: the window regains focus when the picker
+        // closes; if no change arrived shortly after, the user cancelled.
+        const onFocus = () => {
+          setTimeout(() => {
+            if (!done && (!input.files || input.files.length === 0)) pick.settle([]);
+          }, 1000);
+        };
+        window.samesamePick = pick;
+        window.addEventListener('focus', onFocus);
+        input.value = '';
+        input.click();
+      });
+      const out = [];
+      for (const f of files) {
+        out.push({ name: f.name, bytes: new Int8Array(await f.arrayBuffer()) });
+      }
+      return out;
     })()""",
 )
 

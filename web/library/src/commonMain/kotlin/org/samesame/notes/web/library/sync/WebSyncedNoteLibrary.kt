@@ -9,9 +9,11 @@ import org.samesame.notes.core.document.bundle.NoteBundle
 import org.samesame.notes.web.library.BlobNoteLibrary
 import org.samesame.notes.web.library.CatalogEntry
 import org.samesame.notes.web.library.CatalogFolder
+import org.samesame.notes.web.library.DeletedNote
 import org.samesame.notes.web.library.LibraryCatalog
 import org.samesame.notes.web.library.LibraryFilter
 import org.samesame.notes.web.library.LibrarySort
+import org.samesame.notes.web.library.NoteDeleteScope
 import org.samesame.notes.web.library.NoteLibrary
 import org.samesame.notes.web.storage.StoragePersistence
 
@@ -67,7 +69,17 @@ class WebSyncedNoteLibrary(
     override suspend fun readRawBundle(id: String): ByteArray? =
         if (syncStore.hasSyncedNote(id)) null else local.readRawBundle(id)
 
-    override suspend fun deleteNote(id: String) = local.deleteNote(id)
+    override fun deleteScope(id: String): NoteDeleteScope =
+        if (syncStore.hasSyncedNote(id)) NoteDeleteScope.SyncedReadOnly else NoteDeleteScope.ThisBrowserOnly
+
+    /**
+     * Synced notes are read-only on the web: deleting one here would only hide it until the next sync, and this
+     * browser can't delete it on the phone, so the call leaves it alone and returns null.
+     */
+    override suspend fun deleteNote(id: String): DeletedNote? =
+        if (syncStore.hasSyncedNote(id)) null else local.deleteNote(id)
+
+    override suspend fun restoreNote(deleted: DeletedNote): Boolean = local.restoreNote(deleted)
     override suspend fun toggleFavourite(id: String) = local.toggleFavourite(id)
     override suspend fun moveNote(id: String, folderId: String?) = local.moveNote(id, folderId)
     override suspend fun createFolder(name: String, colorArgb: Long): CatalogFolder = local.createFolder(name, colorArgb)
