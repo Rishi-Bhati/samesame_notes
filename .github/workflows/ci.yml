@@ -31,7 +31,7 @@ jobs:
       - name: Set up Rust for Android
         run: |
           cd native && rustup toolchain install
-          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
           cargo install --locked cargo-ndk
           cargo --version
 

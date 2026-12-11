@@ -100,6 +100,7 @@ abstract class BuildTextCrdtAndroidNativeTask : DefaultTask() {
                 "-t", "arm64-v8a",
                 "-t", "armeabi-v7a",
                 "-t", "x86_64",
+                "-t", "x86",
                 "-o", outDir.absolutePath,
                 "build", "--release", "-p", "ss_text_crdt",
             )
@@ -132,7 +133,7 @@ val copyTextCrdtJvmNative = tasks.register<Copy>("copyTextCrdtJvmNative") {
 
 val buildTextCrdtAndroidNative = tasks.register<BuildTextCrdtAndroidNativeTask>("buildTextCrdtAndroidNative") {
     group = "build"
-    description = "Cross-compiles libss_text_crdt.so for arm64-v8a, armeabi-v7a, and x86_64 via cargo-ndk."
+    description = "Cross-compiles libss_text_crdt.so for arm64-v8a, armeabi-v7a, x86_64, and x86 via cargo-ndk."
     nativeWorkingDir.set(nativeDir)
     cargoBin.set(cargoExecutable)
     val ndkDir = findAndroidNdkDir()

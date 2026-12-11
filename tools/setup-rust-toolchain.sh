@@ -54,6 +54,7 @@ rustup target add \
     aarch64-linux-android \
     armv7-linux-androideabi \
     x86_64-linux-android \
+    i686-linux-android \
     wasm32-unknown-unknown
 
 if [[ ! -d "$NDK_DIR" ]]; then
