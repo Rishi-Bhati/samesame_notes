@@ -111,6 +111,26 @@ class FileImportTest {
     }
 
     @Test
+    fun importedPdfSurvivesAReload() = runTest {
+        val store = InMemoryBlobStore()
+        val library = BlobNoteLibrary(store = store, clock = { 1_000L })
+        val importer = FileImporter(
+            library = library,
+            pdfInspector = PdfInspector { _, _ -> PdfInspection.Ready(listOf(PdfPageSize(612f, 792f))) },
+            clock = { 1_000L },
+            newNoteId = { "pdf-reload" },
+        )
+        assertIs<FileImportResult.Imported>(importer.importFile("reload.pdf", pdfBytes))
+
+        val reloaded = BlobNoteLibrary(store = store, clock = { 2_000L })
+        reloaded.load()
+
+        assertEquals(1, reloaded.catalog.value.notes.size)
+        assertEquals("reload", reloaded.catalog.value.notes.single().title)
+        assertEquals(1, reloaded.openNote("pdf-reload").document.pages.size)
+    }
+
+    @Test
     fun asksForPasswordAndRetriesAfterARejectedOne() = runTest {
         val library = emptyLibrary()
         val importer = FileImporter(
