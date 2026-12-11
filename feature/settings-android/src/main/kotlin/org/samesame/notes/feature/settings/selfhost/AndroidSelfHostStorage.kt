@@ -2,6 +2,7 @@ package org.samesame.notes.feature.settings.selfhost
 
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import org.samesame.notes.cloud.deployer.api.WorkerBundle
 import org.samesame.notes.cloud.deployer.cloudflare.BundleParser
@@ -145,6 +146,8 @@ class AndroidCloudOwnerPairer(
                 deviceId = syncController.setup.value.deviceId,
                 movedFromPreviousCloud = wasEnabled,
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: SyncSetupException) {
             PairingOutcome.Failure(
                 message = e.message ?: "Could not pair this device with your new cloud.",
@@ -153,6 +156,10 @@ class AndroidCloudOwnerPairer(
         } catch (e: Exception) {
             PairingOutcome.Failure(e.message ?: "Could not pair this device with your new cloud.")
         }
+    }
+
+    companion object {
+        const val CANT_REACH_CLOUD = "Can't reach your cloud. Check the internet connection and press Connect this device again."
     }
 
     override suspend fun restoreSavedSession(serverUrl: String): PairingOutcome? {
@@ -167,11 +174,21 @@ class AndroidCloudOwnerPairer(
             syncController.adoptSession(legacy.session, legacy.vaultKey)
             legacySessions.clear()
             PairingOutcome.Success(deviceId = syncController.setup.value.deviceId ?: legacy.session.deviceId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SyncSetupException) {
+            if (e.error == SyncSetupError.Network) {
+                // Offline or the cloud is not answering: the saved session may still be good. Change nothing.
+                PairingOutcome.Failure(CANT_REACH_CLOUD, cloudHasOwner = false)
+            } else {
+                // The cloud answered and refused the session: it has an owner vault this device can't reopen alone.
+                PairingOutcome.Failure(
+                    message = e.message ?: "The session saved on this device no longer works.",
+                    cloudHasOwner = true,
+                )
+            }
         } catch (e: Exception) {
-            PairingOutcome.Failure(
-                message = e.message ?: "The session saved on this device no longer works.",
-                cloudHasOwner = true,
-            )
+            PairingOutcome.Failure(e.message ?: CANT_REACH_CLOUD, cloudHasOwner = false)
         }
     }
 }

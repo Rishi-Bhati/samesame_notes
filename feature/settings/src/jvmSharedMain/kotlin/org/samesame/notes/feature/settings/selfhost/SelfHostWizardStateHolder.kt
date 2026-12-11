@@ -214,6 +214,10 @@ open class SelfHostWizardStateHolder(
                 )
             }
             when (result) {
+                is InspectResult.Found if !result.deployed -> {
+                    // The Worker is gone from Cloudflare: there is nothing to update (deploy it again instead).
+                    _state.update { it.copy(checkingUpdate = false, updateAvailable = false) }
+                }
                 is InspectResult.Found -> {
                     val reachable = result.serverVersion != null
                     val updated = deployed.copy(
@@ -654,11 +658,13 @@ open class SelfHostWizardStateHolder(
             }
             if (restored != null) {
                 applyPairingOutcome(restored)
-                if (restored is PairingOutcome.Failure) {
-                    // A saved session means the cloud has an owner vault, so the setup code is used up.
+                if (restored is PairingOutcome.Failure && restored.cloudHasOwner) {
+                    // The cloud refused the saved session: it has an owner vault, so the setup code is used up.
                     markOwnerClaimed()
                     _state.update { it.copy(connectPrompt = ConnectPrompt.JoinExisting) }
                 }
+                // Any other failure (offline, cloud not reachable) changes nothing: the inline error is shown and
+                // "Connect this device" tries the saved session again.
                 return@launch
             }
             val code = _state.value.setupCode?.takeIf { sameServer(_state.value.deployedUrl ?: cloud.url, cloud.url) }
