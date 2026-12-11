@@ -19,10 +19,12 @@ import org.samesame.notes.sync.android.KeyVaultSealer
 import org.samesame.notes.sync.android.R
 import org.samesame.notes.sync.android.SyncCoordinator
 import org.samesame.notes.sync.android.WorkManagerSyncScheduler
+import org.samesame.notes.sync.api.HostedAccountClient
 import org.samesame.notes.sync.api.KeyStore
 import org.samesame.notes.sync.api.SyncController
 import org.samesame.notes.sync.api.SyncPlatform
 import org.samesame.notes.sync.api.SyncTransportFactory
+import org.samesame.notes.sync.cloud.HostedAccountClientImpl
 import org.samesame.notes.sync.cloud.SameSameCloudTransportFactory
 import org.samesame.notes.sync.core.DefaultSyncEngine
 import org.samesame.notes.sync.core.crypto.CryptoPrimitives
@@ -90,6 +92,9 @@ internal abstract class SyncModule {
 
         @Provides @Singleton
         fun transportFactory(): SyncTransportFactory = SameSameCloudTransportFactory(SyncDefaults.CLIENT_VERSION)
+
+        @Provides @Singleton
+        fun hostedAccountClient(): HostedAccountClient = HostedAccountClientImpl(SyncDefaults.CLIENT_VERSION)
 
         @Provides @Singleton
         fun textCrdtFactory(): TextCrdtFactory = createTextCrdtFactoryOrFallback()

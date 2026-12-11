@@ -114,6 +114,38 @@ interface SyncController {
     suspend fun adoptSession(session: AuthSession, vaultKey: ByteArray) {
         throw UnsupportedOperationException("Adopting a saved session is not supported")
     }
+
+    /**
+     * Joins or activates a vault using an already-authenticated [session] (e.g. from hosted Google sign-in) and
+     * [vaultKey]. When [verifyOpensVault] is true, checks that [vaultKey] decrypts the vault's first record before
+     * persisting anything.
+     */
+    suspend fun joinWithSession(
+        session: AuthSession,
+        vaultKey: ByteArray,
+        verifyOpensVault: Boolean = true,
+        recoveryKitConfirmed: Boolean = true,
+    ) {
+        throw UnsupportedOperationException("Joining with a session is not supported")
+    }
+
+    /** Returns the currently stored [AuthSession], or null when not paired/signed in. */
+    suspend fun currentSession(): AuthSession? = null
+
+    /**
+     * Activates a newly created hosted account's vault on this device: generates a fresh vault key,
+     * registers the S13 recovery verifier, starts sync, and returns the 24 recovery words.
+     */
+    suspend fun createHostedVault(session: AuthSession): List<String> {
+        throw UnsupportedOperationException("Hosted vault creation is not supported")
+    }
+
+    /**
+     * Unlocks an existing hosted account's vault on a new device using [session] and the 24 [recoveryWords].
+     */
+    suspend fun joinHostedWithRecoveryWords(session: AuthSession, recoveryWords: String) {
+        throw UnsupportedOperationException("Joining a hosted vault is not supported")
+    }
 }
 
 /** Makes a [SyncTransport] for a server address and vault; one implementation per backend (SameSame Cloud, ...). */
