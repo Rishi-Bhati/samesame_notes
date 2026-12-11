@@ -337,6 +337,39 @@ class FileImportTest {
     }
 
     @Test
+    fun aRemoverThatThrowsOnADamagedFileGivesTheNormalMessage() = runTest {
+        val library = emptyLibrary()
+        val importer = FileImporter(
+            library = library,
+            pdfInspector = protectedInspector,
+            clock = { 1_000L },
+            passwordRemover = { _, password -> throw IllegalStateException("bad deflate block near $password") },
+        )
+
+        val result = importer.importFile("protected.pdf", encryptedBytes, passwordPrompt = { _, _ -> "test1234" })
+
+        // The normal message, never the exception text (it could carry anything, the password included).
+        assertEquals(FileImportResult.Failed("protected.pdf: Could not remove the PDF's password"), result)
+        assertTrue(library.catalog.value.notes.isEmpty())
+    }
+
+    @Test
+    fun aRemoverThatRejectsThePasswordPdfJsAcceptedIsNotCalledAWrongPassword() = runTest {
+        val library = emptyLibrary()
+        val importer = FileImporter(
+            library = library,
+            pdfInspector = protectedInspector,
+            clock = { 1_000L },
+            passwordRemover = { _, _ -> PdfPasswordRemoval.WrongPassword },
+        )
+
+        val result = importer.importFile("protected.pdf", encryptedBytes, passwordPrompt = { _, _ -> "test1234" })
+
+        assertEquals(FileImportResult.Failed("protected.pdf: Could not remove the PDF's password"), result)
+        assertTrue(library.catalog.value.notes.isEmpty())
+    }
+
+    @Test
     fun withoutARemoverAProtectedPdfFailsInsteadOfStoringTheEncryptedFile() = runTest {
         val library = emptyLibrary()
         val importer = FileImporter(library = library, pdfInspector = protectedInspector, clock = { 1_000L })
