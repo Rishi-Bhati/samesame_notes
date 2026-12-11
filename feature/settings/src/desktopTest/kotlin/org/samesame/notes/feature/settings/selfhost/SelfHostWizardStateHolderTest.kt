@@ -445,4 +445,71 @@ class SelfHostWizardStateHolderTest {
         assertFalse(holder.state.value.updateAvailable)
         assertFalse(holder.state.value.checkingUpdate)
     }
+
+    @Test
+    fun `formatWorkersDevPreview prefers existing account subdomain and formats full URL`() {
+        assertEquals(
+            "https://samesame-cloud.alice-cf.workers.dev",
+            SelfHostWizardStateHolder.formatWorkersDevPreview(
+                existingAccountSubdomain = "alice-cf",
+                proposedSubdomain = "samesame-my",
+            ),
+        )
+        assertEquals(
+            "https://samesame-cloud.samesame-my.workers.dev",
+            SelfHostWizardStateHolder.formatWorkersDevPreview(
+                existingAccountSubdomain = null,
+                proposedSubdomain = "samesame-my",
+            ),
+        )
+        assertEquals(
+            "https://samesame-cloud.your-name.workers.dev",
+            SelfHostWizardStateHolder.formatWorkersDevPreview(
+                existingAccountSubdomain = "  ",
+                proposedSubdomain = "",
+            ),
+        )
+    }
+
+    @Test
+    fun `address step shows existing workers dev name read-only when account already has one`() = runTest(testDispatcher) {
+        val cfToken = "cfut_existingsub0123456789abcdef0123"
+        val fake = FakeCloudflare(token = cfToken).apply {
+            subdomains[FakeCloudflare.DEFAULT_ACCOUNT_ID] = "alice-account"
+        }
+        val holder = createHolder(fake, this)
+
+        holder.goToPasteToken()
+        holder.submitToken(cfToken)
+        advanceUntilIdle()
+
+        assertEquals(WizardStage.ChooseAddress, holder.state.value.stage)
+        assertFalse(holder.state.value.loadingAccountSubdomain)
+        assertTrue(holder.state.value.hasExistingWorkersDevSubdomain)
+        assertEquals("alice-account", holder.state.value.existingAccountSubdomain)
+        assertEquals("https://samesame-cloud.alice-account.workers.dev", holder.state.value.freeAddressPreview)
+
+        holder.onSubdomainChanged("samesame-my")
+        assertEquals("https://samesame-cloud.alice-account.workers.dev", holder.state.value.freeAddressPreview)
+    }
+
+    @Test
+    fun `address step updates live preview when account has no workers dev name yet`() = runTest(testDispatcher) {
+        val cfToken = "cfut_newaccount0123456789abcdef01234"
+        val fake = FakeCloudflare(token = cfToken)
+        val holder = createHolder(fake, this)
+
+        holder.goToPasteToken()
+        holder.submitToken(cfToken)
+        advanceUntilIdle()
+
+        assertEquals(WizardStage.ChooseAddress, holder.state.value.stage)
+        assertFalse(holder.state.value.loadingAccountSubdomain)
+        assertFalse(holder.state.value.hasExistingWorkersDevSubdomain)
+        assertNull(holder.state.value.existingAccountSubdomain)
+        assertEquals("https://samesame-cloud.samesame-wizard0001.workers.dev", holder.state.value.freeAddressPreview)
+
+        holder.onSubdomainChanged("samesame-my")
+        assertEquals("https://samesame-cloud.samesame-my.workers.dev", holder.state.value.freeAddressPreview)
+    }
 }

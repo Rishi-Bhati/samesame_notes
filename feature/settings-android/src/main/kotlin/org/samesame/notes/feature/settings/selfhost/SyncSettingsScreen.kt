@@ -520,20 +520,50 @@ private fun ChooseAddressStep(
                 Column {
                     Text("Free address (recommended)", fontSize = cappedSp(15.5f), fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
                     Text(
-                        "samesame-cloud.${state.proposedSubdomain.ifBlank { "your-name" }}.workers.dev",
+                        state.freeAddressPreview,
                         fontSize = cappedSp(13f),
                         color = colors.textSecondary,
                     )
                 }
             }
             if (state.addressMode == AddressMode.FreeWorkersDev) {
-                OutlinedTextField(
-                    value = state.proposedSubdomain,
-                    onValueChange = onSubdomainChanged,
-                    label = { Text("Your workers.dev name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                Text(
+                    "Cloudflare gives each account one workers.dev name used for all its apps. Your cloud address is always https://samesame-cloud.<that name>.workers.dev.",
+                    fontSize = cappedSp(13f),
+                    color = colors.textSecondary,
                 )
+                if (state.loadingAccountSubdomain) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text("Checking your Cloudflare account…", fontSize = cappedSp(13.5f), color = colors.textSecondary)
+                    }
+                } else if (state.hasExistingWorkersDevSubdomain) {
+                    Text(
+                        "This Cloudflare account already has the workers.dev name \"${state.existingAccountSubdomain}\".",
+                        fontSize = cappedSp(13.5f),
+                        color = colors.textPrimary,
+                    )
+                    Text(
+                        "Final address: ${state.freeAddressPreview}",
+                        fontSize = cappedSp(13.5f),
+                        fontWeight = FontWeight.Medium,
+                        color = colors.textPrimary,
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = state.proposedSubdomain,
+                        onValueChange = onSubdomainChanged,
+                        label = { Text("Account workers.dev name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "Final address: ${state.freeAddressPreview}",
+                        fontSize = cappedSp(13.5f),
+                        fontWeight = FontWeight.Medium,
+                        color = colors.textPrimary,
+                    )
+                }
             }
         }
     }
