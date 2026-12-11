@@ -1,5 +1,6 @@
 package org.samesame.notes.web.pdfunlock
 
+import org.samesame.notes.core.ink.format.InkFormatException
 import org.samesame.notes.core.ink.format.KotlinInflater
 
 /** What [PdfUnlocker.unlock] did. */
@@ -29,12 +30,26 @@ object PdfUnlocker {
     } catch (e: PdfSyntaxException) {
         PdfUnlockResult.Failed("Could not unlock the PDF (${e.message})")
     } catch (e: IndexOutOfBoundsException) {
-        PdfUnlockResult.Failed("Could not unlock the PDF (damaged file)")
+        PdfUnlockResult.Failed(DAMAGED)
     } catch (e: IllegalArgumentException) {
         PdfUnlockResult.Failed("Could not unlock the PDF (${e.message})")
     } catch (e: IllegalStateException) {
         PdfUnlockResult.Failed("Could not unlock the PDF (${e.message})")
+    } catch (e: InkFormatException) {
+        // A broken FlateDecode object stream.
+        PdfUnlockResult.Failed(DAMAGED)
+    } catch (e: Exception) {
+        // Anything else a damaged file can trigger: the import shows a message instead of crashing.
+        PdfUnlockResult.Failed(DAMAGED)
     }
+
+    private const val DAMAGED = "Could not unlock the PDF (damaged file)"
+
+    /** The largest object number a PDF may use (ISO 32000 Annex C); anything above is a damaged file. */
+    internal const val MAX_OBJECT_NUMBER = 8_388_607
+
+    /** The largest generation number (five digits in a cross-reference entry). */
+    internal const val MAX_GENERATION = 65_535
 
     private fun unlockOrThrow(pdf: ByteArray, password: String): PdfUnlockResult {
         val parsed = PdfFileParser(pdf).parse()
@@ -43,7 +58,9 @@ object PdfUnlocker {
         val encryptNum = (encryptValue as? PdfObj.Ref)?.num
         val encrypt = parsed.resolve(encryptValue) as? PdfObj.Dict
             ?: return PdfUnlockResult.Failed("Could not unlock the PDF (no encryption dictionary)")
-        val id0 = ((trailer["ID"] as? PdfObj.Arr)?.items?.firstOrNull() as? PdfObj.Str)?.bytes ?: ByteArray(0)
+        // /ID may be an indirect object; its strings are never encrypted, so read them before decrypting anything.
+        val id = parsed.resolve(trailer["ID"]) as? PdfObj.Arr
+        val id0 = (id?.items?.firstOrNull() as? PdfObj.Str)?.bytes ?: ByteArray(0)
         val security = StandardSecurity(encrypt, id0)
         if (!security.isSupported) {
             return PdfUnlockResult.Failed("This PDF uses a kind of protection SameSame cannot open")
@@ -81,7 +98,7 @@ object PdfUnlocker {
             }
         }
         val root = trailer["Root"] ?: return PdfUnlockResult.Failed("Could not unlock the PDF (no document catalog)")
-        return PdfUnlockResult.Unlocked(write(parsed.header, result.values.map { it.second }, root, trailer["Info"], trailer["ID"]))
+        return PdfUnlockResult.Unlocked(write(parsed.header, result.values.map { it.second }, root, trailer["Info"], id))
     }
 
     private fun putLatest(map: HashMap<Int, Pair<Int, IndirectObject>>, position: Int, obj: IndirectObject) {
@@ -146,8 +163,10 @@ object PdfUnlocker {
             val num = lexer.word().toIntOrNull() ?: return@repeat
             lexer.skipSpace()
             val off = lexer.word().toIntOrNull() ?: return@repeat
-            header += num to off
+            // A member numbered outside the valid range belongs to a damaged stream: leave it out.
+            if (num in 1..MAX_OBJECT_NUMBER && off >= 0) header += num to off
         }
+        if (first < 0) return emptyList()
         return header.mapNotNull { (num, off) ->
             lexer.pos = first + off
             runCatching { IndirectObject(num, 0, lexer.readObject(), null) }.getOrNull()
@@ -176,14 +195,13 @@ object PdfUnlocker {
         out.add("\n%")
         out.add(byteArrayOf(0xE2.toByte(), 0xE3.toByte(), 0xCF.toByte(), 0xD3.toByte()))
         out.add("\n")
-        val sorted = objects.sortedBy { it.num }
-        val size = (sorted.lastOrNull()?.num ?: 0) + 1
-        val offsets = IntArray(size) { -1 }
-        val gens = IntArray(size)
-        for (obj in sorted) {
-            if (obj.num <= 0 || obj.num >= size) continue
-            offsets[obj.num] = out.size
-            gens[obj.num] = obj.gen
+        // Object numbers come from the file: keep them in range and write the cross-reference table in subsections,
+        // so its size follows the number of objects, never the largest number (a damaged file may use huge ones).
+        val sorted = objects.filter { it.num in 1..MAX_OBJECT_NUMBER && it.gen in 0..MAX_GENERATION }
+            .sortedBy { it.num }
+        val offsets = IntArray(sorted.size)
+        sorted.forEachIndexed { i, obj ->
+            offsets[i] = out.size
             out.add("${obj.num} ${obj.gen} obj\n")
             PdfWriter.write(obj.value, out)
             obj.stream?.let { data ->
@@ -193,17 +211,28 @@ object PdfUnlocker {
             }
             out.add("\nendobj\n")
         }
+        val size = (sorted.lastOrNull()?.num ?: 0) + 1
         val xref = out.size
-        out.add("xref\n0 $size\n")
-        for (i in 0 until size) {
-            if (i == 0 || offsets[i] < 0) {
-                out.add(if (i == 0) "0000000000 65535 f\r\n" else "0000000000 00000 f\r\n")
-            } else {
-                out.add(offsets[i].toString().padStart(10, '0'))
+        out.add("xref\n")
+        var i = 0
+        var first = true
+        while (i < sorted.size || first) {
+            // One subsection per run of consecutive numbers; the first also carries the free entry for object 0.
+            val startNum = if (first) 0 else sorted[i].num
+            var end = i
+            var next = if (first) 1 else startNum + 1
+            if (!first) end++
+            while (end < sorted.size && sorted[end].num == next) { end++; next++ }
+            out.add("$startNum ${next - startNum}\n")
+            if (first) out.add("0000000000 65535 f\r\n")
+            for (k in i until end) {
+                out.add(offsets[k].toString().padStart(10, '0'))
                 out.add(" ")
-                out.add(gens[i].toString().padStart(5, '0'))
+                out.add(sorted[k].gen.toString().padStart(5, '0'))
                 out.add(" n\r\n")
             }
+            i = end
+            first = false
         }
         val trailer = LinkedHashMap<String, PdfObj>()
         trailer["Size"] = PdfObj.Num(size.toString())
@@ -277,10 +306,13 @@ internal class PdfFileParser(private val data: ByteArray) {
     }
 
     private fun readIndirect(): IndirectObject {
-        val num = lex.word().toInt()
+        val num = lex.word().toIntOrNull()
         lex.skipSpace()
-        val gen = lex.word().toInt()
+        val gen = lex.word().toIntOrNull()
         lex.skipSpace()
+        // Out-of-range numbers mean a damaged object: it is skipped like any other unreadable one.
+        if (num == null || num !in 0..PdfUnlocker.MAX_OBJECT_NUMBER) throw PdfSyntaxException("Bad object number")
+        if (gen == null || gen !in 0..PdfUnlocker.MAX_GENERATION) throw PdfSyntaxException("Bad generation number")
         if (lex.word() != "obj") throw PdfSyntaxException("No obj keyword")
         lex.skipSpace()
         val value = if (lex.startsWith("endobj")) PdfObj.Null else lex.readObject()
@@ -324,19 +356,60 @@ internal class PdfFileParser(private val data: ByteArray) {
         return PdfLexer(data, p).startsWith("endstream")
     }
 
-    /** The integer value of object `num gen` (a stream /Length kept as an indirect object, often after the stream). */
+    /**
+     * Where each `num gen obj` header starts, every occurrence in file order. Built once, on the first indirect
+     * stream `/Length` (the length object usually follows its stream, so it is not parsed yet), in one pass.
+     */
+    private var objectHeaders: HashMap<Long, MutableList<Int>>? = null
+
+    /** How many whole-file scans the length lookups made (tests check it stays at one). */
+    internal var objectIndexScans = 0
+        private set
+
+    /**
+     * The integer value of object `num gen` (a stream /Length kept as an indirect object, often after the stream).
+     * The last definition in the file wins, as with an incremental update; a header that does not hold an integer
+     * (such bytes inside binary stream data) is skipped.
+     */
     private fun findIntObject(num: Int, gen: Int): Int? {
-        val needle = "$num $gen obj"
+        val index = objectHeaders ?: indexObjectHeaders().also { objectHeaders = it }
+        val positions = index[key(num, gen)] ?: return null
+        for (i in positions.indices.reversed()) {
+            val l = PdfLexer(data, positions[i])
+            l.word(); l.skipSpace(); l.word(); l.skipSpace(); l.word() // num gen obj
+            val v = runCatching { l.readObject() }.getOrNull() as? PdfObj.Num
+            if (v?.int != null) return v.int
+        }
+        return null
+    }
+
+    private fun key(num: Int, gen: Int): Long = (num.toLong() shl 20) or gen.toLong()
+
+    private fun indexObjectHeaders(): HashMap<Long, MutableList<Int>> {
+        objectIndexScans++
+        val index = HashMap<Long, MutableList<Int>>()
         var from = 0
         while (true) {
-            val at = indexOf(needle, from)
-            if (at < 0) return null
-            if (at == 0 || !PdfLexer.isRegular(data[at - 1].toInt() and 0xff)) {
-                val l = PdfLexer(data, at + needle.length)
-                val v = runCatching { l.readObject() }.getOrNull() as? PdfObj.Num
-                if (v?.int != null) return v.int
-            }
-            from = at + needle.length
+            val at = indexOf("obj", from)
+            if (at < 0) return index
+            from = at + 3
+            if (at + 3 < data.size && PdfLexer.isRegular(data[at + 3].toInt() and 0xff)) continue
+            var p = at - 1
+            if (p < 0 || !PdfLexer.isWhite(data[p].toInt() and 0xff)) continue
+            while (p >= 0 && PdfLexer.isWhite(data[p].toInt() and 0xff)) p--
+            val genEnd = p + 1
+            while (p >= 0 && PdfLexer.isDigit(data[p].toInt() and 0xff) && genEnd - p <= 6) p--
+            if (p + 1 == genEnd || p < 0 || !PdfLexer.isWhite(data[p].toInt() and 0xff)) continue
+            val genStart = p + 1
+            while (p >= 0 && PdfLexer.isWhite(data[p].toInt() and 0xff)) p--
+            val numEnd = p + 1
+            while (p >= 0 && PdfLexer.isDigit(data[p].toInt() and 0xff) && numEnd - p <= 11) p--
+            val numStart = p + 1
+            if (numStart == numEnd || p >= 0 && PdfLexer.isRegular(data[p].toInt() and 0xff)) continue
+            val num = lex.latin1(numStart, numEnd).toIntOrNull() ?: continue
+            val gen = lex.latin1(genStart, genEnd).toIntOrNull() ?: continue
+            if (num !in 0..PdfUnlocker.MAX_OBJECT_NUMBER || gen !in 0..PdfUnlocker.MAX_GENERATION) continue
+            index.getOrPut(key(num, gen)) { ArrayList(1) } += numStart
         }
     }
 

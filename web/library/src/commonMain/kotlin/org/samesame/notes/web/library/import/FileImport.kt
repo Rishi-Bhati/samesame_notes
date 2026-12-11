@@ -222,9 +222,18 @@ class FileImporter(
         pageCount: Int,
         folderId: String?,
     ): FileImportResult {
-        val unlocked = when (val removal = passwordRemover.removePassword(bytes, password)) {
+        val removal = try {
+            passwordRemover.removePassword(bytes, password)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // A damaged file the remover could not handle: the usual message, never the exception (or the password).
+            return FileImportResult.Failed("$fileName: $UNLOCK_FAILED")
+        }
+        val unlocked = when (removal) {
             is PdfPasswordRemoval.Unlocked -> removal.bytes
-            PdfPasswordRemoval.WrongPassword -> return FileImportResult.Failed("$fileName: Wrong password")
+            // pdf.js already accepted this password, so "wrong password" would be misleading here.
+            PdfPasswordRemoval.WrongPassword -> return FileImportResult.Failed("$fileName: $UNLOCK_FAILED")
             is PdfPasswordRemoval.Failed -> return FileImportResult.Failed("$fileName: ${removal.message}")
         }
         return when (val check = pdfInspector.inspect(unlocked, null)) {
