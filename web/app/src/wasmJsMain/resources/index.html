@@ -16,14 +16,15 @@
     // Incoming file queue shared between drag-and-drop, file input, and Kotlin/Wasm.
     window.samesameDropQueue = [];
     window.samesameDragging = false;
-    window.samesameIncoming = null;
-    window.samesameLastFile = '';
+    // The one open Import picker (set by pickNoteFiles in BrowserFiles.kt): { settle(files) }. The file input
+    // has a single change listener (below) that hands the picked File objects to it; there is no other global
+    // copy of picked bytes, so a later Import can never receive an earlier file (WEB-8, QA-7 MAJOR-1).
+    window.samesamePick = null;
 
     async function enqueueFiles(fileList) {
       if (!fileList || !fileList.length) return;
       for (const f of Array.from(fileList)) {
         const bytes = new Int8Array(await f.arrayBuffer());
-        window.samesameLastFile = f.name;
         window.samesameDropQueue.push({ name: f.name, bytes });
       }
       window.dispatchEvent(new CustomEvent('samesame-files-dropped'));
@@ -31,12 +32,18 @@
 
     document.addEventListener('DOMContentLoaded', () => {
       const input = document.getElementById('note-file');
-      input.addEventListener('change', async (e) => {
-        const files = e.target.files;
-        if (!files || !files.length) return;
-        const first = files[0];
-        window.samesameLastFile = first.name;
-        window.samesameIncoming = new Int8Array(await first.arrayBuffer());
+      input.addEventListener('change', () => {
+        const files = input.files ? Array.from(input.files) : [];
+        input.value = ''; // the same file can be picked again next time
+        const pick = window.samesamePick;
+        window.samesamePick = null;
+        if (pick) pick.settle(files);
+        else enqueueFiles(files); // files set without the Import button: import them like a drop
+      });
+      input.addEventListener('cancel', () => {
+        const pick = window.samesamePick;
+        window.samesamePick = null;
+        if (pick) pick.settle([]);
       });
 
       let dragDepth = 0;
