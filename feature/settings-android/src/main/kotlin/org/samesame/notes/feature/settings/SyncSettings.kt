@@ -74,7 +74,11 @@ import org.samesame.notes.core.designsystem.theme.SameSameTheme
 import org.samesame.notes.core.designsystem.theme.cappedSp
 import org.samesame.notes.feature.camera.QrScanner
 import org.samesame.notes.feature.camera.qrCodeBitmap
+import org.samesame.notes.feature.settings.selfhost.ConnectPrompt
+import org.samesame.notes.feature.settings.selfhost.OwnCloudConnection
+import org.samesame.notes.feature.settings.selfhost.PairingState
 import org.samesame.notes.feature.settings.selfhost.SelfHostWizardViewModel
+import org.samesame.notes.feature.settings.selfhost.deriveOwnCloudConnection
 import org.samesame.notes.sync.api.DeviceInfo
 import org.samesame.notes.sync.api.PairingInviteInfo
 import org.samesame.notes.sync.api.SyncController
@@ -279,9 +283,11 @@ internal fun SyncPage(
     }
 
     var serverUrlDraft by rememberSaveable(setup.serverUrl) { mutableStateOf(setup.serverUrl) }
-    LaunchedEffect(selfHostState.deployedCloud?.url) {
+    LaunchedEffect(selfHostState.deployedCloud?.url, setup.enabled, setup.serverUrl) {
+        // With sync off, the user's own cloud is the server to set up or join, not the built-in default; a draft the
+        // user typed (different from the controller's address) is kept.
         val deployedUrl = selfHostState.deployedCloud?.url
-        if (!deployedUrl.isNullOrBlank() && serverUrlDraft.isBlank()) {
+        if (!setup.enabled && !deployedUrl.isNullOrBlank() && (serverUrlDraft.isBlank() || serverUrlDraft == setup.serverUrl)) {
             serverUrlDraft = deployedUrl
         }
     }
@@ -579,13 +585,21 @@ internal fun SyncPage(
             }
             val deployedCloud = selfHostState.deployedCloud
             if (deployedCloud != null) {
+                val connection = deriveOwnCloudConnection(deployedCloud, setup)
+                val connectionLabel = when (connection) {
+                    is OwnCloudConnection.Connected -> stringResource(
+                        if (connection.asOwner) R.string.feature_settings_sync_paired_owner else R.string.feature_settings_sync_connected,
+                    )
+                    is OwnCloudConnection.NotConnected -> stringResource(R.string.feature_settings_sync_not_connected)
+                }
                 SectionHeader(stringResource(R.string.feature_settings_sync_your_cloud_section))
                 GroupCard {
                     SettingsRow(
                         title = deployedCloud.url.removePrefix("https://"),
                         summary = buildString {
                             append("Server ${deployedCloud.serverVersion}")
-                            if (deployedCloud.pairedAsOwner) append(" · Paired as owner")
+                            append(" · ")
+                            append(connectionLabel)
                             if (selfHostState.updateAvailable) append(" · Update available (${selfHostState.bundledVersion})")
                         },
                         onClick = {
@@ -596,11 +610,35 @@ internal fun SyncPage(
                             }
                         },
                     )
+                    if (connection is OwnCloudConnection.NotConnected) {
+                        val pairing = selfHostState.pairingState == PairingState.Pairing
+                        val pairingError = selfHostState.pairingError
+                        val syncingWith = connection.syncingWith
+                        RowDivider()
+                        SettingsRow(
+                            title = stringResource(
+                                if (pairing) R.string.feature_settings_sync_connecting else R.string.feature_settings_sync_connect_device,
+                            ),
+                            summary = when {
+                                pairing -> null
+                                selfHostState.pairingState == PairingState.Failed && !pairingError.isNullOrBlank() ->
+                                    stringResource(R.string.feature_settings_sync_connect_failed, pairingError)
+                                syncingWith != null ->
+                                    stringResource(R.string.feature_settings_sync_connect_elsewhere_summary, syncingWith.removePrefix("https://"))
+                                connection.cloudHasOwner -> stringResource(R.string.feature_settings_sync_connect_owner_exists_summary)
+                                else -> stringResource(R.string.feature_settings_sync_connect_device_summary)
+                            },
+                            enabled = !ui.busy && !pairing,
+                            onClick = selfHostViewModel::connectThisDevice,
+                        )
+                    }
                     RowDivider()
                     SettingsRow(
                         title = stringResource(R.string.feature_settings_sync_update_cloud),
                         summary = when {
                             selfHostState.checkingUpdate -> stringResource(R.string.feature_settings_sync_checking_update)
+                            selfHostState.updateAvailable && deployedCloud.serverVersion == selfHostState.bundledVersion ->
+                                stringResource(R.string.feature_settings_sync_update_code_summary, selfHostState.bundledVersion)
                             selfHostState.updateAvailable -> stringResource(
                                 R.string.feature_settings_sync_update_available_summary,
                                 selfHostState.bundledVersion,
@@ -634,6 +672,27 @@ internal fun SyncPage(
             Spacer(Modifier.height(24.dp))
             }
         }
+    }
+
+    when (selfHostState.connectPrompt) {
+        ConnectPrompt.SetupCode -> SetupCodeDialog(
+            onDismiss = selfHostViewModel::dismissConnectPrompt,
+            onConfirm = selfHostViewModel::connectWithSetupCode,
+            onAlreadyHasVault = { selfHostViewModel.showConnectPrompt(ConnectPrompt.JoinExisting) },
+        )
+        ConnectPrompt.JoinExisting -> JoinExistingVaultDialog(
+            onDismiss = selfHostViewModel::dismissConnectPrompt,
+            onScanQr = {
+                selfHostViewModel.dismissConnectPrompt()
+                launchScanner(ScanMode.JoinVault)
+            },
+            onPairingCode = {
+                selfHostViewModel.dismissConnectPrompt()
+                selfHostState.deployedCloud?.url?.let { serverUrlDraft = it }
+                showJoinManualDialog = true
+            },
+        )
+        null -> Unit
     }
 
     if (showServerDialog) {
@@ -1444,4 +1503,74 @@ private fun errorMessage(error: SyncSetupError, detail: String?): String = when 
 private fun formatTimestamp(ms: Long): String {
     if (ms <= 0L) return "—"
     return DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(ms))
+}
+
+/** "Connect this device" when the setup code isn't known any more: the user types the one shown after the deploy. */
+@Composable
+private fun SetupCodeDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+    onAlreadyHasVault: () -> Unit,
+) {
+    var code by rememberSaveable { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.feature_settings_sync_setup_code_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(stringResource(R.string.feature_settings_sync_setup_code_message))
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = it },
+                    label = { Text(stringResource(R.string.feature_settings_sync_setup_code_hint)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { if (code.isNotBlank()) onConfirm(code) }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(onClick = onAlreadyHasVault) {
+                    Text(stringResource(R.string.feature_settings_sync_setup_code_lost))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = code.isNotBlank(), onClick = { onConfirm(code) }) {
+                Text(stringResource(R.string.feature_settings_sync_connect_action))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.feature_settings_cancel))
+            }
+        },
+    )
+}
+
+/** The user's cloud already has an owner vault this device isn't part of: explain how to join it. */
+@Composable
+private fun JoinExistingVaultDialog(
+    onDismiss: () -> Unit,
+    onScanQr: () -> Unit,
+    onPairingCode: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.feature_settings_sync_join_existing_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.feature_settings_sync_join_existing_message))
+                TextButton(onClick = onScanQr) {
+                    Text(stringResource(R.string.feature_settings_sync_scan_qr))
+                }
+                TextButton(onClick = onPairingCode) {
+                    Text(stringResource(R.string.feature_settings_sync_join_manual))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.feature_settings_sync_dismiss))
+            }
+        },
+    )
 }

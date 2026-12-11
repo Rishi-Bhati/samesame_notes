@@ -54,11 +54,22 @@ enum class PairingState {
     Failed,
 }
 
+/** What Settings > Sync asks next when "Connect this device" can't pair on its own. */
+enum class ConnectPrompt {
+    /** The cloud has no owner yet as far as this device knows: type the setup code shown after the deploy. */
+    SetupCode,
+
+    /** The cloud already has an owner vault: join it (pairing code from a connected device + recovery words). */
+    JoinExisting,
+}
+
 data class SelfHostWizardUiState(
     // Settings > Sync summary state
     val deployedCloud: DeployedCloudInfo? = null,
     val hasStoredToken: Boolean = false,
     val bundledVersion: String = "0.2.0",
+    /** SHA-256 (hex) of the worker module bundled in this app; null when the bundle can't be read. */
+    val bundledSha256: String? = null,
     val updateAvailable: Boolean = false,
     val checkingUpdate: Boolean = false,
     val isUpdating: Boolean = false,
@@ -98,6 +109,7 @@ data class SelfHostWizardUiState(
     val pairingState: PairingState = PairingState.Idle,
     val pairingError: String? = null,
     val movedFromPreviousCloud: Boolean = false,
+    val connectPrompt: ConnectPrompt? = null,
 
     // Error state
     val error: DeployError? = null,
@@ -144,12 +156,15 @@ open class SelfHostWizardStateHolder(
     private fun initialState(): SelfHostWizardUiState {
         val deployed = configStore.load()
         val hasToken = tokenStore.hasToken()
-        val bundled = runCatching { bundleProvider.loadBundle().version }.getOrDefault("0.2.0")
+        val bundle = runCatching { bundleProvider.loadBundle() }.getOrNull()
+        val bundled = bundle?.version ?: "0.2.0"
+        val bundledSha = bundle?.let { sha256Hex(it.moduleBytes) }
         return SelfHostWizardUiState(
             deployedCloud = deployed,
             hasStoredToken = hasToken,
             bundledVersion = bundled,
-            updateAvailable = deployed != null && deployed.serverVersion != bundled,
+            bundledSha256 = bundledSha,
+            updateAvailable = isUpdateAvailable(deployed, bundled, bundledSha),
             proposedSubdomain = "samesame-${random.newShortId()}",
         )
     }
@@ -157,13 +172,16 @@ open class SelfHostWizardStateHolder(
     fun refreshSyncSummary() {
         val deployed = configStore.load()
         val hasToken = tokenStore.hasToken()
-        val bundled = runCatching { bundleProvider.loadBundle().version }.getOrDefault(_state.value.bundledVersion)
+        val bundle = runCatching { bundleProvider.loadBundle() }.getOrNull()
+        val bundled = bundle?.version ?: _state.value.bundledVersion
+        val bundledSha = bundle?.let { sha256Hex(it.moduleBytes) } ?: _state.value.bundledSha256
         _state.update {
             it.copy(
                 deployedCloud = deployed,
                 hasStoredToken = hasToken,
                 bundledVersion = bundled,
-                updateAvailable = deployed != null && deployed.serverVersion != bundled,
+                bundledSha256 = bundledSha,
+                updateAvailable = isUpdateAvailable(deployed, bundled, bundledSha),
             )
         }
     }
@@ -204,7 +222,10 @@ open class SelfHostWizardStateHolder(
                         it.copy(
                             deployedCloud = updated,
                             checkingUpdate = false,
-                            updateAvailable = result.updateAvailable,
+                            // The worker only reports a version string; a bundle with new routes can keep the same
+                            // string, so a different module from the one this device uploaded also counts.
+                            updateAvailable = result.updateAvailable ||
+                                isUpdateAvailable(updated, it.bundledVersion, it.bundledSha256),
                         )
                     }
                 }
@@ -246,6 +267,7 @@ open class SelfHostWizardStateHolder(
                 pairingState = PairingState.Idle,
                 pairingError = null,
                 movedFromPreviousCloud = false,
+                connectPrompt = null,
             )
         }
     }
@@ -524,8 +546,10 @@ open class SelfHostWizardStateHolder(
         }
 
         activeDeployJob = runScope().launch {
+            var uploadedSha: String? = null
             val result = withContext(ioDispatcher) {
                 val bundle = bundleProvider.loadBundle()
+                uploadedSha = sha256Hex(bundle.moduleBytes)
                 val req = DeployRequest(
                     token = token,
                     bundle = bundle,
@@ -545,7 +569,8 @@ open class SelfHostWizardStateHolder(
 
             when (result) {
                 is DeployResult.Success -> {
-                    val existing = configStore.load()
+                    // Owner facts belong to one cloud: never carry them over to a cloud at another address.
+                    val existing = configStore.load()?.takeIf { sameServer(it.url, result.url) }
                     val subdomain = (address as? AddressChoice.WorkersDev)?.accountSubdomain
                         ?: existing?.accountSubdomain
                     val savedInfo = DeployedCloudInfo(
@@ -558,12 +583,14 @@ open class SelfHostWizardStateHolder(
                         accountSubdomain = subdomain,
                         pairedAsOwner = existing?.pairedAsOwner ?: false,
                         pairedDeviceId = existing?.pairedDeviceId,
+                        ownerClaimed = existing?.ownerClaimed ?: false,
+                        bundleSha256 = uploadedSha,
                     )
                     configStore.save(savedInfo)
                     _state.update {
                         it.copy(
                             deployedCloud = savedInfo,
-                            updateAvailable = savedInfo.serverVersion != it.bundledVersion,
+                            updateAvailable = isUpdateAvailable(savedInfo, it.bundledVersion, it.bundledSha256),
                             completedSteps = DeployStep.entries.toSet(),
                             currentStep = null,
                             deployedUrl = result.url,
@@ -610,14 +637,75 @@ open class SelfHostWizardStateHolder(
         runScope().launch { pairAsOwner(url, code) }
     }
 
+    /**
+     * "Connect this device" in Settings > Sync, for a deployed cloud this device doesn't sync with. Tries, in order: an
+     * owner session an older app version saved outside the sync store, the setup code still known from this run of the
+     * wizard, and otherwise asks ([ConnectPrompt]): for the setup code if the cloud has no owner yet, or how to join
+     * the existing vault if it has one.
+     */
+    fun connectThisDevice() {
+        val cloud = _state.value.deployedCloud ?: configStore.load() ?: return
+        if (_state.value.pairingState == PairingState.Pairing) return
+        _state.update { it.copy(pairingState = PairingState.Pairing, pairingError = null, connectPrompt = null) }
+        runScope().launch {
+            val restored = withContext(ioDispatcher) {
+                runCatching { ownerPairer.restoreSavedSession(cloud.url) }
+                    .getOrElse { PairingOutcome.Failure(it.message ?: "Could not restore the saved session.") }
+            }
+            if (restored != null) {
+                applyPairingOutcome(restored)
+                if (restored is PairingOutcome.Failure) {
+                    // A saved session means the cloud has an owner vault, so the setup code is used up.
+                    markOwnerClaimed()
+                    _state.update { it.copy(connectPrompt = ConnectPrompt.JoinExisting) }
+                }
+                return@launch
+            }
+            val code = _state.value.setupCode?.takeIf { sameServer(_state.value.deployedUrl ?: cloud.url, cloud.url) }
+            if (code != null) {
+                pairAsOwner(cloud.url, code)
+                return@launch
+            }
+            val latest = configStore.load() ?: cloud
+            _state.update {
+                it.copy(
+                    pairingState = PairingState.Idle,
+                    connectPrompt = if (latest.cloudHasOwner) ConnectPrompt.JoinExisting else ConnectPrompt.SetupCode,
+                )
+            }
+        }
+    }
+
+    /** Owner pairing with a setup code the user typed in (from the deploy's Done screen). */
+    fun connectWithSetupCode(setupCode: String) {
+        val cloud = _state.value.deployedCloud ?: configStore.load() ?: return
+        val code = setupCode.trim()
+        if (code.isEmpty() || _state.value.pairingState == PairingState.Pairing) return
+        _state.update { it.copy(connectPrompt = null) }
+        runScope().launch { pairAsOwner(cloud.url, code) }
+    }
+
+    fun showConnectPrompt(prompt: ConnectPrompt) = _state.update { it.copy(connectPrompt = prompt) }
+
+    fun dismissConnectPrompt() = _state.update { it.copy(connectPrompt = null) }
+
     private suspend fun pairAsOwner(serverUrl: String, setupCode: String) {
         _state.update { it.copy(pairingState = PairingState.Pairing, pairingError = null) }
         val outcome = withContext(ioDispatcher) { ownerPairer.pairAsOwner(serverUrl, setupCode, deviceName) }
+        applyPairingOutcome(outcome)
+        if (outcome is PairingOutcome.Failure && outcome.cloudHasOwner) {
+            markOwnerClaimed()
+            _state.update { it.copy(connectPrompt = ConnectPrompt.JoinExisting) }
+        }
+    }
+
+    private fun applyPairingOutcome(outcome: PairingOutcome) {
         when (outcome) {
             is PairingOutcome.Success -> {
                 val updated = configStore.load()?.copy(
                     pairedAsOwner = true,
                     pairedDeviceId = outcome.deviceId,
+                    ownerClaimed = true,
                 )
                 if (updated != null) configStore.save(updated)
                 _state.update {
@@ -626,6 +714,7 @@ open class SelfHostWizardStateHolder(
                         pairingState = PairingState.Paired,
                         pairingError = null,
                         movedFromPreviousCloud = outcome.movedFromPreviousCloud,
+                        connectPrompt = null,
                     )
                 }
             }
@@ -638,6 +727,14 @@ open class SelfHostWizardStateHolder(
                 }
             }
         }
+    }
+
+    private fun markOwnerClaimed() {
+        val current = configStore.load() ?: return
+        if (current.ownerClaimed) return
+        val updated = current.copy(ownerClaimed = true)
+        configStore.save(updated)
+        _state.update { it.copy(deployedCloud = updated) }
     }
 
     fun recoverFromError() {
@@ -682,6 +779,21 @@ open class SelfHostWizardStateHolder(
     }
 
     companion object {
+        /**
+         * "Update my cloud" is offered when the deployed worker reports another version than the bundled one, or when
+         * the module this device last uploaded differs from the bundled module (same version string, new code), or
+         * when that upload predates the hash record (older app versions) and so can't be compared.
+         */
+        fun isUpdateAvailable(deployed: DeployedCloudInfo?, bundledVersion: String, bundledSha256: String?): Boolean {
+            if (deployed == null) return false
+            if (deployed.serverVersion != bundledVersion) return true
+            if (bundledSha256 == null) return false
+            return deployed.bundleSha256 != bundledSha256
+        }
+
+        fun sha256Hex(bytes: ByteArray): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
         const val CLOUDFLARE_SIGNUP_URL = "https://dash.cloudflare.com/sign-up"
         const val CLOUDFLARE_DASHBOARD_URL = "https://dash.cloudflare.com/"
 

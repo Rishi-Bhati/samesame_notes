@@ -112,7 +112,6 @@ internal fun SyncSettingsPage(
                         title = cloud.url.removePrefix("https://"),
                         summary = buildString {
                             append("Server ${cloud.serverVersion}")
-                            if (cloud.pairedAsOwner) append(" • Paired as owner")
                             if (state.updateAvailable) append(" • Update available (${state.bundledVersion})")
                         },
                         onClick = { openUrl(context, cloud.url) },

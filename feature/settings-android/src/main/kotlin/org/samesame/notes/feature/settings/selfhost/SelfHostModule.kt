@@ -48,8 +48,13 @@ internal object SelfHostModule {
 
     @Provides
     @Singleton
-    fun cloudOwnerPairer(syncController: SyncController): CloudOwnerPairer =
-        AndroidCloudOwnerPairer(syncController)
+    fun legacyOwnerSessionStore(appDirs: AppDirs, keyVault: KeyVault): LegacyOwnerSessionStore =
+        AndroidLegacyOwnerSessionStore(appDirs, keyVault)
+
+    @Provides
+    @Singleton
+    fun cloudOwnerPairer(syncController: SyncController, legacySessions: LegacyOwnerSessionStore): CloudOwnerPairer =
+        AndroidCloudOwnerPairer(syncController, legacySessions)
 
     @Provides
     @Singleton
