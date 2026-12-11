@@ -32,6 +32,8 @@ import type {
   QuotaResponse,
   VaultCatalogChangedEvent,
   VaultCatalogPullRes,
+  NoteHeadsResponse,
+  VaultNoteHeadsRes,
   VaultCatalogPushAck,
   VaultClientMessage,
   VaultEpochChangedEvent,
@@ -83,6 +85,9 @@ import { SqliteBlobStore } from "../storage/SqliteBlobStore.js";
 
 /** SEC-4: a replayed refresh token this soon after its rotation is a concurrent refresh, not theft (S10). */
 const REFRESH_RACE_GRACE_MS = 60_000;
+/** SYNC-LIVE heartbeat frames (exact text; see VaultClientHeartbeat in the protocol schema). */
+export const HEARTBEAT_REQUEST = '{"type":"hb"}';
+export const HEARTBEAT_RESPONSE = '{"type":"hb_ack"}';
 
 const VALID_PLATFORMS = new Set<Platform>(["android", "desktop", "web", "jvm-test", "ts-test"]);
 
@@ -135,6 +140,13 @@ export class VaultDO extends DurableObject<Env> {
     this.ctx.blockConcurrencyWhile(async () => {
       this.initSchema();
     });
+    // SYNC-LIVE: clients send this exact frame every few seconds to detect dead sockets. The runtime answers it
+    // without waking a hibernated object, so liveness costs no Durable Object requests.
+    try {
+      this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(HEARTBEAT_REQUEST, HEARTBEAT_RESPONSE));
+    } catch {
+      // Older runtimes without auto-response: the client falls back to its own timeout.
+    }
   }
 
   private initSchema(): void {
@@ -258,6 +270,18 @@ export class VaultDO extends DurableObject<Env> {
     } catch {
       // Column already exists.
     }
+    // SYNC-LIVE note change feed: the latest update seq per note and the vault-wide change counter when it moved.
+    try {
+      this.sql.exec("ALTER TABLE known_notes ADD COLUMN latest_seq INTEGER");
+    } catch {
+      // Column already exists.
+    }
+    try {
+      this.sql.exec("ALTER TABLE known_notes ADD COLUMN change_seq INTEGER");
+    } catch {
+      // Column already exists.
+    }
+    this.sql.exec("CREATE INDEX IF NOT EXISTS known_notes_change_seq ON known_notes(change_seq)");
   }
 
   private getMeta(key: string): string | null {
@@ -309,6 +333,57 @@ export class VaultDO extends DurableObject<Env> {
       .exec<{ total: number | null }>("SELECT COALESCE(SUM(byte_size), 0) AS total FROM known_notes")
       .toArray()[0];
     return Number(row?.total ?? 0);
+  }
+
+  private getNoteChangeSeq(): number {
+    return Number(this.getMeta("note_change_seq") ?? "0");
+  }
+
+  /**
+   * Records that [noteId] now has updates up to [latestSeq] in the note change feed (only when it moved forward), so a
+   * device that missed `note_changed` events pulls just the notes that changed instead of every note.
+   */
+  private trackNoteHead(noteId: string, latestSeq: number): void {
+    if (!Number.isFinite(latestSeq) || latestSeq <= 0) return;
+    const row = this.sql
+      .exec<{ latest_seq: number | null }>("SELECT latest_seq FROM known_notes WHERE note_id = ?", noteId)
+      .toArray()[0];
+    if (row && row.latest_seq !== null && row.latest_seq >= latestSeq) return;
+    const next = this.getNoteChangeSeq() + 1;
+    this.setMeta("note_change_seq", String(next));
+    this.sql.exec(
+      `INSERT INTO known_notes (note_id, byte_size, updated_at, latest_seq, change_seq) VALUES (?, 0, ?, ?, ?)
+       ON CONFLICT(note_id) DO UPDATE SET latest_seq = excluded.latest_seq, change_seq = excluded.change_seq`,
+      noteId,
+      Date.now(),
+      latestSeq,
+      next
+    );
+  }
+
+  private queryNoteHeads(cursor: number, limit: number): NoteHeadsResponse {
+    const safeCursor = Math.max(0, Math.floor(cursor) || 0);
+    const safeLimit = Math.min(Math.max(1, Math.floor(limit) || 500), 1000);
+    const rows = this.sql
+      .exec<{ note_id: string; latest_seq: number; change_seq: number }>(
+        `SELECT note_id, latest_seq, change_seq FROM known_notes
+         WHERE change_seq IS NOT NULL AND change_seq > ?
+         ORDER BY change_seq ASC
+         LIMIT ?`,
+        safeCursor,
+        safeLimit + 1
+      )
+      .toArray();
+    const hasMore = rows.length > safeLimit;
+    const page = hasMore ? rows.slice(0, safeLimit) : rows;
+    return {
+      cursor: safeCursor,
+      // Nothing newer than the cursor: no row has a change_seq in (cursor, counter], so jumping to the counter is safe.
+      nextCursor: page.length > 0 ? page[page.length - 1].change_seq : Math.max(safeCursor, this.getNoteChangeSeq()),
+      hasMore,
+      noteChangeSeq: this.getNoteChangeSeq(),
+      heads: page.map((r) => ({ noteId: r.note_id, latestSeq: r.latest_seq })),
+    };
   }
 
   private trackKnownNote(noteId: string, byteSize?: number): void {
@@ -567,6 +642,11 @@ export class VaultDO extends DurableObject<Env> {
     }
     if (method === "POST" && path === "/internal/catalog/push") {
       return this.handleCatalogPushHttp(request, auth);
+    }
+    if (method === "GET" && path === "/internal/note-heads") {
+      const cursor = Math.max(0, Number(url.searchParams.get("cursor") ?? "0") || 0);
+      const limit = Math.min(Math.max(1, Number(url.searchParams.get("limit") ?? "500") || 500), 1000);
+      return jsonResponse(this.queryNoteHeads(cursor, limit));
     }
     if (method === "GET" && path === "/internal/catalog/pull") {
       const cursor = Math.max(0, Number(url.searchParams.get("cursor") ?? "0") || 0);
@@ -1988,6 +2068,7 @@ export class VaultDO extends DurableObject<Env> {
       return errorResponse(400, "BAD_JSON", "Invalid JSON body");
     }
     this.trackKnownNote(body.noteId, body.noteBytes);
+    this.trackNoteHead(body.noteId, body.latestSeq);
     const event: VaultNoteChangedEvent = {
       type: "note_changed",
       noteId: body.noteId,
@@ -2429,6 +2510,7 @@ export class VaultDO extends DurableObject<Env> {
     const { deletedBlobs, deletedBytes: deletedBlobBytes } = await this.blobStore.deleteAllForAccount(auth.accountId);
 
     const nextEpochAfterDelete = this.getVaultEpoch() + 1;
+    const noteChangeSeqAfterDelete = this.getNoteChangeSeq();
     const deletedAt = Date.now();
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM devices");
@@ -2445,6 +2527,8 @@ export class VaultDO extends DurableObject<Env> {
       // so old tokens cannot recreate rooms or reuse stale epochs.
       this.setMeta("vault_epoch", String(nextEpochAfterDelete));
       this.setMeta("deleted_at", String(deletedAt));
+      // The note change feed counter stays monotonic too, so no client cursor can point past it.
+      this.setMeta("note_change_seq", String(noteChangeSeqAfterDelete));
     });
 
     const resp: AccountDeleteResponse = {
@@ -2696,6 +2780,7 @@ export class VaultDO extends DurableObject<Env> {
       const pushed = (await doRes.json()) as NoteUpdatePushResponse;
       const noteBytesHeader = doRes.headers.get("X-Note-Bytes");
       this.trackKnownNote(parsed.noteId, noteBytesHeader ? Number(noteBytesHeader) : undefined);
+      this.trackNoteHead(pushed.noteId, pushed.seq);
 
       const ack: VaultNotePushAck = {
         type: "note_push_ack",
@@ -2717,6 +2802,17 @@ export class VaultDO extends DurableObject<Env> {
         };
         this.fanOutToOthers(att.deviceId, event);
       }
+      return;
+    }
+
+    if (parsed.type === "note_heads") {
+      const heads = this.queryNoteHeads(parsed.cursor ?? 0, parsed.limit ?? 500);
+      const res: VaultNoteHeadsRes = {
+        type: "note_heads_res",
+        reqId: parsed.reqId,
+        ...heads,
+      };
+      ws.send(JSON.stringify(res));
       return;
     }
 
