@@ -7,6 +7,7 @@ import org.samesame.notes.core.model.richtext.CharStyle
 import org.samesame.notes.core.model.richtext.ParagraphStyle
 import org.samesame.notes.core.model.richtext.RichText
 import org.samesame.notes.core.model.richtext.TextRun
+import org.samesame.notes.sync.api.SyncStatus
 import org.samesame.notes.sync.records.Hlc
 import org.samesame.notes.sync.records.HlcClock
 import org.samesame.notes.sync.records.LwwField
@@ -15,6 +16,15 @@ import org.samesame.notes.sync.records.NoteRecords
 import org.samesame.notes.sync.records.TextRecord
 
 class SyncCliTest {
+
+    @Test
+    fun syncErrorGivesNonZeroExitCode() {
+        val revoked = SyncStatus.Error(message = "This device was removed", code = "DEVICE_REVOKED", recoverable = false)
+        assertThat(exitCodeFor(revoked)).isEqualTo(1)
+        assertThat(exitCodeFor(SyncStatus.UpToDate(1L))).isEqualTo(0)
+        assertThat(exitCodeFor(SyncStatus.Offline())).isEqualTo(0)
+        assertThat(exitCodeFor(SyncStatus.Off)).isEqualTo(0)
+    }
 
     @Test
     fun appendLinePreservesExistingRunsAndCrdtState() {

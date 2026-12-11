@@ -81,6 +81,9 @@ import type { BlobStore } from "../storage/BlobStore.js";
 import { R2BlobStore } from "../storage/R2BlobStore.js";
 import { SqliteBlobStore } from "../storage/SqliteBlobStore.js";
 
+/** SEC-4: a replayed refresh token this soon after its rotation is a concurrent refresh, not theft (S10). */
+const REFRESH_RACE_GRACE_MS = 60_000;
+
 const VALID_PLATFORMS = new Set<Platform>(["android", "desktop", "web", "jvm-test", "ts-test"]);
 
 // Catalog record field limits (SEC-1 S3). recordId and hlc are not counted in the quota, so they must stay short;
@@ -248,6 +251,12 @@ export class VaultDO extends DurableObject<Env> {
       this.sql.exec("ALTER TABLE devices ADD COLUMN prev_refresh_token_hash TEXT");
     } catch {
       // Column already exists on fresh or migrated DOs.
+    }
+    try {
+      // SEC-4: when the current refresh token was issued; old rows read NULL (no grace window).
+      this.sql.exec("ALTER TABLE devices ADD COLUMN refresh_rotated_at INTEGER");
+    } catch {
+      // Column already exists.
     }
   }
 
@@ -1574,6 +1583,7 @@ export class VaultDO extends DurableObject<Env> {
     let foundDeviceId: string | null = null;
     let revoked = false;
     let reusedDeviceId: string | null = null;
+    let raced = false;
     this.ctx.storage.transactionSync(() => {
       const rows = this.sql
         .exec<{ device_id: string; revoked_at: number | null }>(
@@ -1588,8 +1598,9 @@ export class VaultDO extends DurableObject<Env> {
         }
         foundDeviceId = rows[0].device_id;
         this.sql.exec(
-          "UPDATE devices SET prev_refresh_token_hash = refresh_token_hash, refresh_token_hash = ?, last_seen_at = ? WHERE device_id = ?",
+          "UPDATE devices SET prev_refresh_token_hash = refresh_token_hash, refresh_token_hash = ?, refresh_rotated_at = ?, last_seen_at = ? WHERE device_id = ?",
           newRefreshHash,
+          now,
           now,
           foundDeviceId
         );
@@ -1597,16 +1608,31 @@ export class VaultDO extends DurableObject<Env> {
       }
       // S10: detect replay of an already-rotated refresh token and revoke the compromised device.
       const prevRows = this.sql
-        .exec<{ device_id: string; revoked_at: number | null }>(
-          "SELECT device_id, revoked_at FROM devices WHERE prev_refresh_token_hash = ?",
+        .exec<{ device_id: string; revoked_at: number | null; refresh_rotated_at: number | null }>(
+          "SELECT device_id, revoked_at, refresh_rotated_at FROM devices WHERE prev_refresh_token_hash = ?",
           oldHash
         )
         .toArray();
       if (prevRows.length > 0) {
+        // SEC-4: the same device (or two tabs / processes sharing its session) often refreshes twice at once, e.g.
+        // right after it removed another device and the epoch moved. Treat a replay shortly after the rotation as
+        // that race: no new tokens, no revocation; the caller should reload the session the winner saved.
+        const rotatedAt = prevRows[0].refresh_rotated_at;
+        if (rotatedAt !== null && now - rotatedAt >= 0 && now - rotatedAt <= REFRESH_RACE_GRACE_MS) {
+          raced = true;
+          return;
+        }
         reusedDeviceId = prevRows[0].device_id;
       }
     });
 
+    if (raced) {
+      return errorResponse(
+        409,
+        "REFRESH_TOKEN_RACE",
+        "This refresh token was just rotated by a concurrent refresh; reload the saved session"
+      );
+    }
     if (reusedDeviceId) {
       this.revokeDeviceInternal(reusedDeviceId, now);
       return errorResponse(401, "REFRESH_TOKEN_REUSE", "Refresh token reuse detected; device revoked");

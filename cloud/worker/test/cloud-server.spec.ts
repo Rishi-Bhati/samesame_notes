@@ -329,13 +329,15 @@ describe("SameSame Cloud Production Server", () => {
     const list = (await listRes.json()) as DeviceListResponse;
     expect(list.vaultEpoch).toBe(2);
 
-    // S10: replaying an already-rotated refresh token rejects with 401 and revokes the device.
+    // SEC-4: replaying the just-rotated refresh token is a concurrent refresh: 409, no new tokens, no revocation.
+    // (S10 revocation after the grace window is covered in remove-device.spec.ts.)
     const reuseRefresh = await SELF.fetch("https://samesame.test/api/auth/refresh", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Account-Id": acct },
       body: JSON.stringify({ refreshToken: devA.refreshToken }),
     });
-    expect(reuseRefresh.status).toBe(401);
+    expect(reuseRefresh.status).toBe(409);
+    expect(((await reuseRefresh.json()) as { code: string }).code).toBe("REFRESH_TOKEN_RACE");
     expect(list.devices.length).toBe(2);
 
     wsA.close(1000, "done");

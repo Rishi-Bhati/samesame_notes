@@ -145,6 +145,8 @@ class SameSameCloudTransport(
 
     private val wsMutex = Mutex()
     private val pendingMutex = Mutex()
+    /** SEC-4: one refresh at a time; a refresh token may only be spent once (server S10 reuse detection). */
+    private val refreshMutex = Mutex()
     private val pendingRequests = LinkedHashMap<String, CompletableDeferred<String>>()
     private var reqCounter = 0L
 
@@ -201,7 +203,7 @@ class SameSameCloudTransport(
                             break
                         }
                         if (errCode == "TOKEN_EXPIRED" || errCode == "TOKEN_EPOCH_STALE") {
-                            val refreshErr = runCatching { refreshSession() }.exceptionOrNull()
+                            val refreshErr = runCatching { refreshSessionFrom(session.refreshToken) }.exceptionOrNull()
                             if (refreshErr is SyncTransportException &&
                                 (refreshErr.errorCode == "DEVICE_REVOKED" || refreshErr.httpStatus == 401 || refreshErr.httpStatus == 403)
                             ) {
@@ -423,11 +425,37 @@ class SameSameCloudTransport(
         )
     }
 
-    override suspend fun refreshSession(): AuthSession {
+    override suspend fun refreshSession(): AuthSession = refreshSessionFrom(keyStore.loadSession()?.refreshToken)
+
+    /**
+     * SEC-4: single-flight refresh. [seenRefreshToken] is the refresh token the caller saw before it decided to
+     * refresh; if another caller already rotated it while we waited for the lock, its saved session is returned
+     * instead of spending the old token a second time (which the server treats as theft and revokes the device).
+     */
+    private suspend fun refreshSessionFrom(seenRefreshToken: String?): AuthSession = refreshMutex.withLock {
         val current = keyStore.loadSession()
             ?: throw SyncTransportException(httpStatus = 401, errorCode = "NO_SESSION", message = "No active session to refresh")
+        if (seenRefreshToken != null && current.refreshToken != seenRefreshToken) {
+            return@withLock current
+        }
         val req = AuthRefreshRequest(refreshToken = current.refreshToken)
-        val res: AuthRefreshResponse = postJson("/api/auth/refresh", req, AuthRefreshRequest.serializer(), AuthRefreshResponse.serializer(), authenticated = false)
+        val res: AuthRefreshResponse = try {
+            postJson("/api/auth/refresh", req, AuthRefreshRequest.serializer(), AuthRefreshResponse.serializer(), authenticated = false)
+        } catch (e: SyncTransportException) {
+            if (e.errorCode == "REFRESH_TOKEN_RACE") {
+                // Another process/tab sharing this session refreshed first; use what it saved if we can see it.
+                val reloaded = keyStore.loadSession()
+                if (reloaded != null && reloaded.refreshToken != current.refreshToken) return@withLock reloaded
+                throw SyncTransportException(
+                    httpStatus = e.httpStatus,
+                    errorCode = e.errorCode,
+                    message = e.message,
+                    isTransient = true,
+                    cause = e,
+                )
+            }
+            throw e
+        }
         val updated = AuthSession(
             serverUrl = baseUrl,
             accountId = res.accountId,
@@ -438,7 +466,7 @@ class SameSameCloudTransport(
             vaultEpoch = res.vaultEpoch,
         )
         keyStore.saveSession(updated)
-        return updated
+        updated
     }
 
     override suspend fun listDevices(): List<DeviceInfo> {
@@ -980,7 +1008,7 @@ class SameSameCloudTransport(
             val errBody = first.bodyAsText()
             val parsed = runCatching { json.decodeFromString(ErrorResponse.serializer(), errBody) }.getOrNull()
             if (parsed?.code == "TOKEN_EXPIRED" || parsed?.code == "TOKEN_EPOCH_STALE") {
-                val refreshed = refreshSession()
+                val refreshed = refreshSessionFrom(session.refreshToken)
                 return try {
                     call(refreshed)
                 } catch (e: Exception) {
