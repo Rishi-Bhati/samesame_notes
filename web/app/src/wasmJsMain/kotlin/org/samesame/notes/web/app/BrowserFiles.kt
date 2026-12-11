@@ -112,6 +112,31 @@ fun subscribeDropEvents(onDropped: () -> Unit, onDragChange: () -> Unit): () -> 
     }
 }
 
+/**
+ * Ctrl+wheel (and a trackpad pinch, which browsers report the same way) over the app: stops the browser's own page
+ * zoom and hands the wheel distance in pixels to [onWheel]. Returns the function that unsubscribes.
+ */
+fun subscribeZoomWheel(onWheel: (Float) -> Unit): () -> Unit {
+    val handler = jsAddZoomWheel { delta -> onWheel(delta.toFloat()) }
+    return { jsRemoveZoomWheel(handler) }
+}
+
+private fun jsAddZoomWheel(cb: (Double) -> Unit): JsAny = js(
+    """(() => {
+      const handler = e => {
+        if (!e.ctrlKey) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        cb(e.deltaY * (e.deltaMode === 1 ? 33 : 1));
+      };
+      window.addEventListener('wheel', handler, { capture: true, passive: false });
+      return handler;
+    })()""",
+)
+
+private fun jsRemoveZoomWheel(handler: JsAny): Unit =
+    js("window.removeEventListener('wheel', handler, { capture: true })")
+
 private fun jsAddEventListener(name: String, cb: () -> Unit): Unit = js("window.addEventListener(name, cb)")
 private fun jsRemoveEventListener(name: String, cb: () -> Unit): Unit = js("window.removeEventListener(name, cb)")
 

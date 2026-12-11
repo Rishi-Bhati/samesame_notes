@@ -72,4 +72,6 @@ class DeletedNote(
     val bytes: ByteArray,
     /** Index the entry had in the catalog, so Undo puts it back where it was. */
     val position: Int,
+    /** Extracted PDF search text the note had, so Undo keeps it searchable. */
+    val searchText: String? = null,
 )
