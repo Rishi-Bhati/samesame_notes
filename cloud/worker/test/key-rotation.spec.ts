@@ -138,11 +138,13 @@ describe("SEC-3 K4a: vault-key rotation compare-and-set", () => {
     const c = await pair(a.accountId, a.deviceToken, "C");
     const d = await pair(a.accountId, a.deviceToken, "D");
     await revoke(a, d.deviceId);
-    expect((await publish(a, rotationBody(2, 0, "first"))).status).toBe(201);
+    // Removing a device bumps the vault epoch, so every token (the remover's too) is refreshed first.
+    const a2 = await refresh(a);
+    expect((await publish(a2, rotationBody(2, 0, "first"))).status).toBe(201);
     // Replay for the same epoch.
-    expect((await publish(a, rotationBody(2, 0, "again"))).status).toBe(409);
+    expect((await publish(a2, rotationBody(2, 0, "again"))).status).toBe(409);
 
-    await revoke(a, c.deviceId);
+    await revoke(a2, c.deviceId);
     const b2 = await refresh(b);
     // A device that missed rotation 2 and tries to fork from the root is rejected.
     expect((await publish(b2, rotationBody(3, 0, "fork"))).status).toBe(409);
@@ -165,7 +167,8 @@ describe("SEC-3 K4a: vault-key rotation compare-and-set", () => {
     const a = await bootstrap(acctId("k4rev"));
     const b = await pair(a.accountId, a.deviceToken, "B");
     await revoke(a, b.deviceId);
-    expect((await publish(a, rotationBody(2, 0, "ok"))).status).toBe(201);
+    const a2 = await refresh(a);
+    expect((await publish(a2, rotationBody(2, 0, "ok"))).status).toBe(201);
     const listRes = await SELF.fetch(`${BASE}/api/vault/key-rotations`, { headers: auth(b) });
     expect(listRes.status).toBe(401);
     expect((await publish(b, rotationBody(3, 2, "evil"))).status).toBe(401);
