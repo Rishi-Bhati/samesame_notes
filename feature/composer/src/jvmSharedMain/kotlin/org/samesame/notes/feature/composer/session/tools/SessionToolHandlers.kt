@@ -44,6 +44,12 @@ class PageHit(val pageId: String, val origin: Offset, val turn: org.samesame.not
 
 fun interface PageLocator {
     fun locate(doc: Offset): PageHit?
+
+    /**
+     * The page [pageId], wherever a press landed: the handles of a selection can stick out past its page's edge and must
+     * still be grabbable there. Null when the locator cannot tell (then only presses on a page count).
+     */
+    fun forPage(pageId: String): PageHit? = null
 }
 
 /** A [ToolHandler] that can show an overlay (document space) while a gesture is in flight. */
@@ -208,9 +214,11 @@ class SelectionGestureHandler(
     private fun Affine2.toInk() = androidx.ink.geometry.ImmutableAffineTransform(m00, m10, m20, m01, m11, m21)
 
     override fun onDown(p: DocPoint, tool: InputToolType) {
-        val h = locator.locate(p.position) ?: return
-        hit = h
         val sel = session.selection.current
+        // A press on the selection's chrome belongs to the selection's page, also where that chrome is off the page.
+        val own = sel.pageId?.takeIf { sel.ids.isNotEmpty() }?.let(locator::forPage)?.takeIf { grabs(it.toPage(p.position)) }
+        val h = own ?: locator.locate(p.position) ?: return
+        hit = h
         val page = h.toPage(p.position)
         downPage = page
         maxDisp = 0f
@@ -334,8 +342,8 @@ class SelectionGestureHandler(
     override fun onPinchStart(a: DocPoint, b: DocPoint) {
         if (handle != null) session.selection.setLiveTransform(null)
         reset()
-        val h = locator.locate(a.position) ?: return
         val sel = session.selection.current
+        val h = sel.pageId?.let(locator::forPage) ?: locator.locate(a.position) ?: return
         val fr = sel.frame ?: return
         if (sel.pageId != h.pageId) return
         hit = h

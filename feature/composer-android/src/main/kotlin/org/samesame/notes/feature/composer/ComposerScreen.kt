@@ -81,6 +81,7 @@ import org.samesame.notes.core.richtext.ui.rememberRichTextEditorState
 import org.samesame.notes.core.richtext.ui.richTextGestures
 import org.samesame.notes.core.richtext.ui.richTextSelectionDecorations
 import org.samesame.notes.feature.composer.canvas.DocumentLayout
+import org.samesame.notes.feature.composer.canvas.ImagePlacement
 import org.samesame.notes.feature.composer.canvas.NoteCanvas
 import org.samesame.notes.feature.composer.canvas.Viewport
 import org.samesame.notes.feature.composer.easypad.EasyWritingPad
@@ -526,11 +527,17 @@ internal fun ComposerEditor(
     val handlers = remember(session) {
         SessionToolHandlers(
             session,
-            locator = PageLocator { p ->
-                val d = session.holder.current
-                val l = DocumentLayout(d.pages, d.layout)
-                val i = l.pageAt(p) ?: return@PageLocator null
-                PageHit(d.pages[i].id, l.pageOrigin(i), l.turnOrNull(i))
+            locator = object : PageLocator {
+                override fun locate(doc: Offset): PageHit? = pageHit { it.pageAt(doc) ?: -1 }
+
+                override fun forPage(pageId: String): PageHit? = pageHit { session.holder.current.pages.indexOfFirst { p -> p.id == pageId } }
+
+                private fun pageHit(index: (DocumentLayout) -> Int): PageHit? {
+                    val d = session.holder.current
+                    val l = DocumentLayout(d.pages, d.layout)
+                    val i = index(l)
+                    return if (i in d.pages.indices) PageHit(d.pages[i].id, l.pageOrigin(i), l.turnOrNull(i)) else null
+                }
             },
             handleRadiusPu = { 24f * density.density / viewport.scale },
         )
@@ -1487,10 +1494,21 @@ internal fun ComposerEditor(
             o.outWidth to o.outHeight
         }
         val aspect = if (w > 0 && h > 0) w.toFloat() / h.toFloat() else 1f
-        val widthPu = Limits.PAGE_WIDTH_PU * 0.7f
         // Several pictures at once are staggered so none hides another.
-        val center = latestLayout.docToPage(pageIndex, viewport.visibleDoc.center) + Offset(nth * 48f, nth * 48f)
-        return session.insertImage(pageId, bytes, ext, widthPu, widthPu / aspect, center, libraryFileId)
+        val wanted = latestLayout.docToPage(pageIndex, viewport.visibleDoc.center) + Offset(nth * 48f, nth * 48f)
+        val rect = ImagePlacement.place(latestLayout.contentSize(pageIndex), aspect, wanted)
+        endTextBoxEdit()
+        if (!session.insertImage(pageId, bytes, ext, rect.width, rect.height, rect.center, libraryFileId)) return false
+        // The new picture stays selected: in pen mode the selection tool takes over so it can be moved and resized, in
+        // text mode the keyboard gives way to the handles.
+        val selected = session.selection.current.ids
+        val t = session.chrome.value.toolbar
+        if (t.mode == EditorMode.Pen && t.tool != PenModeTool.Selection) {
+            session.dispatch(ToolbarIntent.TapTool(PenModeTool.Selection))
+            session.content(pageId)?.elements?.filter { it.id in selected }?.let { session.select(pageId, it) }
+        }
+        if (t.mode == EditorMode.Text) textState.hideKeyboard()
+        return true
     }
     val imageInsertFailed = stringResource(R.string.feature_composer_image_insert_failed)
     fun insertImageFrom(uri: Uri, afterInsert: () -> Unit = {}) {
