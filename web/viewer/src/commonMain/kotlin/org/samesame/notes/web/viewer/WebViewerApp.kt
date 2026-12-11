@@ -37,7 +37,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
@@ -285,9 +284,11 @@ fun WebViewerApp(
             library.query(search = searchQuery, filter = filter, sort = sort)
         }
 
-        // Tooltips are drawn in-window (no Popup layer) so the browser accessibility tree stays complete (WEB-4).
-        TooltipOverlayHost(Modifier.fillMaxSize()) {
-            BoxWithConstraints(Modifier.fillMaxSize().background(colors.background)) {
+        // Tooltips, menus, and dialogs are drawn in-window (no Popup/Dialog layer) so the browser accessibility tree
+        // stays on the single root semantics owner and never goes empty or stale after close (WEB-4, WEB-5 F1).
+        WebOverlayHost(Modifier.fillMaxSize()) {
+            TooltipOverlayHost(Modifier.fillMaxSize()) {
+                BoxWithConstraints(Modifier.fillMaxSize().background(colors.background)) {
                 val wide = maxWidth >= DockedSidebarMinWindow
                 val compact = maxWidth < 600.dp
                 val docked = wide && sidebarPinned && openBundle == null
@@ -445,6 +446,7 @@ fun WebViewerApp(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -951,7 +953,7 @@ private fun NotesListScreen(
                     Icon(AppIcons.Sort, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.textSecondary)
                     Text(sort.label(), fontSize = 13.sp, color = colors.textSecondary)
                 }
-                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                WebDropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
                     for (option in LibrarySort.entries) {
                         DropdownMenuItem(
                             text = { Text(option.label()) },
@@ -1299,7 +1301,7 @@ private fun NoteActionMenu(
     onMove: (String?) -> Unit,
     onDelete: () -> Unit,
 ) {
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+    WebDropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         if (currentFolderId != null) {
             DropdownMenuItem(text = { Text("Move to All notes") }, onClick = { onMove(null); onDismiss() })
         }
@@ -1517,7 +1519,7 @@ private fun ReadOnlyNoteScreen(
                         onClick = { overflowMenuOpen = true },
                         tint = colors.textPrimary,
                     )
-                    DropdownMenu(expanded = overflowMenuOpen, onDismissRequest = { overflowMenuOpen = false }) {
+                    WebDropdownMenu(expanded = overflowMenuOpen, onDismissRequest = { overflowMenuOpen = false }) {
                         DropdownMenuItem(
                             text = { Text("Save as file") },
                             onClick = {
@@ -1732,7 +1734,7 @@ private fun FolderDeleteDialog(
     onDismiss: () -> Unit,
 ) {
     val colors = SameSameTheme.colors
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+    WebDialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = colors.card,
@@ -1788,7 +1790,7 @@ private fun SaveAsFileDialog(
     val colors = SameSameTheme.colors
     var pickingImageScope by remember { mutableStateOf(false) }
 
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+    WebDialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = colors.card,
