@@ -27,7 +27,15 @@ class WebSyncedNoteLibrary(
     override val catalog: StateFlow<LibraryCatalog> = _catalog.asStateFlow()
     override val persistence: StateFlow<StoragePersistence> = local.persistence
 
+    /** PDF text of synced notes, kept in memory only: a revoked browser must not keep any of it on disk. */
+    private val syncedTexts = mutableMapOf<String, String>()
+    private val _searchIndexRevision = MutableStateFlow(0)
+    override val searchIndexRevision: StateFlow<Int> = _searchIndexRevision.asStateFlow()
+
     init {
+        scope.launch {
+            local.searchIndexRevision.collect { _searchIndexRevision.value++ }
+        }
         scope.launch {
             local.catalog.collect { localCat ->
                 _catalog.value = mergeCatalogs(localCat, syncStore.syncedEntries.value)
@@ -73,6 +81,13 @@ class WebSyncedNoteLibrary(
     override suspend fun createFolder(name: String, colorArgb: Long): CatalogFolder = local.createFolder(name, colorArgb)
     override suspend fun deleteFolder(id: String) = local.deleteFolder(id)
 
+    override suspend fun indexPdfText(id: String, bundle: NoteBundle) {
+        if (!syncStore.hasSyncedNote(id)) return local.indexPdfText(id, bundle)
+        // Read again on every open: sync may have changed the note's pages.
+        val text = local.extractPdfText(bundle) ?: return
+        if (syncedTexts.put(id, text) != text) _searchIndexRevision.value++
+    }
+
     override fun query(search: String, filter: LibraryFilter, sort: LibrarySort): List<CatalogEntry> {
         val snap = _catalog.value
         val folderNames = snap.folders.associate { it.id to it.name }
@@ -91,6 +106,8 @@ class WebSyncedNoteLibrary(
             filtered.filter { entry ->
                 entry.title.lowercase().contains(needle) ||
                     entry.previewText.lowercase().contains(needle) ||
+                    local.pdfTextContains(entry.id, needle) ||
+                    syncedTexts[entry.id]?.contains(needle) == true ||
                     (entry.sourceFileName?.lowercase()?.contains(needle) == true) ||
                     (entry.folderId?.let { folderNames[it]?.lowercase()?.contains(needle) } == true)
             }

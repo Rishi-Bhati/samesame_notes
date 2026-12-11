@@ -51,6 +51,12 @@ interface NoteLibrary {
     /** Deletes folder [id] and moves any notes in it back to root. */
     suspend fun deleteFolder(id: String)
 
+    /** Changes whenever the text [query] searches changed without a [catalog] change. */
+    val searchIndexRevision: StateFlow<Int>
+
+    /** Makes the PDF text of the opened note [id] searchable, for notes imported before the text was indexed. */
+    suspend fun indexPdfText(id: String, bundle: NoteBundle)
+
     /** Filters and sorts [catalog] entries client-side. */
     fun query(
         search: String = "",
@@ -62,6 +68,7 @@ interface NoteLibrary {
 /** [NoteLibrary] backed by a [BlobStore] (`catalog.json` + `notes/<id>.ssnote`). */
 class BlobNoteLibrary(
     private val store: BlobStore,
+    private val pdfTextExtractor: PdfTextExtractor = PdfTextExtractor.None,
     private val clock: () -> Long,
 ) : NoteLibrary {
     private val mutex = Mutex()
@@ -76,6 +83,11 @@ class BlobNoteLibrary(
     private val _persistence = MutableStateFlow(StoragePersistence(persisted = false, supported = false))
     override val persistence: StateFlow<StoragePersistence> = _persistence.asStateFlow()
 
+    /** Note id to the normalised text of its PDF pages, mirrored in `index/<id>.txt`. */
+    private val pdfTexts = mutableMapOf<String, String>()
+    private val _searchIndexRevision = MutableStateFlow(0)
+    override val searchIndexRevision: StateFlow<Int> = _searchIndexRevision.asStateFlow()
+
     override suspend fun load() {
         _persistence.value = runCatching { store.requestPersistence() }
             .getOrDefault(StoragePersistence(persisted = false, supported = false))
@@ -83,7 +95,12 @@ class BlobNoteLibrary(
             val raw = store.read(CATALOG_KEY)
             if (raw != null) {
                 val decoded = runCatching { json.decodeFromString(LibraryCatalog.serializer(), raw.decodeToString()) }.getOrNull()
-                if (decoded != null) _catalog.value = decoded
+                if (decoded != null) {
+                    for (note in decoded.notes.filter { it.hasPdf }) {
+                        store.read(textKey(note.id))?.let { pdfTexts[note.id] = it.decodeToString() }
+                    }
+                    _catalog.value = decoded
+                }
             }
         }
     }
@@ -141,6 +158,8 @@ class BlobNoteLibrary(
             }
         }
 
+        val pdfText = (parsed as? ParsedImport.Unlocked)?.let { PdfSearchText.of(it.bundle, pdfTextExtractor) }
+
         mutex.withLock {
             val existingIds = _catalog.value.notes.map { it.id }.toSet()
             val finalId = if (entry.id !in existingIds) {
@@ -156,6 +175,7 @@ class BlobNoteLibrary(
             }
             val finalEntry = if (finalId == entry.id) entry else entry.copy(id = finalId)
             store.write(noteKey(finalEntry.id), bytes)
+            if (pdfText != null) writeTextLocked(finalEntry.id, pdfText)
             val updatedNotes = _catalog.value.notes + finalEntry
             saveCatalogLocked(_catalog.value.copy(notes = updatedNotes))
             return finalEntry
@@ -173,6 +193,8 @@ class BlobNoteLibrary(
     override suspend fun deleteNote(id: String) {
         mutex.withLock {
             store.delete(noteKey(id))
+            store.delete(textKey(id))
+            pdfTexts.remove(id)
             val updated = _catalog.value.notes.filterNot { it.id == id }
             saveCatalogLocked(_catalog.value.copy(notes = updated))
         }
@@ -212,6 +234,26 @@ class BlobNoteLibrary(
         }
     }
 
+    override suspend fun indexPdfText(id: String, bundle: NoteBundle) {
+        if (id in pdfTexts) return
+        val text = extractPdfText(bundle) ?: return
+        mutex.withLock {
+            if (_catalog.value.notes.none { it.id == id }) return
+            writeTextLocked(id, text)
+            _searchIndexRevision.value++
+        }
+    }
+
+    internal suspend fun extractPdfText(bundle: NoteBundle): String? = PdfSearchText.of(bundle, pdfTextExtractor)
+
+    internal fun pdfTextContains(id: String, needle: String): Boolean =
+        pdfTexts[id]?.contains(PdfSearchText.normalise(needle)) == true
+
+    private suspend fun writeTextLocked(id: String, text: String) {
+        pdfTexts[id] = text
+        store.write(textKey(id), text.encodeToByteArray())
+    }
+
     override fun query(search: String, filter: LibraryFilter, sort: LibrarySort): List<CatalogEntry> {
         val snap = _catalog.value
         val folderNames = snap.folders.associate { it.id to it.name }
@@ -230,6 +272,7 @@ class BlobNoteLibrary(
             filtered.filter { entry ->
                 entry.title.lowercase().contains(needle) ||
                     entry.previewText.lowercase().contains(needle) ||
+                    pdfTextContains(entry.id, needle) ||
                     (entry.sourceFileName?.lowercase()?.contains(needle) == true) ||
                     (entry.folderId?.let { folderNames[it]?.lowercase()?.contains(needle) } == true)
             }
@@ -285,5 +328,6 @@ class BlobNoteLibrary(
         const val CATALOG_KEY = "catalog.json"
         private const val MAX_PREVIEW_CHARS = 160
         fun noteKey(id: String): String = "notes/$id.ssnote"
+        fun textKey(id: String): String = "index/$id.txt"
     }
 }

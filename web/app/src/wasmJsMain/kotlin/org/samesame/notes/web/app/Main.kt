@@ -44,7 +44,7 @@ fun main() {
 fun App() {
     val scope = rememberCoroutineScope()
     val store = remember { if (isOpfsAvailable()) OpfsBlobStore() else InMemoryBlobStore() }
-    val localLibrary = remember(store) { BlobNoteLibrary(store = store, clock = ::epochMs) }
+    val localLibrary = remember(store) { BlobNoteLibrary(store = store, clock = ::epochMs, pdfTextExtractor = PdfJsTextExtractor()) }
     val syncLocalStore = remember(store) { WebSyncLocalStore(store = store) }
     val library = remember(localLibrary, syncLocalStore) {
         WebSyncedNoteLibrary(local = localLibrary, syncStore = syncLocalStore, scope = scope)

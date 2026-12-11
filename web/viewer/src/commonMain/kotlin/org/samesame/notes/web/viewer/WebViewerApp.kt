@@ -198,6 +198,7 @@ fun WebViewerApp(
 
     val catalog by library.catalog.collectAsState()
     val persistence by library.persistence.collectAsState()
+    val searchIndexRevision by library.searchIndexRevision.collectAsState()
     val scope = rememberCoroutineScope()
     val drawerState = rememberPushDrawerState()
 
@@ -214,6 +215,7 @@ fun WebViewerApp(
                 openBundle = entry to bundle
                 if (clearBanner) statusBanner = null
                 onNoteOpened(entry.sourceFileName ?: entry.title, nowMs() - started)
+                if (entry.hasPdf) scope.launch { runCatching { library.indexPdfText(entry.id, bundle) } }
             } catch (e: NoteBundleException) {
                 statusBanner = "${entry.title}: ${e.message}"
             } catch (e: Exception) {
@@ -304,7 +306,7 @@ fun WebViewerApp(
 
     SameSameTheme(darkTheme = darkTheme) {
         val colors = SameSameTheme.colors
-        val displayedNotes = remember(catalog, searchQuery, filter, sort) {
+        val displayedNotes = remember(catalog, searchQuery, filter, sort, searchIndexRevision) {
             library.query(search = searchQuery, filter = filter, sort = sort)
         }
 
