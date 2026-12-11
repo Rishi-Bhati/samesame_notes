@@ -11,7 +11,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
@@ -21,6 +25,7 @@ import org.samesame.notes.sync.api.CatalogRecordUpload
 import org.samesame.notes.sync.api.ConflictCopy
 import org.samesame.notes.sync.api.KeyStore
 import org.samesame.notes.sync.api.LocalNoteStore
+import org.samesame.notes.sync.api.NoteHeadsResult
 import org.samesame.notes.sync.api.NoteUpdateUpload
 import org.samesame.notes.sync.api.SyncEngine
 import org.samesame.notes.sync.api.SyncStatus
@@ -68,6 +73,7 @@ class DefaultSyncEngine(
     private val backoff: RetryBackoff = RetryBackoff(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val textCrdtFactory: TextCrdtFactory? = null,
+    private val liveOptions: LiveSyncOptions = LiveSyncOptions(),
 ) : SyncEngine {
 
     private val json = Json {
@@ -83,7 +89,11 @@ class DefaultSyncEngine(
     override val conflicts: Flow<ConflictCopy> = _conflicts.asSharedFlow()
 
     private var eventJob: Job? = null
+    private var liveJob: Job? = null
     private var started = false
+
+    /** SYNC-LIVE: whether the push channel should be open (see [setLive]). */
+    private var live = true
 
     /** Bumped by every [stop]: a [start] still connecting from before must not subscribe or sync afterwards. */
     private var generation = 0L
@@ -96,14 +106,10 @@ class DefaultSyncEngine(
         }
         val state = stateStore.load()
         _status.value = SyncStatus.Syncing(pendingUpdates = state.outbox.size)
-        try {
-            transport.connect()
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            _status.value = SyncStatus.Offline(pendingUpdates = state.outbox.size)
-        }
+        if (live) connectTransport(state.outbox.size)
         val subscribed = syncMutex.withLock {
             if (!started || generation != myGeneration) return
+            if (live) startLiveSupervisorLocked()
             scope.launch {
                 transport.events.collect { event ->
                     handleVaultEvent(event)
@@ -114,12 +120,91 @@ class DefaultSyncEngine(
         syncNow()
     }
 
+    private suspend fun connectTransport(pending: Int) {
+        try {
+            transport.connect()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            _status.value = SyncStatus.Offline(pendingUpdates = pending)
+        }
+    }
+
+    override suspend fun setLive(live: Boolean) {
+        val wasLive = syncMutex.withLock {
+            val was = this.live
+            this.live = live
+            if (!live) {
+                liveJob?.cancel()
+                liveJob = null
+            }
+            was
+        }
+        if (!live) {
+            if (wasLive && started) runCatching { transport.disconnect() }
+            return
+        }
+        if (!started || isRemoved()) return
+        if (!wasLive) connectTransport(stateStore.load().outbox.size)
+        syncMutex.withLock { if (started && this.live && liveJob == null) startLiveSupervisorLocked() }
+        catchUp()
+    }
+
+    override suspend fun onNetworkAvailable() {
+        if (!started || isRemoved()) return
+        if (live) runCatching { transport.reconnectNow() }
+        catchUp()
+    }
+
+    /**
+     * Watches the push channel while live: every reconnect (after the first connection) catches up on what was missed
+     * while the socket was down, and while it is down a fallback poll runs every [LiveSyncOptions.fallbackPollMs].
+     * Caller holds [syncMutex].
+     */
+    private fun startLiveSupervisorLocked() {
+        liveJob?.cancel()
+        liveJob = scope.launch {
+            var wasConnected = transport.isConnected.value
+            transport.isConnected.collectLatest { connected ->
+                if (connected) {
+                    if (!wasConnected) {
+                        wasConnected = true
+                        catchUp()
+                    }
+                } else {
+                    wasConnected = false
+                    while (true) {
+                        delay(liveOptions.fallbackPollMs)
+                        if (isRemoved()) return@collectLatest
+                        catchUp()
+                    }
+                }
+            }
+        }
+    }
+
+    /** Pull what was missed and push what waits, retrying backed-off items now. Never cut off half way. */
+    private suspend fun catchUp() {
+        withContext(NonCancellable) {
+            runCatching {
+                pullAll()
+                if (_status.value !is SyncStatus.Error) flushOutbox(ignoreBackoff = true)
+            }
+        }
+    }
+
+    private fun isRemoved(): Boolean {
+        val st = _status.value
+        return st is SyncStatus.Error && !st.recoverable
+    }
+
     override suspend fun stop() {
         syncMutex.withLock {
             started = false
             generation++
             eventJob?.cancel()
             eventJob = null
+            liveJob?.cancel()
+            liveJob = null
         }
         runCatching { transport.disconnect() }
         _status.value = SyncStatus.Off
@@ -245,7 +330,10 @@ class DefaultSyncEngine(
         return plaintext
     }
 
-    override suspend fun flushOutbox() {
+    override suspend fun flushOutbox() = flushOutbox(ignoreBackoff = false)
+
+    /** [ignoreBackoff]: the channel just came back, so items waiting out a retry delay go now. */
+    private suspend fun flushOutbox(ignoreBackoff: Boolean) {
         syncMutex.withLock {
             var state = stateStore.load()
             if (state.outbox.isEmpty()) {
@@ -264,7 +352,7 @@ class DefaultSyncEngine(
             for (index in state.outbox.indices) {
                 val item = state.outbox[index]
                 val now = nowMs()
-                if (item.nextRetryAtMs > now) {
+                if (!ignoreBackoff && item.nextRetryAtMs > now) {
                     // Preserve FIFO ordering so note updates never overtake a backed-off catalog/key push.
                     encounteredTransient = true
                     remaining.add(item)
@@ -402,16 +490,30 @@ class DefaultSyncEngine(
                 state = stateStore.load()
                 state = pullCatalogLocked(state)
                 val entries = localStore.listCatalogEntries()
+                val keyed = ArrayList<String>(entries.size)
                 for (entry in entries) {
                     if (entry.deleted) {
                         localStore.deleteNoteRecords(entry.recordId)
                         state = state.copy(lastSyncedNotes = state.lastSyncedNotes - entry.recordId)
                         continue
                     }
-                    if (keyStore.loadWrappedNoteKey(entry.recordId) != null) {
-                        state = pullNoteLocked(entry.recordId, state)
+                    if (keyStore.loadWrappedNoteKey(entry.recordId) != null) keyed += entry.recordId
+                }
+                // SYNC-LIVE: with the server's note change feed only the notes that changed since the last pull are
+                // fetched (one round trip instead of one per note). The feed is read before the notes are pulled, so
+                // a change racing this pull is either pulled now or listed next time.
+                val feed = readNoteHeadsLocked(state.noteHeadsCursor)
+                val toPull = if (feed == null || state.noteHeadsCursor == null) {
+                    keyed
+                } else {
+                    keyed.filter { id ->
+                        val cursor = state.noteCursors[id]
+                        val head = feed.heads[id]
+                        cursor == null || (head != null && head > cursor)
                     }
                 }
+                for (id in toPull) state = pullNoteLocked(id, state)
+                if (feed != null) state = state.copy(noteHeadsCursor = feed.nextCursor)
                 state = state.copy(lastSyncedAtMs = nowMs())
                 stateStore.save(state)
                 _status.value = if (state.outbox.isEmpty()) {
@@ -446,6 +548,29 @@ class DefaultSyncEngine(
         }
     }
 
+    private class NoteFeed(val heads: Map<String, Long>, val nextCursor: Long)
+
+    /** Reads the note change feed after [cursor] (all pages); null when this server or transport has no feed. */
+    private suspend fun readNoteHeadsLocked(cursor: Long?): NoteFeed? {
+        var next = cursor ?: 0L
+        val heads = HashMap<String, Long>()
+        while (true) {
+            val page: NoteHeadsResult = try {
+                withTokenRefresh { transport.pullNoteHeads(cursor = next) }
+            } catch (_: UnsupportedOperationException) {
+                return null
+            } catch (e: SyncTransportException) {
+                if (e.httpStatus == 404 || e.errorCode == "UNSUPPORTED_MESSAGE") return null
+                throw e
+            }
+            for (h in page.heads) heads[h.noteId] = maxOf(heads[h.noteId] ?: 0L, h.latestSeq)
+            if (page.nextCursor <= next && page.hasMore) break // a server bug must not loop forever
+            next = maxOf(next, page.nextCursor)
+            if (!page.hasMore) break
+        }
+        return NoteFeed(heads, next)
+    }
+
     private suspend fun handleVaultEvent(event: VaultEvent) {
         when (event) {
             is VaultEvent.CatalogChanged -> pullAll()
@@ -456,6 +581,8 @@ class DefaultSyncEngine(
                         if (keyStore.loadWrappedNoteKey(event.noteId) == null) {
                             state = pullCatalogLocked(state)
                         }
+                        val known = state.noteCursors[event.noteId]
+                        if (known != null && known >= event.latestSeq) return@withLock
                         if (keyStore.loadWrappedNoteKey(event.noteId) != null) {
                             state = pullNoteLocked(event.noteId, state)
                             state = state.copy(lastSyncedAtMs = nowMs())
@@ -918,6 +1045,14 @@ class DefaultSyncEngine(
         private const val MAX_ROTATION_ATTEMPTS = 3
     }
 }
+
+/**
+ * SYNC-LIVE timing. [fallbackPollMs]: while the push channel is down (and the engine is live), pull and push this
+ * often until the socket is back.
+ */
+data class LiveSyncOptions(
+    val fallbackPollMs: Long = 15_000L,
+)
 
 /** Raised when the server returns a snapshot older than the highest sequence number previously observed (K3). */
 class SyncRollbackException(message: String) : IllegalStateException(message)
