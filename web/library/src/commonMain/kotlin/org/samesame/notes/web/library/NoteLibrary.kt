@@ -36,8 +36,17 @@ interface NoteLibrary {
     /** Returns the raw `.ssnote` archive bytes if stored verbatim, or null if it must be packed from [NoteBundle]. */
     suspend fun readRawBundle(id: String): ByteArray? = null
 
-    /** Removes a note's bundle and catalog entry. */
-    suspend fun deleteNote(id: String)
+    /** What deleting note [id] does on this browser; the UI words its confirmation from this. */
+    fun deleteScope(id: String): NoteDeleteScope = NoteDeleteScope.ThisBrowserOnly
+
+    /**
+     * Removes a note's bundle and catalog entry. Returns what was removed so the caller can offer Undo with
+     * [restoreNote], or null when nothing was deleted (unknown id, or a read-only synced note).
+     */
+    suspend fun deleteNote(id: String): DeletedNote?
+
+    /** Puts back a note removed by [deleteNote]. Returns false when it can't (its id is in use again). */
+    suspend fun restoreNote(deleted: DeletedNote): Boolean = false
 
     /** Toggles the favourite flag of note [id]. */
     suspend fun toggleFavourite(id: String)
@@ -170,12 +179,25 @@ class BlobNoteLibrary(
 
     override suspend fun readRawBundle(id: String): ByteArray? = store.read(noteKey(id))
 
-    override suspend fun deleteNote(id: String) {
-        mutex.withLock {
-            store.delete(noteKey(id))
-            val updated = _catalog.value.notes.filterNot { it.id == id }
-            saveCatalogLocked(_catalog.value.copy(notes = updated))
-        }
+    override suspend fun deleteNote(id: String): DeletedNote? = mutex.withLock {
+        val notes = _catalog.value.notes
+        val index = notes.indexOfFirst { it.id == id }
+        val bytes = store.read(noteKey(id))
+        store.delete(noteKey(id))
+        if (index < 0) return@withLock null
+        saveCatalogLocked(_catalog.value.copy(notes = notes.filterNot { it.id == id }))
+        if (bytes == null) null else DeletedNote(entry = notes[index], bytes = bytes, position = index)
+    }
+
+    override suspend fun restoreNote(deleted: DeletedNote): Boolean = mutex.withLock {
+        val notes = _catalog.value.notes
+        if (notes.any { it.id == deleted.entry.id }) return@withLock false
+        store.write(noteKey(deleted.entry.id), deleted.bytes)
+        val folderOk = deleted.entry.folderId?.let { fid -> _catalog.value.folders.any { it.id == fid } } ?: true
+        val entry = if (folderOk) deleted.entry else deleted.entry.copy(folderId = null)
+        val at = deleted.position.coerceIn(0, notes.size)
+        saveCatalogLocked(_catalog.value.copy(notes = notes.take(at) + entry + notes.drop(at)))
+        true
     }
 
     override suspend fun toggleFavourite(id: String) {

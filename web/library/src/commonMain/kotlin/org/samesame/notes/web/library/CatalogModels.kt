@@ -56,3 +56,20 @@ enum class LibrarySort {
     TitleAsc,
     TitleDesc,
 }
+
+/** What "Delete note" does for one note on this browser (WEB-8). */
+enum class NoteDeleteScope {
+    /** A note imported into this browser: it lives only in this browser's storage, deleting it touches no other device. */
+    ThisBrowserOnly,
+
+    /** A note synced from the phone: the web copy is read-only, so it can't be deleted here (delete it on the phone). */
+    SyncedReadOnly,
+}
+
+/** A note [NoteLibrary.deleteNote] removed, kept in memory so the UI can put it back with [NoteLibrary.restoreNote]. */
+class DeletedNote(
+    val entry: CatalogEntry,
+    val bytes: ByteArray,
+    /** Index the entry had in the catalog, so Undo puts it back where it was. */
+    val position: Int,
+)
