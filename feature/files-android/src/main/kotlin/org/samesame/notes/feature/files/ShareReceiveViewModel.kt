@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.consumeAsFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -93,7 +93,7 @@ class ShareReceiveViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReceiveUiState())
 
     private val eventChannel = Channel<ReceiveEvent>(Channel.BUFFERED)
-    val events: Flow<ReceiveEvent> = eventChannel.consumeAsFlow()
+    val events: Flow<ReceiveEvent> = eventChannel.receiveAsFlow()
     private var sourceApp: String? = null
     private var job: Job? = null
     private var started = false

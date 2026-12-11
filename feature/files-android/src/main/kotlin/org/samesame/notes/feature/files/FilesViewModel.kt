@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.consumeAsFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -154,7 +154,7 @@ class FilesViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), FilesTrash(emptyList(), emptyList()))
 
     private val eventChannel = Channel<FilesEvent>(Channel.BUFFERED)
-    val events: Flow<FilesEvent> = eventChannel.consumeAsFlow()
+    val events: Flow<FilesEvent> = eventChannel.receiveAsFlow()
 
     private val _import = MutableStateFlow<FilesImportUi?>(null)
     val importUi: StateFlow<FilesImportUi?> = _import
