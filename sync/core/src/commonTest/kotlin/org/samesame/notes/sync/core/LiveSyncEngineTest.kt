@@ -6,7 +6,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -47,6 +46,9 @@ import kotlin.test.assertTrue
  * SYNC-LIVE: timing of the engine's live channel on a virtual clock. Remote changes arrive through push events, a
  * reconnect catches up at once, a fallback poll runs only while the socket is down and only while live, catch-up pulls
  * only the notes the server's change feed lists, and a removed device stops polling.
+ *
+ * The engines run in `backgroundScope`, whose work `advanceUntilIdle()` skips: tests use `runCurrent()` /
+ * `advanceTimeBy()` so the event collectors subscribe before anything is pushed (a SharedFlow drops unseen events).
  */
 class LiveSyncEngineTest {
 
@@ -223,7 +225,8 @@ class LiveSyncEngineTest {
         val web = device(backend, "web")
         phone.engine.start()
         web.engine.start()
-        advanceUntilIdle()
+        runCurrent() // subscribes the engines' event collectors (backgroundScope work)
+        runCurrent()
 
         phone.edit("n1", "Shopping")
         runCurrent()
@@ -248,14 +251,15 @@ class LiveSyncEngineTest {
         phone.engine.start()
         repeat(50) { phone.edit("n$it", "Note $it") }
         web.engine.start()
-        advanceUntilIdle()
+        runCurrent() // subscribes the engines' event collectors (backgroundScope work)
+        runCurrent()
         assertEquals("Note 49", web.title("n49"))
 
         // A new note (catalog + content) and a rename elsewhere: catalog_changed wakes the web app.
         val before = web.transport.notePulls
         phone.edit("new", "Fresh")
         phone.edit("n7", "Renamed")
-        advanceUntilIdle()
+        runCurrent()
         assertEquals("Fresh", web.title("new"))
         assertEquals("Renamed", web.title("n7"))
         val pulls = web.transport.notePulls - before
@@ -270,7 +274,8 @@ class LiveSyncEngineTest {
         phone.engine.start()
         repeat(5) { phone.edit("n$it", "Note $it") }
         web.engine.start()
-        advanceUntilIdle()
+        runCurrent() // subscribes the engines' event collectors (backgroundScope work)
+        runCurrent()
         assertEquals("Note 4", web.title("n4"))
         val before = web.transport.notePulls
         web.engine.syncNow()
@@ -284,8 +289,9 @@ class LiveSyncEngineTest {
         val web = device(backend, "web")
         phone.engine.start()
         web.engine.start()
+        runCurrent() // subscribes the engines' event collectors (backgroundScope work)
         phone.edit("n1", "v1")
-        advanceUntilIdle()
+        runCurrent()
 
         // The socket drops: the event for v2 never reaches the web app.
         web.transport.connected.value = false
@@ -308,8 +314,9 @@ class LiveSyncEngineTest {
         val web = device(backend, "web", LiveSyncOptions(fallbackPollMs = 15_000L))
         phone.engine.start()
         web.engine.start()
+        runCurrent() // subscribes the engines' event collectors (backgroundScope work)
         phone.edit("n1", "v1")
-        advanceUntilIdle()
+        runCurrent()
 
         web.transport.connected.value = false
         runCurrent()
@@ -337,7 +344,8 @@ class LiveSyncEngineTest {
         val web = device(backend, "web")
         phone.engine.start()
         web.engine.start()
-        advanceUntilIdle()
+        runCurrent() // subscribes the engines' event collectors (backgroundScope work)
+        runCurrent()
 
         phone.engine.setLive(false)
         runCurrent()
@@ -363,7 +371,8 @@ class LiveSyncEngineTest {
         val web = device(backend, "web")
         phone.engine.start()
         web.engine.start()
-        advanceUntilIdle()
+        runCurrent() // subscribes the engines' event collectors (backgroundScope work)
+        runCurrent()
 
         phone.transport.online = false
         phone.transport.connected.value = false
@@ -384,7 +393,8 @@ class LiveSyncEngineTest {
         val backend = Backend()
         val web = device(backend, "web")
         web.engine.start()
-        advanceUntilIdle()
+        runCurrent() // subscribes the engines' event collectors (backgroundScope work)
+        runCurrent()
         web.transport.connected.value = false
         runCurrent()
         val polls = web.transport.catalogPulls
