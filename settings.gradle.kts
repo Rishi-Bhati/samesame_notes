@@ -138,6 +138,8 @@ include(":desktop:app")
 include(":web:storage-api")
 include(":web:storage-opfs")
 include(":web:library")
+// Unlocks password-protected PDFs at import (pure Kotlin, no password kept), wired in web:app.
+include(":web:pdf-unlock")
 include(":web:viewer")
 include(":web:app")
 

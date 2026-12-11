@@ -50,7 +50,12 @@ fun App() {
         WebSyncedNoteLibrary(local = localLibrary, syncStore = syncLocalStore, scope = scope)
     }
     val fileImporter = remember(library) {
-        FileImporter(library = library, pdfInspector = PdfJsInspector(), clock = ::epochMs)
+        FileImporter(
+            library = library,
+            pdfInspector = PdfJsInspector(),
+            clock = ::epochMs,
+            passwordRemover = KotlinPdfPasswordRemover,
+        )
     }
     val keyStore = remember { BrowserIndexedDbKeyStore(rememberBrowser = true) }
     val passkeyUnlock = remember(keyStore) { BrowserPasskeyPrfUnlock(keyStore) }

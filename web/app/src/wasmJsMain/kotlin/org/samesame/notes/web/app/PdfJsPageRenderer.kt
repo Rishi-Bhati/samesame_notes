@@ -22,6 +22,7 @@ private fun jsRenderResultWidth(res: JsAny): Int = js("res ? (res.width | 0) : 0
 private fun jsRenderResultHeight(res: JsAny): Int = js("res ? (res.height | 0) : 0")
 private fun jsRenderResultText(res: JsAny): String = js("res && res.text ? String(res.text) : ''")
 private fun jsRenderResultError(res: JsAny): String = js("res && res.error ? String(res.error) : ''")
+private fun jsRenderResultNeedsPassword(res: JsAny): Boolean = js("!!(res && res.needsPassword)")
 
 /**
  * Lazy-loads `pdfjs-dist` on first PDF page render (webpack code-splits it into a separate chunk so
@@ -75,7 +76,9 @@ private fun jsRenderPdfPage(
           await doc.destroy();
         }
       } catch (err) {
-        return { png: null, width: 0, height: 0, text: '', error: String(err && err.message ? err.message : err) };
+        const needsPassword = !!(err && (err.name === 'PasswordException' || err.code === 1 || err.code === 2));
+        return { png: null, width: 0, height: 0, text: '', needsPassword,
+                 error: String(err && err.message ? err.message : err) };
       }
     })()""",
 )
@@ -116,6 +119,10 @@ class PdfJsPageRenderer : PdfPageRenderer {
 
         val err = res?.let(::jsRenderResultError)?.ifBlank { null } ?: "PDF rendering failed"
         val text = res?.let(::jsRenderResultText)?.ifBlank { null } ?: extractBasicPdfText(pdfBytes)
-        return PdfRenderResult.TextFallback(text = text, reason = err)
+        return PdfRenderResult.TextFallback(
+            text = text,
+            reason = err,
+            passwordProtected = res?.let(::jsRenderResultNeedsPassword) ?: false,
+        )
     }
 }
