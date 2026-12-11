@@ -29,14 +29,12 @@ class SyncCliTest {
             header = NoteHeaderRecord(
                 noteId = "n1",
                 title = LwwField("Demo", hlc),
-                template = LwwField("BLANK", hlc),
-                pageWidth = LwwField(595f, hlc),
-                pageHeight = LwwField(842f, hlc),
+                layoutMode = LwwField("PAGED", hlc),
+                layoutRatio = LwwField("A4", hlc),
+                layoutScroll = LwwField("VERTICAL", hlc),
                 backgroundColor = LwwField(0xFFFFFFFFL, hlc),
-                isMarkdown = LwwField(false, hlc),
-                folderId = LwwField(null, hlc),
-                pinned = LwwField(false, hlc),
-                deleted = LwwField(false, hlc),
+                adjustForDarkMode = LwwField(true, hlc),
+                markdownJson = LwwField(null, hlc),
             ),
             texts = mapOf(
                 TextRecord.BODY_ID to TextRecord(

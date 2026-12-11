@@ -20,4 +20,5 @@ dependencies {
     implementation(projects.sync.textCrdtLoro)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.ktor.client.core)
 }

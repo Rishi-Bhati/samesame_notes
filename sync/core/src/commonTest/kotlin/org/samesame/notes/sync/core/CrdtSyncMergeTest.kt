@@ -30,6 +30,7 @@ import org.samesame.notes.sync.api.SyncTransport
 import org.samesame.notes.sync.api.VaultEvent
 import org.samesame.notes.sync.core.crypto.SyncCrypto
 import org.samesame.notes.sync.core.merge.CrdtTextMerge
+import org.samesame.notes.sync.core.outbox.InMemorySyncStateStore
 import org.samesame.notes.sync.records.Hlc
 import org.samesame.notes.sync.records.HlcClock
 import org.samesame.notes.sync.records.LwwField
@@ -160,14 +161,12 @@ class CrdtSyncMergeTest {
     private fun header(noteId: String, title: String, hlc: Hlc): NoteHeaderRecord = NoteHeaderRecord(
         noteId = noteId,
         title = LwwField(title, hlc),
-        template = LwwField("BLANK", hlc),
-        pageWidth = LwwField(595f, hlc),
-        pageHeight = LwwField(842f, hlc),
+        layoutMode = LwwField("PAGED", hlc),
+        layoutRatio = LwwField("A4", hlc),
+        layoutScroll = LwwField("VERTICAL", hlc),
         backgroundColor = LwwField(0xFFFFFFFFL, hlc),
-        isMarkdown = LwwField(false, hlc),
-        folderId = LwwField(null, hlc),
-        pinned = LwwField(false, hlc),
-        deleted = LwwField(false, hlc),
+        adjustForDarkMode = LwwField(true, hlc),
+        markdownJson = LwwField(null, hlc),
     )
 
     private fun noteWithBody(
@@ -275,8 +274,8 @@ class CrdtSyncMergeTest {
         engineB.syncNow()
         engineA.syncNow()
 
-        assertTrue(lsA.conflicts.isEmpty(), "CRDT merge must not produce conflict copies on A")
-        assertTrue(lsB.conflicts.isEmpty(), "CRDT merge must not produce conflict copies on B")
+        assertTrue(lsA.conflictCopies.isEmpty(), "CRDT merge must not produce conflict copies on A")
+        assertTrue(lsB.conflictCopies.isEmpty(), "CRDT merge must not produce conflict copies on B")
 
         val mergedA = decodeRichText(assertNotNull(lsA.loadNoteRecords("note-crdt")).texts[TextRecord.BODY_ID]!!.richTextJson.value)
         val mergedB = decodeRichText(assertNotNull(lsB.loadNoteRecords("note-crdt")).texts[TextRecord.BODY_ID]!!.richTextJson.value)

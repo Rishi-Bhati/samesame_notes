@@ -17,7 +17,7 @@ import org.samesame.notes.sync.api.ConflictCopy
 import org.samesame.notes.sync.api.KeyStore
 import org.samesame.notes.sync.api.LocalNoteStore
 import org.samesame.notes.sync.api.SyncPlatform
-import org.samesame.notes.sync.api.WrappedNoteKey
+import org.samesame.notes.sync.api.WrappedKey
 import org.samesame.notes.sync.cloud.SameSameCloudTransport
 import org.samesame.notes.sync.cloud.createDefaultCloudHttpClient
 import org.samesame.notes.sync.core.DefaultSyncEngine
@@ -44,7 +44,7 @@ private val cliJson = Json {
 internal data class CliKeyFile(
     val vaultKeyBase64: String? = null,
     val session: AuthSession? = null,
-    val wrappedNoteKeys: Map<String, WrappedNoteKey> = emptyMap(),
+    val wrappedNoteKeys: Map<String, WrappedKey> = emptyMap(),
     val nodeId: String = "",
 )
 
@@ -93,19 +93,19 @@ internal class FileCliKeyStore(private val file: File) : KeyStore {
         saveFile()
     }
 
-    override suspend fun loadWrappedNoteKey(noteId: String): WrappedNoteKey? = data.wrappedNoteKeys[noteId]
+    override suspend fun loadWrappedNoteKey(noteId: String): WrappedKey? = data.wrappedNoteKeys[noteId]
 
-    override suspend fun saveWrappedNoteKey(noteId: String, wrapped: WrappedNoteKey) {
+    override suspend fun saveWrappedNoteKey(noteId: String, wrapped: WrappedKey) {
         data = data.copy(wrappedNoteKeys = data.wrappedNoteKeys + (noteId to wrapped))
         saveFile()
     }
 
-    override suspend fun deleteWrappedNoteKey(noteId: String) {
+    override suspend fun removeWrappedNoteKey(noteId: String) {
         data = data.copy(wrappedNoteKeys = data.wrappedNoteKeys - noteId)
         saveFile()
     }
 
-    override suspend fun listWrappedNoteKeyIds(): Set<String> = data.wrappedNoteKeys.keys
+    override suspend fun listWrappedNoteKeys(): Map<String, WrappedKey> = data.wrappedNoteKeys
 }
 
 /** File-backed [LocalNoteStore] storing note records and catalog JSON under `<stateDir>/notes/`. */
