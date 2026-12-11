@@ -80,6 +80,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import org.samesame.notes.core.designsystem.component.AppPushDrawer
 import org.samesame.notes.core.designsystem.component.ChromeIconButton
@@ -299,6 +302,19 @@ fun WebViewerApp(
         val active = openBundle ?: return@LaunchedEffect
         if (catalog.notes.none { it.id == active.first.id }) {
             openBundle = null
+        }
+    }
+
+    // SYNC-LIVE: a change synced from another device re-reads the open note in place (page, zoom and scroll stay,
+    // they are keyed on the note id). A burst (catalog, content, media) is read once.
+    val openNoteId = openBundle?.first?.id
+    LaunchedEffect(openNoteId) {
+        val id = openNoteId ?: return@LaunchedEffect
+        library.noteChanges.filter { it == id }.conflate().collect {
+            delay(LIVE_REFRESH_QUIET_MS)
+            val fresh = runCatching { library.openNote(id) }.getOrNull() ?: return@collect
+            val current = openBundle
+            if (current != null && current.first.id == id) openBundle = current.first to fresh
         }
     }
 
@@ -1464,7 +1480,8 @@ private fun ReadOnlyNoteScreen(
         focusBody()
     }
 
-    val mediaImages = remember(bundle.noteId) {
+    // Keyed on the bundle itself: a live refresh (SYNC-LIVE) brings a new bundle with the same id and maybe new media.
+    val mediaImages = remember(bundle) {
         bundle.media.entries.mapNotNull { (k, bytes) ->
             decodeImageBitmap(bytes)?.let { k to it }
         }
@@ -2045,3 +2062,6 @@ private fun LibrarySort.label(): String = when (this) {
     LibrarySort.TitleAsc -> "Title A–Z"
     LibrarySort.TitleDesc -> "Title Z–A"
 }
+
+/** Coalesces the catalog, content and media writes of one remote change into a single re-read of the open note. */
+private const val LIVE_REFRESH_QUIET_MS = 150L
