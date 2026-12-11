@@ -204,4 +204,34 @@ class GatewayLocalNoteStoreTest {
         assertThat(reopened.publishedModifiedAt("note-1")).isNull()
         assertThat(reopened.listCatalogEntries()).isEmpty()
     }
+
+    @Test
+    fun enrichedCrdtStateWithSameHlcSurvivesApplyPending() = runBlocking {
+        val gw = FakeNoteSyncGateway()
+        val store = newStore(gw, "nodeA")
+        val doc = NoteDocument(
+            id = "n-crdt",
+            title = "CRDT Note",
+            body = RichText.of("Hello world"),
+            pages = emptyList(),
+        )
+        gw.writeContent(
+            meta = SyncNoteMeta("n-crdt", "CRDT Note", null, favorite = false, locked = false, trashed = false, modifiedAt = 100L),
+            document = doc,
+            pages = emptyList(),
+            media = emptyMap(),
+            extras = emptyMap(),
+        )
+
+        val initial = store.loadNoteRecords("n-crdt")!!
+        val bodyRec = initial.texts["body"]!!
+        val enriched = initial.copy(
+            texts = initial.texts + ("body" to bodyRec.copy(crdtStateBase64 = "c25hcHNob3Q")),
+        )
+        store.saveNoteRecords("n-crdt", enriched)
+        assertThat(store.loadNoteRecords("n-crdt")?.texts?.get("body")?.crdtStateBase64).isEqualTo("c25hcHNob3Q")
+
+        assertThat(store.applyPending("n-crdt")).isTrue()
+        assertThat(store.loadNoteRecords("n-crdt")?.texts?.get("body")?.crdtStateBase64).isEqualTo("c25hcHNob3Q")
+    }
 }

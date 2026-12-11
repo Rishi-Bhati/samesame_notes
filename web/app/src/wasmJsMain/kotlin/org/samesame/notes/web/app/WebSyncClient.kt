@@ -13,6 +13,7 @@ import org.samesame.notes.sync.api.SyncStatus
 import org.samesame.notes.sync.api.SyncTransportException
 import org.samesame.notes.sync.cloud.SameSameCloudTransport
 import org.samesame.notes.sync.core.DefaultSyncEngine
+import org.samesame.notes.sync.textcrdt.TextCrdtFactory
 import org.samesame.notes.sync.core.pairing.BrowserPasskeyPrfUnlock
 import org.samesame.notes.sync.core.storage.BrowserIndexedDbKeyStore
 import org.samesame.notes.sync.records.HlcClock
@@ -37,6 +38,7 @@ internal class WebSyncController(
     private val keyStore: BrowserIndexedDbKeyStore,
     private val passkeyUnlock: BrowserPasskeyPrfUnlock,
     private val syncStore: WebSyncLocalStore,
+    private val textCrdtFactory: TextCrdtFactory,
     private val clock: () -> Long,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -187,6 +189,7 @@ internal class WebSyncController(
             clock = HlcClock(nodeId = session.deviceId, nowMs = clock),
             nowMs = clock,
             scope = scope,
+            textCrdtFactory = textCrdtFactory,
         )
         engine = eng
         engineKeys = keys

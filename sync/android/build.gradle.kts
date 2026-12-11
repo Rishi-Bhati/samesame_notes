@@ -16,6 +16,8 @@ dependencies {
     implementation(projects.sync.core)
     implementation(projects.sync.cloud)
     implementation(projects.sync.records)
+    implementation(projects.sync.textCrdtApi)
+    implementation(projects.sync.textCrdtLoro)
     implementation(projects.core.data)
     implementation(projects.platform.api)
     implementation(projects.platform.android)

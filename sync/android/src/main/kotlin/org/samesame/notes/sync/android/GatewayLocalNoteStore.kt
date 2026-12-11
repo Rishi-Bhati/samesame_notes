@@ -116,7 +116,7 @@ class GatewayLocalNoteStore(
         val state = readState(noteId)
         val local = readLocalLocked(noteId, state) ?: return@withLock state.pending
         val pending = state.pending
-        if (pending != null) local.merge(pending) else local
+        if (pending != null) local.mergeIncoming(pending) else local
     }
 
     /** Reads the bundle as records and stores them as the new base. Null when the note is not here. */
@@ -145,7 +145,7 @@ class GatewayLocalNoteStore(
         mutex.withLock {
             val state = readState(noteId)
             val current = state.records
-            val merged = state.pending?.merge(records) ?: records
+            val merged = state.pending?.mergeIncoming(records) ?: records
             if (state.pending == null && current != null && current == records) return@withLock
             writeState(noteId, state.copy(pending = merged, blobs = state.blobs + reservedBlobs(merged)))
         }
@@ -248,7 +248,7 @@ class GatewayLocalNoteStore(
             // Edits made here since the remote records arrived keep their newer clocks and win per field.
             val local = readLocalLocked(noteId, state)
             state = readState(noteId)
-            val merged = local?.merge(pending) ?: pending
+            val merged = local?.mergeIncoming(pending) ?: pending
             writeRecordsLocked(noteId, merged, reservedBlobs(merged))
             state = state.copy(records = merged, pending = null, blobs = state.blobs + reservedBlobs(merged))
             writeState(noteId, state)
@@ -344,6 +344,31 @@ class GatewayLocalNoteStore(
                 .mapNotNull { (k, v) -> decodeOpaque(v.payloadBase64)?.let { k to it } }.toMap()
 
         internal fun NoteRecords.withoutReserved(): NoteRecords = copy(opaque = opaque.filterKeys { !it.startsWith(RESERVED) })
+
+        /**
+         * Merges [incoming] (from the sync engine) onto this local snapshot, keeping [incoming]'s updated
+         * `crdtStateBase64` when both sides have the same `richTextJson` value and HLC (for example right after
+         * the engine enriches a local edit with a fresh Loro snapshot).
+         */
+        internal fun NoteRecords.mergeIncoming(incoming: NoteRecords): NoteRecords {
+            val merged = merge(incoming)
+            if (incoming.texts.isEmpty()) return merged
+            var changed = false
+            val fixedTexts = LinkedHashMap(merged.texts)
+            for ((id, incText) in incoming.texts) {
+                val curText = texts[id] ?: continue
+                val mText = fixedTexts[id] ?: continue
+                if (incText.crdtStateBase64 != null &&
+                    curText.richTextJson.hlc == incText.richTextJson.hlc &&
+                    curText.richTextJson.value == incText.richTextJson.value &&
+                    mText.crdtStateBase64 != incText.crdtStateBase64
+                ) {
+                    fixedTexts[id] = mText.copy(crdtStateBase64 = incText.crdtStateBase64)
+                    changed = true
+                }
+            }
+            return if (changed) merged.copy(texts = fixedTexts) else merged
+        }
 
         private fun CatalogEntry.sameFacts(other: CatalogEntry) =
             title == other.title && folderId == other.folderId && pinned == other.pinned && deleted == other.deleted

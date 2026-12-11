@@ -11,11 +11,19 @@ kotlin {
         commonMain.dependencies {
             api(projects.sync.api)
             api(projects.sync.records)
+            api(projects.sync.textCrdtApi)
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.serialization.json)
         }
         commonTest.dependencies {
+            implementation(projects.sync.textCrdtLoro)
             implementation(libs.kotlinx.coroutines.test)
         }
     }
+}
+
+// The Android host JVM has no libss_text_crdt, so the Loro merge suite runs on desktop and wasmJs only
+// (:sync:text-crdt-loro covers loading the library on the Android host).
+tasks.withType<Test>().matching { it.name == "testAndroidHostTest" }.configureEach {
+    filter.excludeTestsMatching("*CrdtSyncMergeTest")
 }

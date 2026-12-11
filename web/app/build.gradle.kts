@@ -31,6 +31,8 @@ kotlin {
             implementation(projects.sync.api)
             implementation(projects.sync.core)
             implementation(projects.sync.cloud)
+            implementation(projects.sync.textCrdtApi)
+            implementation(projects.sync.textCrdtLoro)
             implementation(projects.web.storageApi)
             implementation(projects.web.storageOpfs)
             implementation(projects.web.library)
