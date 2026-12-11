@@ -20,6 +20,7 @@ import org.samesame.notes.sync.core.storage.BrowserIndexedDbKeyStore
 import org.samesame.notes.sync.textcrdt.loro.createTextCrdtFactoryOrFallback
 import org.samesame.notes.web.library.BlobNoteLibrary
 import org.samesame.notes.web.library.export.DefaultNoteExporter
+import org.samesame.notes.web.library.import.FileImporter
 import org.samesame.notes.web.library.sync.WebSyncLocalStore
 import org.samesame.notes.web.library.sync.WebSyncedNoteLibrary
 import org.samesame.notes.web.storage.InMemoryBlobStore
@@ -47,6 +48,9 @@ fun App() {
     val syncLocalStore = remember(store) { WebSyncLocalStore(store = store) }
     val library = remember(localLibrary, syncLocalStore) {
         WebSyncedNoteLibrary(local = localLibrary, syncStore = syncLocalStore, scope = scope)
+    }
+    val fileImporter = remember(library) {
+        FileImporter(library = library, pdfInspector = PdfJsInspector(), clock = ::epochMs)
     }
     val keyStore = remember { BrowserIndexedDbKeyStore(rememberBrowser = true) }
     val passkeyUnlock = remember(keyStore) { BrowserPasskeyPrfUnlock(keyStore) }
@@ -115,6 +119,7 @@ fun App() {
     Box(Modifier.fillMaxSize()) {
         WebViewerApp(
             library = library,
+            fileImporter = fileImporter,
             onPickFiles = ::pickNoteFiles,
             onLoadSample = {
                 runCatching { fetchBytes("sample.ssnote") }.getOrNull()?.let { ImportedFile("sample.ssnote", it) }

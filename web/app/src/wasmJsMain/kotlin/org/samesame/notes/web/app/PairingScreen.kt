@@ -5,6 +5,7 @@ package org.samesame.notes.web.app
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -35,9 +36,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -177,6 +185,10 @@ fun PairingScreen(
     var uiState by remember { mutableStateOf<PairingUiState>(PairingUiState.Idle) }
     var pollJob by remember { mutableStateOf<Job?>(null) }
     var linkCopied by remember { mutableStateOf(false) }
+    // Escape closes the dialog like the Close button (WEB-6); the screen owns focus so keys anywhere inside reach it.
+    val closeFocus = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) { runCatching { closeFocus.requestFocus() } }
 
     LaunchedEffect(uiState) {
         val current = uiState
@@ -214,6 +226,17 @@ fun PairingScreen(
     Column(
         Modifier
             .fillMaxSize()
+            .focusRequester(closeFocus)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
+                    pollJob?.cancel()
+                    onClose()
+                    true
+                } else {
+                    false
+                }
+            }
             .background(Color.Black.copy(alpha = 0.45f))
             .verticalScroll(rememberScrollState())
             .padding(16.dp),

@@ -13,7 +13,7 @@ import kotlin.js.JsString
 import kotlin.js.Promise
 
 /**
- * Browser I/O bridge for the web composition root: picking `.ssnote` files (single or multi-select),
+ * Browser I/O bridge for the web composition root: picking `.ssnote`/`.pdf` files (single or multi-select),
  * receiving drag-and-drop files from `index.html`, fetching bundled assets (`sample.ssnote`), and automation hooks.
  */
 private fun jsPickFiles(): Promise<JsAny?> = js(
@@ -86,7 +86,7 @@ private fun toImportedFiles(arr: JsAny?): List<ImportedFile> {
     }
 }
 
-/** Opens the browser file picker for one or more `.ssnote` files. */
+/** Opens the browser file picker for one or more `.ssnote` or `.pdf` files. */
 suspend fun pickNoteFiles(): List<ImportedFile> = toImportedFiles(jsPickFiles().await<JsAny?>())
 
 private fun jsDrainDropped(): JsAny = js(

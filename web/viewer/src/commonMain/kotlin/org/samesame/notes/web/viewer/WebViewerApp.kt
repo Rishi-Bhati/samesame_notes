@@ -75,9 +75,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import org.samesame.notes.core.designsystem.component.AppPushDrawer
 import org.samesame.notes.core.designsystem.component.ChromeIconButton
@@ -100,6 +102,9 @@ import org.samesame.notes.web.library.export.ExportOptions
 import org.samesame.notes.web.library.export.ExportedFile
 import org.samesame.notes.web.library.export.NoteExporter
 import org.samesame.notes.web.library.export.WebExportFormat
+import org.samesame.notes.web.library.import.FileImportResult
+import org.samesame.notes.web.library.import.FileImporter
+import org.samesame.notes.web.library.import.PdfPasswordPrompt
 import org.samesame.notes.web.library.ui.FolderDeletePrompt
 import org.samesame.notes.web.storage.StoragePersistence
 
@@ -111,6 +116,16 @@ private val DockedSidebarMinWindow = 1000.dp
 
 /** External file payload imported via picker, drag-and-drop, or deep link. */
 data class ImportedFile(val name: String, val bytes: ByteArray)
+
+/**
+ * An open password prompt for a protected PDF. The import coroutine suspends on [answer] until the dialog
+ * completes it with the typed password or null (Cancel/Escape).
+ */
+private class PdfPasswordRequest(
+    val fileName: String,
+    val wrongPassword: Boolean,
+    val answer: CompletableDeferred<String?>,
+)
 
 /** Persisted viewer UI preferences (theme, sort order, grid/list layout). */
 data class ViewerPreferences(
@@ -127,6 +142,7 @@ data class ViewerPreferences(
 @Composable
 fun WebViewerApp(
     library: NoteLibrary,
+    fileImporter: FileImporter,
     onPickFiles: suspend () -> List<ImportedFile>,
     onLoadSample: suspend () -> ImportedFile?,
     incomingFiles: List<ImportedFile> = emptyList(),
@@ -163,6 +179,7 @@ fun WebViewerApp(
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var loadingNote by remember { mutableStateOf(false) }
     var importingFiles by remember { mutableStateOf(false) }
+    var passwordRequest by remember { mutableStateOf<PdfPasswordRequest?>(null) }
 
     fun updateDarkTheme(next: Boolean) {
         darkThemeOverride = next
@@ -215,13 +232,20 @@ fun WebViewerApp(
                 val activeFolderId = (filter as? LibraryFilter.Folder)?.folderId
                 val imported = ArrayList<CatalogEntry>()
                 val errors = ArrayList<String>()
-                for (f in files) {
+                val passwordPrompt = PdfPasswordPrompt { fileName, wrongPassword ->
+                    val request = PdfPasswordRequest(fileName, wrongPassword, CompletableDeferred())
+                    passwordRequest = request
                     try {
-                        imported += library.importBundle(f.bytes, fileName = f.name, folderId = activeFolderId)
-                    } catch (e: NoteBundleException) {
-                        errors += "${f.name}: ${e.message}"
-                    } catch (e: Exception) {
-                        errors += "${f.name}: ${e::class.simpleName}: ${e.message}"
+                        request.answer.await()
+                    } finally {
+                        if (passwordRequest === request) passwordRequest = null
+                    }
+                }
+                for (f in files) {
+                    when (val result = fileImporter.importFile(f.name, f.bytes, activeFolderId, passwordPrompt)) {
+                        is FileImportResult.Imported -> imported += result.entry
+                        is FileImportResult.Failed -> errors += result.message
+                        FileImportResult.Cancelled -> Unit
                     }
                 }
                 statusBanner = when {
@@ -287,6 +311,16 @@ fun WebViewerApp(
         // Tooltips, menus, and dialogs are drawn in-window (no Popup/Dialog layer) so the browser accessibility tree
         // stays on the single root semantics owner and never goes empty or stale after close (WEB-4, WEB-5 F1).
         WebOverlayHost(Modifier.fillMaxSize()) {
+            val request = passwordRequest
+            if (request != null) {
+                PdfPasswordDialog(
+                    request = request,
+                    onResult = { answer ->
+                        passwordRequest = null
+                        if (!request.answer.isCompleted) request.answer.complete(answer)
+                    },
+                )
+            }
             TooltipOverlayHost(Modifier.fillMaxSize()) {
                 BoxWithConstraints(Modifier.fillMaxSize().background(colors.background)) {
                 val wide = maxWidth >= DockedSidebarMinWindow
@@ -440,7 +474,7 @@ fun WebViewerApp(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Icon(AppIcons.SaveAlt, contentDescription = null, modifier = Modifier.size(40.dp), tint = colors.accent)
-                                Text("Drop .ssnote files to import", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                                Text("Drop .ssnote or .pdf files to import", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
                                 Text("Notes are stored locally in your browser", fontSize = 14.sp, color = colors.textSecondary)
                             }
                         }
@@ -859,7 +893,7 @@ private fun NotesListScreen(
             if (compact) {
                 ChromeIconButton(
                     icon = AppIcons.Add,
-                    contentDescription = "Import .ssnote",
+                    contentDescription = "Import .ssnote or .pdf",
                     onClick = onImportClick,
                     tint = colors.accent,
                 )
@@ -872,7 +906,7 @@ private fun NotesListScreen(
                 ) {
                     Icon(AppIcons.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Import .ssnote", fontSize = 12.sp, maxLines = 1)
+                    Text("Import .ssnote or .pdf", fontSize = 12.sp, maxLines = 1)
                 }
             }
             ChromeIconButton(
@@ -1045,7 +1079,7 @@ private fun NotesListScreen(
                     text = if (searchQuery.isNotBlank()) {
                         "Try a different search term or switch folders."
                     } else {
-                        "Import .ssnote files or drop them anywhere on this window. Notes stay stored locally in OPFS."
+                        "Import .ssnote or .pdf files or drop them anywhere on this window. Notes stay stored locally in OPFS."
                     },
                     fontSize = 14.sp,
                     color = colors.textSecondary,
@@ -1058,7 +1092,7 @@ private fun NotesListScreen(
                             shape = RoundedCornerShape(20.dp),
                         ) { Text("Open sample note", fontSize = 13.sp) }
                         OutlinedButton(onClick = onImportClick, shape = RoundedCornerShape(20.dp)) {
-                            Text("Import .ssnote", fontSize = 13.sp)
+                            Text("Import .ssnote or .pdf", fontSize = 13.sp)
                         }
                     }
                 }
@@ -1721,6 +1755,76 @@ private fun ReadOnlyNoteScreen(
                 onSelect = ::runExport,
                 onDismiss = { if (!exporting) saveAsDialogOpen = false },
             )
+        }
+    }
+}
+
+/** Password prompt for a protected PDF being imported (WEB-6). Escape/Cancel leaves the file out quietly. */
+@Composable
+private fun PdfPasswordDialog(
+    request: PdfPasswordRequest,
+    onResult: (String?) -> Unit,
+) {
+    val colors = SameSameTheme.colors
+    var password by remember(request) { mutableStateOf("") }
+    fun submit() {
+        val typed = password
+        if (typed.isNotEmpty()) onResult(typed)
+    }
+    WebDialog(onDismissRequest = { onResult(null) }) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = colors.card,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 380.dp)
+                .border(1.dp, colors.divider, RoundedCornerShape(22.dp)),
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = if (request.wrongPassword) "Wrong password" else "This PDF is password-protected",
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                )
+                Text(
+                    text = if (request.wrongPassword) {
+                        "Try the password for \u201C${request.fileName}\u201D again."
+                    } else {
+                        "Enter the password for \u201C${request.fileName}\u201D to import it."
+                    },
+                    fontSize = 14.sp,
+                    color = colors.textSecondary,
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    singleLine = true,
+                    label = { Text("Password", fontSize = 13.sp) },
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    OutlinedButton(
+                        onClick = { onResult(null) },
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    ) { Text("Cancel", fontSize = 13.sp) }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = ::submit,
+                        enabled = password.isNotEmpty(),
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    ) { Text("Unlock", fontSize = 13.sp) }
+                }
+            }
         }
     }
 }
