@@ -24,11 +24,20 @@ data class DeployedCloudInfo(
     val isCustomDomain: Boolean = false,
     val customZoneName: String? = null,
     val accountSubdomain: String? = null,
+    /**
+     * The owner pairing once succeeded on this device. Only a hint that the cloud is claimed: whether this device is
+     * connected now comes from the sync controller ([deriveOwnCloudConnection]), never from this flag.
+     */
     val pairedAsOwner: Boolean = false,
     val pairedDeviceId: String? = null,
     /** `build` the cloud last reported on `/api/health`; null for clouds deployed before builds existed. */
     val serverBuild: String? = null,
-)
+    /** The cloud said its setup code is used up (it already has an owner vault). */
+    val ownerClaimed: Boolean = false,
+) {
+    /** The cloud already has an owner vault as far as this device knows, so the setup code no longer works. */
+    val cloudHasOwner: Boolean get() = pairedAsOwner || ownerClaimed
+}
 
 /** Persists metadata about the user's deployed self-hosted cloud (non-secret). */
 interface CloudDeployConfigStore {
@@ -48,10 +57,20 @@ sealed interface PairingOutcome {
         val deviceId: String? = session?.deviceId,
         val movedFromPreviousCloud: Boolean = false,
     ) : PairingOutcome
-    data class Failure(val message: String) : PairingOutcome
+    data class Failure(
+        val message: String,
+        /** The cloud already has an owner vault (setup code used): only joining it with a pairing code works now. */
+        val cloudHasOwner: Boolean = false,
+    ) : PairingOutcome
 }
 
 /** Pairs this device as the owner on a freshly deployed cloud through `sync:cloud`. */
 fun interface CloudOwnerPairer {
     suspend fun pairAsOwner(serverUrl: String, setupCode: String, deviceName: String): PairingOutcome
+
+    /**
+     * Reconnects with an owner session this device saved earlier for [serverUrl] outside the sync store (older app
+     * versions did). Null when there is nothing to restore.
+     */
+    suspend fun restoreSavedSession(serverUrl: String): PairingOutcome? = null
 }

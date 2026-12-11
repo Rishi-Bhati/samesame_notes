@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.samesame.notes.sync.api.AuthSession
 import org.samesame.notes.sync.api.BrowserPairingApproval
 import org.samesame.notes.sync.api.DeviceInfo
 import org.samesame.notes.sync.api.KeyStore
@@ -195,6 +196,35 @@ class DefaultSyncController(
             refreshSetup()
             launchEngineLocked()
         }
+    }
+
+    override suspend fun adoptSession(session: AuthSession, vaultKey: ByteArray) = mutex.withLock {
+        ensureLoaded()
+        if (_setup.value.enabled) throw SyncSetupException(SyncSetupError.Other, "Sync is already on")
+        val url = normalizeUrl(session.serverUrl)
+        val accountId = session.accountId.trim()
+        if (accountId.isEmpty()) throw SyncSetupException(SyncSetupError.Other, "The saved session has no vault")
+        stopEngineLocked()
+        forgetLocked()
+        keyStore.saveSession(session.copy(serverUrl = url, accountId = accountId))
+        keyStore.saveVaultKey(vaultKey)
+        val t = transportFactory.create(url, accountId, keyStore)
+        _status.value = SyncStatus.Pairing
+        try {
+            // The saved refresh token must still be accepted before this device calls itself connected.
+            t.refreshSession()
+        } catch (e: Exception) {
+            keyStore.clearSession()
+            keyStore.clearVaultKey()
+            _status.value = SyncStatus.Off
+            throw mapError(e, SyncSetupError.Other)
+        }
+        // Older pairing never registered the S13 verifier; a server that already has one refuses, which is fine.
+        runCatching { t.registerRecoveryVerifier(SyncCrypto.deriveRecoveryVerifier(vaultKey)) }
+        settingsStore.save(settingsStore.load().copy(serverUrl = url, accountId = accountId, recoveryKitConfirmed = false))
+        transport = t
+        refreshSetup()
+        launchEngineLocked()
     }
 
     override suspend fun pendingRecoveryWords(): List<String>? = mutex.withLock {

@@ -145,6 +145,7 @@ class SyncSetupTest {
         var revokeError: SyncTransportException? = null
         var refreshCalls = 0
         var bootstrapError: Exception? = null
+        var refreshError: Exception? = null
         var recoveryVerifier: String? = null
 
         override suspend fun connect() = Unit
@@ -172,6 +173,7 @@ class SyncSetupTest {
         override suspend fun createPairingCode(ttlSeconds: Long): PairingCode = PairingCode("PAIR-9999", 999_999L)
         override suspend fun pairWithCode(code: String, deviceName: String, platform: SyncPlatform): AuthSession = error("unused")
         override suspend fun refreshSession(): AuthSession {
+            refreshError?.let { throw it }
             refreshCalls++
             val session = AuthSession(serverUrl, accountId, "dev-owner", "tok-refreshed-$refreshCalls", "ref", 999_999L, 2L)
             keyStore.saveSession(session)
@@ -581,6 +583,68 @@ class SyncSetupTest {
                 runBlocking { controller.moveToCloud("https://other.example.com", "OWN-2", "Pixel") }
             }
             assertThat(off.error).isEqualTo(SyncSetupError.Other)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    /** SYNC-OWN-1: an owner session saved outside the sync store by an older wizard build turns sync on. */
+    @Test
+    fun adoptSessionTurnsSyncOnWithTheSavedOwnerSession(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val keyStore = InMemoryKeyStore()
+            val settingsStore = InMemorySyncSettingsStore()
+            val created = mutableListOf<FakeTransport>()
+            val controller = controllerWith(scope, keyStore, settingsStore) { created += it }
+            controller.start()
+            assertThat(controller.setup.value.enabled).isFalse()
+            assertThat(controller.setup.value.serverUrl).isEqualTo("https://samesame-dev.rishibhati.in")
+
+            val vaultKey = SyncCrypto.generateRandomKey()
+            val saved = AuthSession("samesame-cloud.owner.workers.dev/", "default", "dev-old", "tok", "ref", 1L, 1L)
+            controller.adoptSession(saved, vaultKey)
+
+            val setup = controller.setup.value
+            assertThat(setup.enabled).isTrue()
+            assertThat(setup.serverUrl).isEqualTo("https://samesame-cloud.owner.workers.dev")
+            assertThat(setup.accountId).isEqualTo("default")
+            assertThat(setup.deviceId).isEqualTo("dev-owner") // refreshed by the server check
+            assertThat(setup.recoveryKitConfirmed).isFalse()
+            assertThat(keyStore.loadVaultKey()).isEqualTo(vaultKey)
+            assertThat(controller.pendingRecoveryWords()).isEqualTo(RecoveryCode.encode(vaultKey))
+            assertThat(created.single().refreshCalls).isEqualTo(1)
+            assertThat(created.single().recoveryVerifier).isEqualTo(SyncCrypto.deriveRecoveryVerifier(vaultKey))
+            assertThat(controller.engine.value).isNotNull()
+            assertThat(controller.createInvite().serverUrl).isEqualTo("https://samesame-cloud.owner.workers.dev")
+
+            // Never replaces a vault that is on.
+            val again = assertThrows(SyncSetupException::class.java) {
+                runBlocking { controller.adoptSession(saved, SyncCrypto.generateRandomKey()) }
+            }
+            assertThat(again.error).isEqualTo(SyncSetupError.Other)
+            assertThat(keyStore.loadVaultKey()).isEqualTo(vaultKey)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun adoptSessionRejectedByTheServerLeavesSyncOff(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val keyStore = InMemoryKeyStore()
+            val controller = controllerWith(scope, keyStore) {
+                it.refreshError = SyncTransportException(401, "INVALID_REFRESH_TOKEN", "revoked")
+            }
+            val saved = AuthSession("https://own.example.com", "default", "dev-old", "tok", "ref", 1L, 1L)
+            assertThrows(SyncSetupException::class.java) {
+                runBlocking { controller.adoptSession(saved, SyncCrypto.generateRandomKey()) }
+            }
+            assertThat(controller.setup.value.enabled).isFalse()
+            assertThat(keyStore.loadSession()).isNull()
+            assertThat(keyStore.loadVaultKey()).isNull()
+            assertThat(controller.status.value).isEqualTo(SyncStatus.Off)
         } finally {
             scope.cancel()
         }

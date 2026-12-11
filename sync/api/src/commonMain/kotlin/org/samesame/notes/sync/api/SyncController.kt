@@ -105,6 +105,15 @@ interface SyncController {
     suspend fun deleteCloudAccount(recoveryWords: String) {
         throw UnsupportedOperationException("Cloud account deletion is not supported")
     }
+
+    /**
+     * Turns sync on with a session and vault key this device already holds for [session]'s server but keeps outside
+     * the sync store (an older app version paired the self-host owner into its own store). Checks the session with the
+     * server first; refuses while sync is on. The recovery kit is marked unconfirmed so the words get shown once.
+     */
+    suspend fun adoptSession(session: AuthSession, vaultKey: ByteArray) {
+        throw UnsupportedOperationException("Adopting a saved session is not supported")
+    }
 }
 
 /** Makes a [SyncTransport] for a server address and vault; one implementation per backend (SameSame Cloud, ...). */
