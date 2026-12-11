@@ -11,7 +11,7 @@ object FolderDeletePrompt {
 
     fun message(folderName: String, noteCount: Int): String = when {
         noteCount <= 0 -> "“$folderName” will be deleted."
-        noteCount == 1 -> "“$folderName” will be deleted. Its note stays in All notes."
+        noteCount == 1 -> "“$folderName” will be deleted. Its 1 note stays in All notes."
         else -> "“$folderName” will be deleted. Its $noteCount notes stay in All notes."
     }
 
