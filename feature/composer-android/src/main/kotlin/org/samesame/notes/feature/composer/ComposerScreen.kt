@@ -2370,8 +2370,9 @@ internal fun ComposerEditor(
                     // Body text: static glyphs cached per page layer, selection / search / caret live (perf ux5b).
                     pageText = textState.pagePainter,
                     overlay = {
+                        // The PDF selection layer goes on top of every gesture layer below (PDF-46).
+                        org.samesame.notes.feature.composer.pdf.PdfOverlayOnTop(pdfInteraction) {
                         ToolOverlayLayer(handlers, selectionState, doc.pages.map { it.id }, layout, viewport, dark)
-                        pdfInteraction.Overlay()
                         if (tb.mode == EditorMode.Reading && tb.viewMode) {
                             // View state (an opened note): a voice object plays; long press selects a word with handles and
                             // Copy / Select all but stays in view; every other tap goes to `viewTap` (link, checkbox, or
@@ -2490,6 +2491,7 @@ internal fun ComposerEditor(
                                     .richTextGestures(textState)
                                     .richTextSelectionDecorations(textState),
                             )
+                        }
                         }
                     },
                 )

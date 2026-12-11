@@ -34,7 +34,7 @@ private const val LINE_COLOR = 0xFFE53935L
  */
 @Composable
 fun rememberPdfInteraction(
-    host: PdfEngineHost,
+    host: PdfTextHost,
     pages: List<PageSpec>,
     layout: DocumentLayout,
     viewport: Viewport,

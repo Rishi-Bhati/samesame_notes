@@ -36,13 +36,13 @@ class PdfEngineHost(
     context: Context,
     scope: CoroutineScope,
     private val resolveFile: suspend (media: String) -> File?,
-) {
+) : PdfTextHost {
     private val closed = AtomicBoolean(false)
     private val workScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val appContext = context.applicationContext
     val tileCache = PdfTileCache()
-    val selection = PdfSelectionState()
+    override val selection = PdfSelectionState()
 
     /** Bumps when a text page arrived (redraw, re-run a pending search). */
     var version: Int by mutableIntStateOf(0)
@@ -91,7 +91,7 @@ class PdfEngineHost(
     private fun key(pdf: PdfBackground) = "${pdf.media}#${pdf.pageIndex}"
 
     /** Effective import fit; a legacy page's source size comes from PDF metadata, never an A4 guess. */
-    fun pageFit(spec: PageSpec, heightPu: Float): Pair<Float, PdfCoordinates.PageTransform>? {
+    override fun pageFit(spec: PageSpec, heightPu: Float): Pair<Float, PdfCoordinates.PageTransform>? {
         val pdf = spec.pdf ?: return null
         val size = spec.size?.takeIf { it.isValid }?.let { it.widthPt to it.heightPt }
             ?: sourceSizes[key(pdf)] ?: renderer(pdf.media)?.pageSize(pdf.pageIndex) ?: return null
@@ -99,7 +99,7 @@ class PdfEngineHost(
     }
 
     /** Text layer of one PDF page, raw (its pageIndex is the PDF's). Null until extracted off the main thread. */
-    fun rawText(pdf: PdfBackground): PdfPageText? {
+    override fun rawText(pdf: PdfBackground): PdfPageText? {
         if (closed.get()) return null
         val k = key(pdf)
         textCache.get(k)?.let { return it }
@@ -114,7 +114,7 @@ class PdfEngineHost(
     }
 
     /** Like [rawText] but numbered as note page [noteIndex], the index selection and search matches use. */
-    fun pageText(pdf: PdfBackground, noteIndex: Int): PdfPageText? {
+    override fun pageText(pdf: PdfBackground, noteIndex: Int): PdfPageText? {
         val raw = rawText(pdf) ?: return null
         memo?.let { (r, c) -> if (r === raw && c.pageIndex == noteIndex) return c }
         return raw.copy(pageIndex = noteIndex).also { memo = raw to it }
