@@ -26,6 +26,8 @@ data class DeployedCloudInfo(
     val accountSubdomain: String? = null,
     val pairedAsOwner: Boolean = false,
     val pairedDeviceId: String? = null,
+    /** `build` the cloud last reported on `/api/health`; null for clouds deployed before builds existed. */
+    val serverBuild: String? = null,
 )
 
 /** Persists metadata about the user's deployed self-hosted cloud (non-secret). */

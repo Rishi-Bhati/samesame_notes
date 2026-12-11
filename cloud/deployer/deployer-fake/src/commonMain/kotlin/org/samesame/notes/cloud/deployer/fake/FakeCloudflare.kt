@@ -88,7 +88,7 @@ class FakeCloudflare(
     /** hostnames already used by a DNS record or another Worker. */
     val takenHostnames: MutableSet<String> = mutableSetOf()
 
-    /** The `version` the health endpoint reports. */
+    /** The `serverVersion` the health endpoint reports (the real Worker reads it from its SERVER_VERSION var). */
     var serverVersion: String = "0.1.0"
 
     /** When true, `/accounts` answers with more than one account (the wizard must ask which one). */
@@ -118,6 +118,54 @@ class FakeCloudflare(
     }
 
     fun script(worker: String): Script? = scripts.values.firstOrNull { it.name == worker }
+
+    /** The `plain_text` var [name] of the last upload of [worker], as the running Worker would see it. */
+    fun plainVar(worker: String, name: String): String? =
+        script(worker)?.metadata?.get("bindings")?.let { it as? JsonArray }.orEmpty()
+            .mapNotNull { it as? JsonObject }
+            .firstOrNull { (it["type"] as? JsonPrimitive)?.content == "plain_text" && (it["name"] as? JsonPrimitive)?.content == name }
+            ?.let { (it["text"] as? JsonPrimitive)?.content }
+
+    /**
+     * Puts an already deployed SameSame Cloud on the account, as an older app version left it: workers.dev on,
+     * both secrets set, Durable Object migrations up to [migrationTag], and no CLOUD_BUILD var (bundles before
+     * DEPLOY1 had none), so its health answer has no `build`.
+     */
+    fun seedDeployedWorker(
+        worker: String,
+        accountSubdomain: String,
+        accountId: String = accounts.first().id,
+        migrationTag: String = "v1",
+        setupCode: String = "OLD-SETUP-CODE",
+        tokenSecret: String = "old-token-secret",
+        vars: Map<String, String> = mapOf("SERVER_VERSION" to serverVersion),
+    ): Script {
+        subdomains[accountId] = accountSubdomain
+        val metadata = buildJsonObject {
+            put("main_module", "worker.mjs")
+            put("bindings", JsonArray(vars.map { (name, text) ->
+                buildJsonObject {
+                    put("type", "plain_text")
+                    put("name", name)
+                    put("text", text)
+                }
+            }))
+        }
+        val script = Script(
+            accountId = accountId,
+            name = worker,
+            metadata = metadata,
+            migrationTag = migrationTag,
+            moduleBytes = 1,
+            hasSetupCode = true,
+            setupCode = setupCode,
+            hasTokenSecret = true,
+            tokenSecret = tokenSecret,
+            workersDevEnabled = true,
+        )
+        scripts[key(accountId, worker)] = script
+        return script
+    }
 
     // ---------------------------------------------------------------- routing
 
@@ -341,7 +389,9 @@ class FakeCloudflare(
         }))
     }
 
-    private fun isReachableHost(host: String): Boolean = scripts.values.any { script ->
+    private fun isReachableHost(host: String): Boolean = workerAt(host) != null
+
+    private fun workerAt(host: String): Script? = scripts.values.firstOrNull { script ->
         val subdomain = subdomains[script.accountId]
         val devHost = subdomain?.let { "${script.name}.$it.workers.dev" }
         val custom = domains.any { it.worker == script.name && it.hostname == host }
@@ -376,7 +426,16 @@ class FakeCloudflare(
             healthCalls++
             return HttpResponse(522, "connection timed out".encodeToByteArray())
         }
-        val body = """{"ok":true,"service":"samesame-cloud","version":"$serverVersion"}"""
+        // Same shape as cloud/worker/src/index.ts: `build` only when the CLOUD_BUILD var was uploaded.
+        val worker = workerAt(host)
+        val build = worker?.let { plainVar(it.name, "CLOUD_BUILD") }
+        val body = buildJsonObject {
+            put("ok", true)
+            put("service", "samesame-cloud")
+            put("mode", "selfhost")
+            put("serverVersion", serverVersion)
+            if (build != null) put("build", build)
+        }.toString()
         return HttpResponse(200, body.encodeToByteArray(), mapOf("Content-Type" to "application/json"))
     }
 

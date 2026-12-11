@@ -6,7 +6,9 @@
   "scripts": {
     "codegen": "node protocol/scripts/codegen.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "node deployer/tools/bundle.mjs --check --full && vitest run",
+    "bundle": "node deployer/tools/bundle.mjs",
+    "bundle:check": "node deployer/tools/bundle.mjs --check --full",
     "dev": "wrangler dev --local --port 8787 --inspector-port 0",
     "bench": "node scripts/bench-latency.mjs",
     "sim:billing": "node scripts/sim-billing.mjs",

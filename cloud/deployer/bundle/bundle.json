@@ -1,5 +1,6 @@
 {
   "version": "0.2.0",
+  "build": "a476465e6ba4",
   "minClientVersion": "0.5.0",
   "compatibilityDate": "2025-09-01",
   "moduleName": "worker.mjs",
@@ -11,6 +12,10 @@
     {
       "bindingName": "NOTE_ROOM_DO",
       "className": "NoteRoomDO"
+    },
+    {
+      "bindingName": "HOSTED_REGISTRY_DO",
+      "className": "HostedRegistryDO"
     }
   ],
   "migrations": [
@@ -20,6 +25,33 @@
         "VaultDO",
         "NoteRoomDO"
       ]
+    },
+    {
+      "tag": "v2",
+      "newSqliteClasses": [
+        "HostedRegistryDO"
+      ]
     }
+  ],
+  "esbuildVersion": "0.28.1",
+  "moduleSha256": "a1dac8c46ea53605a5602f19eb766433a6d333d196bef933fba921ace1633032",
+  "sourceHash": "a476465e6ba4104b666244a20365e03a74df3cc9350a0fbc66e26e0418b3e782",
+  "sources": [
+    "cloud/deployer/tools/bundle.mjs",
+    "cloud/worker/src/auth/googleOidc.ts",
+    "cloud/worker/src/auth/hostedHandlers.ts",
+    "cloud/worker/src/crypto/token.ts",
+    "cloud/worker/src/do/HostedRegistryDO.ts",
+    "cloud/worker/src/do/NoteRoomDO.ts",
+    "cloud/worker/src/do/VaultDO.ts",
+    "cloud/worker/src/env.ts",
+    "cloud/worker/src/export/zip.ts",
+    "cloud/worker/src/http.ts",
+    "cloud/worker/src/index.ts",
+    "cloud/worker/src/pages/hostedPages.ts",
+    "cloud/worker/src/storage/BlobStore.ts",
+    "cloud/worker/src/storage/R2BlobStore.ts",
+    "cloud/worker/src/storage/SqliteBlobStore.ts",
+    "cloud/worker/wrangler.jsonc"
   ]
 }

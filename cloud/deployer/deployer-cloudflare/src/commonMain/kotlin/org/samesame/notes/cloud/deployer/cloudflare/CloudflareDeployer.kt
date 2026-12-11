@@ -162,8 +162,9 @@ class CloudflareDeployer(
                 workerName = request.workerName,
                 created = !existing.exists,
                 setupCode = newSetupCode,
-                serverVersion = health.ifEmpty { request.bundle.version },
+                serverVersion = health.version?.ifEmpty { null } ?: request.bundle.version,
                 notes = notes,
+                serverBuild = health.build,
             )
         } catch (stop: Stop) {
             DeployResult.Failure(stop.error)
@@ -184,7 +185,8 @@ class CloudflareDeployer(
                 is AddressChoice.WorkersDev -> subdomain?.let { "https://${request.workerName}.$it.workers.dev" }
                 is AddressChoice.CustomDomain -> "https://${a.hostname}"
             }
-            val serverVersion = if (existing.exists && url != null) healthProbe.fetchHealth(url)?.version else null
+            val health = if (existing.exists && url != null) healthProbe.fetchHealth(url) else null
+            val serverVersion = health?.version
             InspectResult.Found(
                 accountId = account.id,
                 workerName = request.workerName,
@@ -193,8 +195,9 @@ class CloudflareDeployer(
                 hasSetupCodeSecret = existing.hasSetupCode,
                 accountSubdomain = subdomain,
                 serverVersion = serverVersion,
-                updateAvailable = existing.exists && serverVersion != request.bundle.version,
+                updateAvailable = existing.exists && request.bundle.differsFrom(serverVersion, health?.build),
                 hasTokenSecret = existing.hasTokenSecret,
+                serverBuild = health?.build,
             )
         } catch (stop: Stop) {
             InspectResult.Failure(stop.error)
@@ -331,6 +334,13 @@ class CloudflareDeployer(
                 put("name", VERSION_BINDING)
                 put("text", bundle.version)
             })
+            bundle.build?.let { build ->
+                add(buildJsonObject {
+                    put("type", "plain_text")
+                    put("name", BUILD_BINDING)
+                    put("text", build)
+                })
+            }
             // Secrets ride in the same upload: there is never a moment when the Worker is live without them.
             if (newSetupCode != null) add(buildJsonObject {
                 put("type", "secret_text")
@@ -434,6 +444,7 @@ class CloudflareDeployer(
         const val SERVER_VERSION_BINDING = "SERVER_VERSION"
         const val MIN_CLIENT_VERSION_BINDING = "MIN_CLIENT_VERSION"
         const val VERSION_BINDING = "CLOUD_VERSION"
+        const val BUILD_BINDING = "CLOUD_BUILD"
         private val BLOCK_WORDS = listOf("payment", "verify your email", "email verification", "billing", "subscription")
     }
 }

@@ -26,6 +26,7 @@ object BundleParser {
             MigrationStep(obj.requiredStr("tag"), classes)
         }
         val minClientVersion = (manifest["minClientVersion"] as? JsonPrimitive)?.contentOrNull ?: "0.5.0"
+        val build = (manifest["build"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
         return WorkerBundle(
             moduleName = moduleName,
             moduleBytes = moduleBytes,
@@ -34,6 +35,7 @@ object BundleParser {
             durableObjects = durableObjects,
             migrations = migrations,
             minClientVersion = minClientVersion,
+            build = build,
         )
     }
 
