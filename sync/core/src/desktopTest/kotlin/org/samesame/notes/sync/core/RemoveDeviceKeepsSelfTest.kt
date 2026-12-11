@@ -198,12 +198,10 @@ class RemoveDeviceKeepsSelfTest {
             assertThat(keyStore.loadVaultKey()!!.contentEquals(firstKey)).isFalse()
             assertThat(engine!!.status.value).isNotInstanceOf(SyncStatus.Error::class.java)
 
-            // A keeps working: device list (D shown removed), sync, and another refresh later.
-            val devices = controller.listDevices()
-            assertThat(devices.single { it.deviceId == "dev-A" }.revokedAtMs).isNull()
-            assertThat(devices.single { it.deviceId == "dev-D" }.revokedAtMs).isNotNull()
-            engine!!.syncNow()
-            assertThat(engine!!.status.value).isNotInstanceOf(SyncStatus.Error::class.java)
+            // A keeps working: device list (the controller hides removed devices), sync, and another refresh later.
+            assertThat(controller.listDevices().map { it.deviceId }).containsExactly("dev-A", "dev-C")
+            engine.syncNow()
+            assertThat(engine.status.value).isNotInstanceOf(SyncStatus.Error::class.java)
             cloud.refreshSession()
             assertThat(cloud.selfRevoked).isFalse()
         } finally {
