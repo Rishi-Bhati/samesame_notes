@@ -280,9 +280,9 @@ In Android Studio, open the project folder; the wrapper and `local.properties` a
 ### Tests
 
 ```bash
-./gradlew testDebugUnitTest :core:model:test   # JVM unit tests
-./gradlew connectedDebugAndroidTest            # instrumented tests (needs a device or emulator)
-./gradlew lint                                 # Android lint
+./gradlew testDebugUnitTest :core:model:testAndroidHostTest assembleDebug lint   # what CI runs
+./gradlew assembleRelease                                                        # what CI runs (R8, unsigned)
+./gradlew connectedDebugAndroidTest                                              # instrumented tests (needs a device or emulator)
 ```
 
 Ink strokes and brushes use a native library. `core:ink`, `core:document`, `core:database`, `core:export-api` and
@@ -432,7 +432,7 @@ structure.
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the module rules, code style and tests.
 
 - Read the architecture notes above, and keep features behind repositories in `core:data`.
-- Run `./gradlew testDebugUnitTest :core:model:test` before opening a pull request.
+- Run `./gradlew testDebugUnitTest :core:model:testAndroidHostTest assembleDebug lint` and `./gradlew assembleRelease` (the CI commands) before opening a pull request.
 - Do not submit code, resources, strings or artwork copied from Samsung's apps. Describe observed behaviour instead.
 
 ## Security
