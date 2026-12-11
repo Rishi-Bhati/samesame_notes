@@ -1,6 +1,8 @@
 package org.samesame.notes.web.library
 
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -23,6 +25,12 @@ import org.samesame.notes.web.storage.StoragePersistence
 interface NoteLibrary {
     val catalog: StateFlow<LibraryCatalog>
     val persistence: StateFlow<StoragePersistence>
+
+    /**
+     * Ids of notes whose content changed in the background (cloud sync), so an open note can re-read itself. Local
+     * edits are not reported here.
+     */
+    val noteChanges: Flow<String> get() = emptyFlow()
 
     /** Loads the catalog from storage and requests durable persistence from the browser. */
     suspend fun load()

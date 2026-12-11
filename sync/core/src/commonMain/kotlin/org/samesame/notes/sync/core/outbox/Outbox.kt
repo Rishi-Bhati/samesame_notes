@@ -91,6 +91,11 @@ data class SyncStateSnapshot(
     val lastSyncedNotes: Map<String, NoteRecords> = emptyMap(),
     val outbox: List<OutboxItem> = emptyList(),
     val lastSyncedAtMs: Long = 0L,
+    /**
+     * Position in the server's note change feed (SYNC-LIVE). Null until the first full pull with the feed; after it,
+     * catch-up pulls only the notes the feed lists.
+     */
+    val noteHeadsCursor: Long? = null,
 ) {
     companion object {
         val JsonCodec: Json = Json {

@@ -36,7 +36,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -75,7 +78,10 @@ import org.samesam.notes.cloud.protocol.VaultCatalogPullRes
 import org.samesam.notes.cloud.protocol.VaultCatalogPushAck
 import org.samesam.notes.cloud.protocol.VaultClientCatalogPull
 import org.samesam.notes.cloud.protocol.VaultClientCatalogPush
+import org.samesam.notes.cloud.protocol.NoteHeadsResponse
+import org.samesam.notes.cloud.protocol.VaultClientNoteHeads
 import org.samesam.notes.cloud.protocol.VaultClientNotePull
+import org.samesam.notes.cloud.protocol.VaultNoteHeadsRes
 import org.samesam.notes.cloud.protocol.VaultClientNotePush
 import org.samesam.notes.cloud.protocol.VaultEpochChangedEvent
 import org.samesam.notes.cloud.protocol.VaultNoteChangedEvent
@@ -95,6 +101,8 @@ import org.samesame.notes.sync.api.CatalogRecordUpload
 import org.samesame.notes.sync.api.DeviceInfo
 import org.samesame.notes.sync.api.EncryptedPayload
 import org.samesame.notes.sync.api.KeyStore
+import org.samesame.notes.sync.api.NoteHead
+import org.samesame.notes.sync.api.NoteHeadsResult
 import org.samesame.notes.sync.api.NotePullResult
 import org.samesame.notes.sync.api.NoteSnapshotRemote
 import org.samesame.notes.sync.api.NoteUpdatePushResult
@@ -109,6 +117,10 @@ import org.samesame.notes.sync.api.VaultKeyRotationRecord
 import org.samesame.notes.sync.api.SyncTransportException
 import org.samesame.notes.sync.api.VaultEvent
 import kotlin.math.min
+import kotlin.concurrent.Volatile
+import kotlin.random.Random
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /**
  * [SyncTransport] implementation for SameSame Cloud (`cloud/worker`).
@@ -127,6 +139,12 @@ class SameSameCloudTransport(
     private val wsRequestTimeoutMs: Long = 10_000L,
     private val initialReconnectDelayMs: Long = 500L,
     private val maxReconnectDelayMs: Long = 30_000L,
+    /** SYNC-LIVE: a heartbeat frame goes out this often; the server's runtime answers it without waking the vault. */
+    private val heartbeatIntervalMs: Long = 15_000L,
+    /** No frame at all for this long = the socket is dead (sleep, Wi-Fi switch, half-open TCP): drop and reconnect. */
+    private val heartbeatTimeoutMs: Long = 40_000L,
+    /** After [reconnectNow] on an open socket: how long a heartbeat answer may take before the socket is dropped. */
+    private val probeTimeoutMs: Long = 5_000L,
 ) : SyncTransport {
 
     private val baseUrl: String = serverUrl.trimEnd('/')
@@ -154,6 +172,13 @@ class SameSameCloudTransport(
     private var connectJob: Job? = null
     private var wantConnected = false
 
+    /** Wakes the reconnect loop out of its back-off wait ([reconnectNow]). */
+    private val reconnectKick = Channel<Unit>(Channel.CONFLATED)
+
+    /** Counts frames received on the live socket (heartbeat answers included), for liveness checks. */
+    @Volatile private var inboundFrames = 0L
+    @Volatile private var lastInbound: TimeMark = TimeSource.Monotonic.markNow()
+
     override suspend fun connect() {
         wsMutex.withLock {
             if (wantConnected) return
@@ -166,8 +191,9 @@ class SameSameCloudTransport(
                 val session = keyStore.loadSession()
                 if (session == null) {
                     if (!initialConnected.isCompleted) initialConnected.complete(Unit)
-                    delay(min(initialReconnectDelayMs * (1L shl min(attempt, 6)), maxReconnectDelayMs))
+                    val wait = reconnectDelayMs(attempt, initialReconnectDelayMs, maxReconnectDelayMs, Random.nextDouble())
                     attempt++
+                    if (withTimeoutOrNull(wait) { reconnectKick.receive() } != null) attempt = 0
                     continue
                 }
                 try {
@@ -227,14 +253,22 @@ class SameSameCloudTransport(
                     }
 
                     wsMutex.withLock { activeSession = ws }
+                    lastInbound = TimeSource.Monotonic.markNow()
                     _isConnected.value = true
                     attempt = 0
                     if (!initialConnected.isCompleted) initialConnected.complete(Unit)
 
-                    for (frame in ws.incoming) {
-                        if (frame is Frame.Text) {
-                            handleWsFrame(frame.readText())
+                    val heartbeat = scope.launch { heartbeatLoop(ws) }
+                    try {
+                        for (frame in ws.incoming) {
+                            inboundFrames++
+                            lastInbound = TimeSource.Monotonic.markNow()
+                            if (frame is Frame.Text) {
+                                handleWsFrame(frame.readText())
+                            }
                         }
+                    } finally {
+                        heartbeat.cancel()
                     }
 
                     val closeCode = runCatching { ws.closeReason.await()?.code }.getOrNull()
@@ -258,14 +292,46 @@ class SameSameCloudTransport(
                 }
 
                 if (wantConnected) {
-                    val delayMs = min(initialReconnectDelayMs * (1L shl min(attempt, 6)), maxReconnectDelayMs)
+                    val delayMs = reconnectDelayMs(attempt, initialReconnectDelayMs, maxReconnectDelayMs, Random.nextDouble())
                     attempt++
-                    delay(delayMs)
+                    // A kick (network back, app in front) cuts the wait short and restarts the back-off.
+                    if (withTimeoutOrNull(delayMs) { reconnectKick.receive() } != null) attempt = 0
                 }
             }
         }
         // Wait briefly for the initial connection attempt to settle so callers can immediately use WS if available.
         runCatching { withTimeout(3_000L) { initialConnected.await() } }
+    }
+
+    /**
+     * Sends a heartbeat every [heartbeatIntervalMs] and drops the socket when nothing at all came back for
+     * [heartbeatTimeoutMs], so a dead connection is replaced (and the engine catches up) instead of silently missing
+     * every change. Browsers have no protocol-level ping, so this is the only liveness check on the web.
+     */
+    private suspend fun heartbeatLoop(ws: DefaultClientWebSocketSession) {
+        while (true) {
+            delay(heartbeatIntervalMs)
+            if (lastInbound.elapsedNow().inWholeMilliseconds >= heartbeatTimeoutMs) {
+                ws.cancel()
+                return
+            }
+            runCatching { ws.send(Frame.Text(HEARTBEAT_FRAME)) }
+        }
+    }
+
+    override suspend fun reconnectNow() {
+        val ws = wsMutex.withLock { if (wantConnected) activeSession else return }
+        if (ws == null) {
+            reconnectKick.trySend(Unit)
+            return
+        }
+        // "Connected" may be a half-open socket (laptop woke up, network changed): probe it.
+        val before = inboundFrames
+        scope.launch {
+            runCatching { ws.send(Frame.Text(HEARTBEAT_FRAME)) }
+            delay(probeTimeoutMs)
+            if (inboundFrames == before) ws.cancel()
+        }
     }
 
     override suspend fun disconnect() {
@@ -628,6 +694,40 @@ class SameSameCloudTransport(
             hasMore = res.hasMore,
             vaultSeq = res.vaultSeq,
             records = res.records.map { it.toDomain() },
+        )
+    }
+
+    override suspend fun pullNoteHeads(cursor: Long, limit: Int): NoteHeadsResult {
+        val wsRes = try {
+            tryWsRequest(
+                buildMessage = { reqId ->
+                    json.encodeToString(
+                        VaultClientNoteHeads.serializer(),
+                        VaultClientNoteHeads(reqId = reqId, cursor = cursor, limit = limit.toLong()),
+                    )
+                },
+                parseResponse = { raw -> json.decodeFromString(VaultNoteHeadsRes.serializer(), raw) },
+            )
+        } catch (e: SyncTransportException) {
+            // A server from before the feed answers UNSUPPORTED_MESSAGE on the socket; HTTP then says 404.
+            if (e.errorCode == "UNSUPPORTED_MESSAGE") null else throw e
+        }
+        if (wsRes != null) {
+            return NoteHeadsResult(
+                cursor = wsRes.cursor,
+                nextCursor = wsRes.nextCursor,
+                hasMore = wsRes.hasMore,
+                noteChangeSeq = wsRes.noteChangeSeq,
+                heads = wsRes.heads.map { NoteHead(it.noteId, it.latestSeq) },
+            )
+        }
+        val res = getJson("/api/vault/note-heads?cursor=$cursor&limit=$limit", NoteHeadsResponse.serializer())
+        return NoteHeadsResult(
+            cursor = res.cursor,
+            nextCursor = res.nextCursor,
+            hasMore = res.hasMore,
+            noteChangeSeq = res.noteChangeSeq,
+            heads = res.heads.map { NoteHead(it.noteId, it.latestSeq) },
         )
     }
 

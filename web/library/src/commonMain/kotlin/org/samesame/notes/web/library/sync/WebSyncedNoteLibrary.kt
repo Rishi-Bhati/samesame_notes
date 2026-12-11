@@ -1,6 +1,7 @@
 package org.samesame.notes.web.library.sync
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,6 +29,7 @@ class WebSyncedNoteLibrary(
     private val _catalog = MutableStateFlow(LibraryCatalog())
     override val catalog: StateFlow<LibraryCatalog> = _catalog.asStateFlow()
     override val persistence: StateFlow<StoragePersistence> = local.persistence
+    override val noteChanges: Flow<String> = syncStore.noteChanges
 
     /** PDF text of synced notes, kept in memory only: a revoked browser must not keep any of it on disk. */
     private val syncedTexts = mutableMapOf<String, String>()

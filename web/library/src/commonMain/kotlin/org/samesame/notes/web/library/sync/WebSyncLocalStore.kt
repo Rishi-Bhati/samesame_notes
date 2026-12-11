@@ -1,6 +1,9 @@
 package org.samesame.notes.web.library.sync
 
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -132,6 +135,19 @@ class WebSyncLocalStore(private val store: BlobStore) : LocalNoteStore {
     private val _syncedEntries = MutableStateFlow<List<CatalogEntry>>(emptyList())
     val syncedEntries: StateFlow<List<CatalogEntry>> = _syncedEntries
 
+    private val _noteChanges = MutableSharedFlow<String>(extraBufferCapacity = 64)
+
+    /**
+     * SYNC-LIVE: emits a synced note's id whenever its content changed here (remote records merged or a media file
+     * arrived), so an open note re-reads itself and the controller fetches new media, without a reload.
+     */
+    val noteChanges: SharedFlow<String> = _noteChanges.asSharedFlow()
+
+    /** Reports that [noteId]'s content changed outside [saveNoteRecords] (its media arrived). */
+    fun notifyNoteChanged(noteId: String) {
+        if (!wiped) _noteChanges.tryEmit(noteId)
+    }
+
     suspend fun loadFromDisk() = mutex.withLock {
         if (wiped) return@withLock
         val raw = store.read(SYNC_CATALOG_KEY) ?: run {
@@ -193,6 +209,7 @@ class WebSyncLocalStore(private val store: BlobStore) : LocalNoteStore {
             )
             publishLocked()
         }
+        _noteChanges.tryEmit(noteId)
     }
 
     override suspend fun deleteNoteRecords(noteId: String) = mutex.withLock {
@@ -233,10 +250,12 @@ class WebSyncLocalStore(private val store: BlobStore) : LocalNoteStore {
         store.write(blobKey(blobId), plaintext)
     }
 
-    suspend fun missingMediaBlobs(): List<Pair<String, String>> = mutex.withLock {
+    /** Media blobs the synced notes refer to but this browser does not hold yet; only of [noteIds] when given. */
+    suspend fun missingMediaBlobs(noteIds: Set<String>? = null): List<Pair<String, String>> = mutex.withLock {
         val missing = ArrayList<Pair<String, String>>()
         for (entry in syncCatalogMap.values) {
             if (entry.deleted || entry.locked) continue
+            if (noteIds != null && entry.recordId !in noteIds) continue
             val records = readRecordsLocked(entry.recordId) ?: continue
             for ((k, opaque) in records.opaque) {
                 if (!k.startsWith(MEDIA_PREFIX)) continue

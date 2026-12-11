@@ -299,6 +299,21 @@ data class CatalogPullResponse(
 )
 
 @Serializable
+data class NoteHead(
+    val noteId: String,
+    val latestSeq: Long
+)
+
+@Serializable
+data class NoteHeadsResponse(
+    val cursor: Long,
+    val nextCursor: Long,
+    val hasMore: Boolean,
+    val noteChangeSeq: Long,
+    val heads: List<NoteHead>
+)
+
+@Serializable
 data class NoteUpdatePushRequest(
     val updateId: String,
     val expectedBaseSeq: Long? = null,
@@ -422,6 +437,19 @@ data class VaultClientCatalogPull(
 )
 
 @Serializable
+data class VaultClientNoteHeads(
+    val type: String = "note_heads",
+    val reqId: String,
+    val cursor: Long? = null,
+    val limit: Long? = null
+)
+
+@Serializable
+data class VaultClientHeartbeat(
+    val type: String = "hb"
+)
+
+@Serializable
 data class VaultClientNotePush(
     val type: String = "note_push",
     val reqId: String,
@@ -446,6 +474,11 @@ data class VaultServerPong(
     val type: String = "pong",
     val ts: Long,
     val serverTime: Long
+)
+
+@Serializable
+data class VaultServerHeartbeatAck(
+    val type: String = "hb_ack"
 )
 
 @Serializable
@@ -491,6 +524,17 @@ data class VaultCatalogPullRes(
     val hasMore: Boolean,
     val vaultSeq: Long,
     val records: List<CatalogRecordEnvelope>
+)
+
+@Serializable
+data class VaultNoteHeadsRes(
+    val type: String = "note_heads_res",
+    val reqId: String,
+    val cursor: Long,
+    val nextCursor: Long,
+    val hasMore: Boolean,
+    val noteChangeSeq: Long,
+    val heads: List<NoteHead>
 )
 
 @Serializable

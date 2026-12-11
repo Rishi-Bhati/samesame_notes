@@ -137,6 +137,24 @@ private fun jsAddZoomWheel(cb: (Double) -> Unit): JsAny = js(
 private fun jsRemoveZoomWheel(handler: JsAny): Unit =
     js("window.removeEventListener('wheel', handler, { capture: true })")
 
+/**
+ * Calls [onBack] when the browser reports the network is back (`online`) or the tab becomes visible again. Returns
+ * the unsubscribe function.
+ */
+fun subscribeConnectivityEvents(onBack: () -> Unit): () -> Unit {
+    val onVisibility = { if (jsDocumentVisible()) onBack() }
+    jsAddEventListener("online", onBack)
+    jsAddDocumentListener("visibilitychange", onVisibility)
+    return {
+        jsRemoveEventListener("online", onBack)
+        jsRemoveDocumentListener("visibilitychange", onVisibility)
+    }
+}
+
+private fun jsDocumentVisible(): Boolean = js("document.visibilityState === 'visible'")
+private fun jsAddDocumentListener(name: String, cb: () -> Unit): Unit = js("document.addEventListener(name, cb)")
+private fun jsRemoveDocumentListener(name: String, cb: () -> Unit): Unit = js("document.removeEventListener(name, cb)")
+
 private fun jsAddEventListener(name: String, cb: () -> Unit): Unit = js("window.addEventListener(name, cb)")
 private fun jsRemoveEventListener(name: String, cb: () -> Unit): Unit = js("window.removeEventListener(name, cb)")
 

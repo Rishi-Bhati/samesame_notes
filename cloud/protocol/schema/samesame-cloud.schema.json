@@ -390,6 +390,28 @@
         }
       }
     },
+    "NoteHead": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["noteId", "latestSeq"],
+      "properties": {
+        "noteId": { "type": "string" },
+        "latestSeq": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "NoteHeadsResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Notes whose latest update seq changed after `cursor` (the vault's note change feed). Clients pull only those notes.",
+      "required": ["cursor", "nextCursor", "hasMore", "noteChangeSeq", "heads"],
+      "properties": {
+        "cursor": { "type": "integer", "minimum": 0 },
+        "nextCursor": { "type": "integer", "minimum": 0 },
+        "hasMore": { "type": "boolean" },
+        "noteChangeSeq": { "type": "integer", "minimum": 0 },
+        "heads": { "type": "array", "items": { "$ref": "#/$defs/NoteHead" } }
+      }
+    },
     "NoteUpdatePushRequest": {
       "type": "object",
       "additionalProperties": false,
@@ -564,6 +586,26 @@
         "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
       }
     },
+    "VaultClientNoteHeads": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reqId"],
+      "properties": {
+        "type": { "const": "note_heads" },
+        "reqId": { "type": "string" },
+        "cursor": { "type": "integer", "minimum": 0 },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
+      }
+    },
+    "VaultClientHeartbeat": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Liveness frame, sent as the exact text {\"type\":\"hb\"}. The runtime auto-responds {\"type\":\"hb_ack\"} without waking the Durable Object.",
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "hb" }
+      }
+    },
     "VaultClientNotePush": {
       "type": "object",
       "additionalProperties": false,
@@ -598,6 +640,14 @@
         "type": { "const": "pong" },
         "ts": { "type": "integer" },
         "serverTime": { "type": "integer" }
+      }
+    },
+    "VaultServerHeartbeatAck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "hb_ack" }
       }
     },
     "VaultNoteChangedEvent": {
@@ -664,6 +714,20 @@
           "type": "array",
           "items": { "$ref": "#/$defs/CatalogRecordEnvelope" }
         }
+      }
+    },
+    "VaultNoteHeadsRes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reqId", "cursor", "nextCursor", "hasMore", "noteChangeSeq", "heads"],
+      "properties": {
+        "type": { "const": "note_heads_res" },
+        "reqId": { "type": "string" },
+        "cursor": { "type": "integer", "minimum": 0 },
+        "nextCursor": { "type": "integer", "minimum": 0 },
+        "hasMore": { "type": "boolean" },
+        "noteChangeSeq": { "type": "integer", "minimum": 0 },
+        "heads": { "type": "array", "items": { "$ref": "#/$defs/NoteHead" } }
       }
     },
     "VaultNotePushAck": {

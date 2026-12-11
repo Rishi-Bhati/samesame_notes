@@ -7,6 +7,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.samesame.notes.sync.api.AuthSession
 import org.samesame.notes.sync.api.SyncStatus
@@ -46,6 +47,7 @@ internal class WebSyncController(
     private var engine: DefaultSyncEngine? = null
     private var engineKeys: RevocableKeyStore? = null
     private var statusJob: Job? = null
+    private var mediaJob: Job? = null
     private var wipeJob: Job? = null
 
     private val _connected = MutableStateFlow(false)
@@ -149,6 +151,8 @@ internal class WebSyncController(
         return scope.launch {
             statusJob?.cancel()
             statusJob = null
+            mediaJob?.cancel()
+            mediaJob = null
             val eng = engine
             val keys = engineKeys
             engine = null
@@ -169,8 +173,20 @@ internal class WebSyncController(
     private fun isRevokedError(err: Throwable): Boolean =
         err is SyncTransportException && (err.errorCode == "DEVICE_REVOKED" || err.httpStatus == 403)
 
+    /**
+     * SYNC-LIVE: the network came back or the tab became visible again (the socket may have died while the laptop
+     * slept): reconnect now, catch up, fetch media that is still missing.
+     */
+    suspend fun onNetworkAvailable() {
+        val eng = engine ?: return
+        if (_revoked.value) return
+        runCatching { eng.onNetworkAvailable() }
+        if (engine === eng) downloadMissingBlobs(eng)
+    }
+
     private suspend fun attachAndSync(session: AuthSession) {
         statusJob?.cancel()
+        mediaJob?.cancel()
         engineKeys?.revoke()
         engine?.stop()
         syncStore.unseal()
@@ -205,6 +221,19 @@ internal class WebSyncController(
                 }
             }
         }
+        // SYNC-LIVE: notes changed by live events may refer to media this browser does not have yet; fetch it right away
+        // (in batches) and let the open note re-read itself once it is here.
+        mediaJob = scope.launch {
+            val pending = LinkedHashSet<String>()
+            syncStore.noteChanges.collect { id ->
+                pending += id
+                delay(MEDIA_BATCH_MS)
+                if (pending.isEmpty() || engine !== eng) return@collect
+                val ids = LinkedHashSet(pending)
+                pending.clear()
+                downloadMissingBlobs(eng, ids)
+            }
+        }
         runCatching {
             eng.start()
             eng.syncNow()
@@ -222,10 +251,12 @@ internal class WebSyncController(
         }
     }
 
-    private suspend fun downloadMissingBlobs(eng: DefaultSyncEngine) {
-        for ((noteId, blobId) in syncStore.missingMediaBlobs()) {
-            runCatching { eng.downloadBlob(noteId, blobId) }
+    private suspend fun downloadMissingBlobs(eng: DefaultSyncEngine, noteIds: Set<String>? = null) {
+        val arrived = LinkedHashSet<String>()
+        for ((noteId, blobId) in syncStore.missingMediaBlobs(noteIds)) {
+            if (runCatching { eng.downloadBlob(noteId, blobId) }.isSuccess) arrived += noteId
         }
+        for (id in arrived) syncStore.notifyNoteChanged(id)
     }
 
     private fun formatStatus(status: SyncStatus): String = when (status) {
@@ -239,5 +270,6 @@ internal class WebSyncController(
 
     companion object {
         const val REVOKED_MESSAGE = "This browser was removed from your notes"
+        private const val MEDIA_BATCH_MS = 300L
     }
 }

@@ -74,6 +74,17 @@ interface SyncEngine {
     suspend fun pullAll()
 
     /**
+     * Turns the live channel on or off while sync stays on (SYNC-LIVE). Live: the push socket is open, remote changes
+     * arrive within about a second, a fallback poll runs while the socket is down, and every reconnect catches up.
+     * Not live (Android app in the background): the socket is closed to save battery and the platform's scheduled runs
+     * call [syncNow]. Turning it on catches up at once.
+     */
+    suspend fun setLive(live: Boolean) {}
+
+    /** The network came back: reconnect the live channel now instead of after its back-off, and catch up. */
+    suspend fun onNetworkAvailable() {}
+
+    /**
      * Rotates the vault key for [vaultEpoch] (the epoch after a device removal; 0 = the session's epoch), keeping the
      * previous key read-only in [KeyStore] and re-wrapping all note keys (K4). Only one rotation per epoch wins on the
      * server (SEC-3); a device that loses adopts the winner's key. Returns the active key afterwards, or null.

@@ -243,6 +243,19 @@ export interface CatalogPullResponse {
   records: CatalogRecordEnvelope[];
 }
 
+export interface NoteHead {
+  noteId: string;
+  latestSeq: number;
+}
+
+export interface NoteHeadsResponse {
+  cursor: number;
+  nextCursor: number;
+  hasMore: boolean;
+  noteChangeSeq: number;
+  heads: NoteHead[];
+}
+
 export interface NoteUpdatePushRequest {
   updateId: string;
   expectedBaseSeq?: number;
@@ -352,6 +365,17 @@ export interface VaultClientCatalogPull {
   limit?: number;
 }
 
+export interface VaultClientNoteHeads {
+  type: "note_heads";
+  reqId: string;
+  cursor?: number;
+  limit?: number;
+}
+
+export interface VaultClientHeartbeat {
+  type: "hb";
+}
+
 export interface VaultClientNotePush {
   type: "note_push";
   reqId: string;
@@ -374,6 +398,10 @@ export interface VaultServerPong {
   type: "pong";
   ts: number;
   serverTime: number;
+}
+
+export interface VaultServerHeartbeatAck {
+  type: "hb_ack";
 }
 
 export interface VaultNoteChangedEvent {
@@ -414,6 +442,16 @@ export interface VaultCatalogPullRes {
   hasMore: boolean;
   vaultSeq: number;
   records: CatalogRecordEnvelope[];
+}
+
+export interface VaultNoteHeadsRes {
+  type: "note_heads_res";
+  reqId: string;
+  cursor: number;
+  nextCursor: number;
+  hasMore: boolean;
+  noteChangeSeq: number;
+  heads: NoteHead[];
 }
 
 export interface VaultNotePushAck {
@@ -526,7 +564,9 @@ export type VaultClientMessage =
   | VaultClientCatalogPush
   | VaultClientCatalogPull
   | VaultClientNotePush
-  | VaultClientNotePull;
+  | VaultClientNotePull
+  | VaultClientNoteHeads
+  | VaultClientHeartbeat;
 export type VaultServerMessage =
   | VaultServerPong
   | VaultNoteChangedEvent
@@ -536,6 +576,8 @@ export type VaultServerMessage =
   | VaultCatalogPullRes
   | VaultNotePushAck
   | VaultNotePullRes
+  | VaultNoteHeadsRes
+  | VaultServerHeartbeatAck
   | VaultServerError;
 
 export type RoomClientMessage =

@@ -101,6 +101,12 @@ fun App() {
         onDispose { unsubscribe() }
     }
 
+    // SYNC-LIVE: network back or tab visible again (the socket may have died while the laptop slept): catch up now.
+    DisposableEffect(syncController) {
+        val unsubscribe = subscribeConnectivityEvents { scope.launch { syncController.onNetworkAvailable() } }
+        onDispose { unsubscribe() }
+    }
+
     LaunchedEffect(Unit) {
         // A revocation survives the reload (localStorage flag): show the banner and the "Pair again" action
         // instead of silently falling back to the generic "Not paired" state. Runs before the library loads so

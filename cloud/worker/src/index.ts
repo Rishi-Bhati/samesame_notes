@@ -463,6 +463,16 @@ export default {
         minClientVersion
       );
     }
+    if (method === "GET" && path === "/api/vault/note-heads") {
+      const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
+      return withVersionHeaders(
+        await forwardToDO(getVaultStub(env, resolvedAccountId), request, "/internal/note-heads", {
+          "X-Account-Id": resolvedAccountId,
+        }),
+        serverVersion,
+        minClientVersion
+      );
+    }
     if (method === "GET" && path === "/api/vault/stats") {
       const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
       return withVersionHeaders(
