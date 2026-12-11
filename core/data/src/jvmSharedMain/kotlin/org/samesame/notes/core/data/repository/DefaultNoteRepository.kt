@@ -1217,12 +1217,43 @@ internal fun toFtsQuery(query: String): String = query
 
 /** Orders notes by [SortOrder]; favourites go first when [SortOrder.favoritesFirst] is set. */
 internal fun SortOrder.comparator(): Comparator<Note> {
+    val descending = direction == SortDirection.Descending
+    fun directed(c: Comparator<Note>) = if (descending) c.reversed() else c
     val byField: Comparator<Note> = when (field) {
-        SortField.Title -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.title }
-        SortField.DateCreated -> compareBy { it.createdAt }
-        SortField.DateModified -> compareBy { it.modifiedAt }
-        SortField.LastOpened -> compareBy { it.lastOpenedAt }
+        // As the reference sorts by title: titled notes first in both directions (numbers by value), then the untitled
+        // ones, whose date-based captions are not titles, newest first.
+        SortField.Title -> compareByDescending<Note> { it.title.isNotEmpty() }
+            .then(directed(Comparator { a, b -> naturalCompare(a.title, b.title) }))
+            .thenByDescending { it.modifiedAt }
+        SortField.DateCreated -> directed(compareBy { it.createdAt })
+        SortField.DateModified -> directed(compareBy { it.modifiedAt })
+        SortField.LastOpened -> directed(compareBy { it.lastOpenedAt })
     }
-    val directed = if (direction == SortDirection.Descending) byField.reversed() else byField
-    return if (favoritesFirst) compareByDescending<Note> { it.isFavorite }.then(directed) else directed
+    return if (favoritesFirst) compareByDescending<Note> { it.isFavorite }.then(byField) else byField
+}
+
+/** Case-insensitive order in which runs of digits compare by their value ("Note 2" before "Note 10"). */
+internal fun naturalCompare(a: String, b: String): Int {
+    var i = 0
+    var j = 0
+    while (i < a.length && j < b.length) {
+        if (a[i].isDigit() && b[j].isDigit()) {
+            var ei = i
+            while (ei < a.length && a[ei].isDigit()) ei++
+            var ej = j
+            while (ej < b.length && b[ej].isDigit()) ej++
+            val x = a.substring(i, ei).trimStart('0')
+            val y = b.substring(j, ej).trimStart('0')
+            val c = if (x.length != y.length) x.length - y.length else x.compareTo(y)
+            if (c != 0) return c
+            i = ei
+            j = ej
+        } else {
+            val c = a[i].uppercaseChar().lowercaseChar().compareTo(b[j].uppercaseChar().lowercaseChar())
+            if (c != 0) return c
+            i++
+            j++
+        }
+    }
+    return (a.length - i) - (b.length - j)
 }

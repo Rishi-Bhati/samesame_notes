@@ -34,6 +34,19 @@ class SortOrderTest {
     }
 
     @Test
+    fun `title sort keeps titled notes first and untitled ones newest first in both directions`() {
+        val notes = arrayOf(note("old", "", modified = 1), note("b", "Beta"), note("new", "", modified = 5), note("a", "alpha"))
+        assertThat(ids(SortOrder(SortField.Title, SortDirection.Ascending), *notes)).containsExactly("a", "b", "new", "old").inOrder()
+        assertThat(ids(SortOrder(SortField.Title, SortDirection.Descending), *notes)).containsExactly("b", "a", "new", "old").inOrder()
+    }
+
+    @Test
+    fun `title sort compares numbers by value`() {
+        val order = SortOrder(SortField.Title, SortDirection.Ascending)
+        assertThat(ids(order, note("10", "Note 10"), note("2", "note 2"), note("1", "Note"))).containsExactly("1", "2", "10").inOrder()
+    }
+
+    @Test
     fun `pinned favourites come first regardless of direction`() {
         val order = SortOrder(SortField.DateModified, SortDirection.Ascending, favoritesFirst = true)
         assertThat(ids(order, note("a", modified = 1), note("b", modified = 2, fav = true), note("c", modified = 0)))
