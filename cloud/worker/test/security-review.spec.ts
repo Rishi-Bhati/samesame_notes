@@ -37,6 +37,17 @@ async function resetBootstrapGuard(): Promise<void> {
   });
 }
 
+async function ageRefreshRotation(accountId: string, deviceId: string, ms: number): Promise<void> {
+  const ns = (env as unknown as Env).VAULT_DO;
+  await runInDurableObject(ns.get(ns.idFromName(accountId)), (_instance, state) => {
+    state.storage.sql.exec(
+      "UPDATE devices SET refresh_rotated_at = refresh_rotated_at - ? WHERE device_id = ?",
+      ms,
+      deviceId
+    );
+  });
+}
+
 async function bootstrap(
   accountId: string,
   options?: { resetGuard?: boolean; recoveryVerifier?: string }
@@ -266,7 +277,9 @@ describe("SEC-1 isolation between accounts (assurance)", () => {
       headers: { "Content-Type": "application/json", "X-Account-Id": acct },
       body: JSON.stringify({ refreshToken: a.refreshToken }),
     });
-    expect(r2.status).toBe(401);
+    // SEC-4: inside the race grace window the old token is refused (409) without issuing anything.
+    expect(r2.status).toBe(409);
+    expect((await r2.json()) as Record<string, unknown>).not.toHaveProperty("refreshToken");
   });
 
   it("CORS never allows credentials (bearer tokens only, no cookies)", async () => {
@@ -582,7 +595,10 @@ describe("SEC-2 fixed findings (previously open in SEC-1)", () => {
       });
     const first = await refresh(a.refreshToken);
     const rotated = (await first.json()) as { refreshToken: string };
-    expect((await refresh(a.refreshToken)).status).toBe(401); // stolen copy replayed
+    // SEC-4: a replay within the grace window is a concurrent refresh: refused with nothing issued.
+    expect((await refresh(a.refreshToken)).status).toBe(409);
+    await ageRefreshRotation(acct, a.deviceId, 5 * 60_000);
+    expect((await refresh(a.refreshToken)).status).toBe(401); // stolen copy replayed later
     expect((await refresh(rotated.refreshToken)).status).toBe(401); // whole chain should now be dead
   });
 
