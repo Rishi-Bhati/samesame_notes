@@ -27,6 +27,21 @@ class BrowserIndexedDbKeyStoreWipeTest {
 
         override suspend fun deleteDatabase(dbName: String) {
             deletedDatabases += dbName
+            records.clear()
+        }
+
+        /** Stands in for the wrapped IndexedDB records (the real ones are AES-GCM ciphertext). */
+        val records = LinkedHashMap<String, Pair<String, ByteArray>>()
+
+        override suspend fun putWrappedSecret(dbName: String, recordKey: String, secret: ByteArray, aadLabel: String) {
+            records[recordKey] = aadLabel to secret.copyOf()
+        }
+
+        override suspend fun getWrappedSecret(dbName: String, recordKey: String, aadLabel: String): ByteArray? =
+            records[recordKey]?.takeIf { it.first == aadLabel }?.second?.copyOf()
+
+        override suspend fun deleteRecord(dbName: String, recordKey: String) {
+            records.remove(recordKey)
         }
     }
 
@@ -83,5 +98,52 @@ class BrowserIndexedDbKeyStoreWipeTest {
         keyStore.wipe()
         assertNull(keyStore.loadVaultKey())
         assertNull(keyStore.loadSession())
+    }
+
+    /** SEC-3 K4c: retired vault keys survive a reload of a remembered browser. */
+    @Test
+    fun retiredKeysSurviveAReloadAndAreWipedOnRevoke() = runTest {
+        val idb = FakeIndexedDb()
+        val first = BrowserIndexedDbKeyStore(rememberBrowser = true, dbName = "samesame-sync-keys", indexedDb = idb)
+        val k0 = ByteArray(32) { 1 }
+        val k1 = ByteArray(32) { 2 }
+        first.addRetiredVaultKey(k0)
+        first.addRetiredVaultKey(k1)
+        first.addRetiredVaultKey(k0) // duplicate is ignored
+
+        val reloaded = BrowserIndexedDbKeyStore(rememberBrowser = true, dbName = "samesame-sync-keys", indexedDb = idb)
+        val keys = reloaded.loadRetiredVaultKeys()
+        assertEquals(2, keys.size)
+        assertTrue(keys[0].contentEquals(k0))
+        assertTrue(keys[1].contentEquals(k1))
+
+        reloaded.wipe()
+        val afterWipe = BrowserIndexedDbKeyStore(rememberBrowser = true, dbName = "samesame-sync-keys", indexedDb = idb)
+        assertTrue(afterWipe.loadRetiredVaultKeys().isEmpty())
+    }
+
+    @Test
+    fun unpairClearsPersistedRetiredKeys() = runTest {
+        val idb = FakeIndexedDb()
+        val store = BrowserIndexedDbKeyStore(rememberBrowser = true, dbName = "samesame-sync-keys", indexedDb = idb)
+        store.addRetiredVaultKey(ByteArray(32) { 7 })
+        store.clearRetiredVaultKeys()
+        assertTrue(idb.records.isEmpty())
+        val reloaded = BrowserIndexedDbKeyStore(rememberBrowser = true, dbName = "samesame-sync-keys", indexedDb = idb)
+        assertTrue(reloaded.loadRetiredVaultKeys().isEmpty())
+    }
+
+    @Test
+    fun aBrowserThatIsNotRememberedKeepsRetiredKeysInMemoryOnly() = runTest {
+        val idb = FakeIndexedDb()
+        val store = BrowserIndexedDbKeyStore(rememberBrowser = false, dbName = "samesame-sync-keys", indexedDb = idb)
+        store.addRetiredVaultKey(ByteArray(32) { 9 })
+        assertEquals(1, store.loadRetiredVaultKeys().size)
+        assertTrue(idb.records.isEmpty())
+        // Turning "remember" on later persists them; turning it off again deletes them.
+        store.setRememberBrowser(true)
+        assertEquals(1, idb.records.size)
+        store.setRememberBrowser(false)
+        assertTrue(idb.records.isEmpty())
     }
 }

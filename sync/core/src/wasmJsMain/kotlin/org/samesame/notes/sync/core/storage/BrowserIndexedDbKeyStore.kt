@@ -23,6 +23,10 @@ private const val WRAPPING_KEY_ID = "vault-wrap-v1"
 private const val VAULT_RECORD_KEY = "vault-key-wrapped"
 private const val SESSION_RECORD_KEY = "auth-session"
 private const val NOTE_KEYS_RECORD_KEY = "wrapped-note-keys"
+private const val RETIRED_KEYS_RECORD_KEY = "retired-vault-keys-wrapped"
+private const val VAULT_KEY_AAD = "samesame-browser-vault-v1"
+private const val RETIRED_KEYS_AAD = "samesame-browser-retired-v1"
+private const val VAULT_KEY_BYTES = 32
 
 private fun jsHasIndexedDb(): Boolean = js("typeof globalThis.indexedDB !== 'undefined'")
 
@@ -87,7 +91,7 @@ private fun jsIdbDelete(dbName: String, storeName: String, key: String): Promise
   })
 """)
 
-private fun jsWrapAndStoreVaultKey(dbName: String, wrapKeyId: String, vaultRecordKey: String, vaultKeyBytes: JsAny): Promise<JsAny?> = js("""
+private fun jsWrapAndStoreVaultKey(dbName: String, wrapKeyId: String, vaultRecordKey: String, vaultKeyBytes: JsAny, aadLabel: String): Promise<JsAny?> = js("""
   (async () => {
     const openDb = () => new Promise((resolve, reject) => {
       const req = globalThis.indexedDB.open(dbName, 1);
@@ -123,7 +127,7 @@ private fun jsWrapAndStoreVaultKey(dbName: String, wrapKeyId: String, vaultRecor
       }
       const iv = new Uint8Array(12);
       globalThis.crypto.getRandomValues(iv);
-      const aad = new TextEncoder().encode("samesame-browser-vault-v1");
+      const aad = new TextEncoder().encode(aadLabel);
       const ct = new Uint8Array(await globalThis.crypto.subtle.encrypt(
         { name: "AES-GCM", iv, additionalData: aad },
         wrapKey,
@@ -142,7 +146,7 @@ private fun jsWrapAndStoreVaultKey(dbName: String, wrapKeyId: String, vaultRecor
   })()
 """)
 
-private fun jsLoadAndUnwrapVaultKey(dbName: String, wrapKeyId: String, vaultRecordKey: String): Promise<JsAny?> = js("""
+private fun jsLoadAndUnwrapVaultKey(dbName: String, wrapKeyId: String, vaultRecordKey: String, aadLabel: String): Promise<JsAny?> = js("""
   (async () => {
     const openDb = () => new Promise((resolve, reject) => {
       const req = globalThis.indexedDB.open(dbName, 1);
@@ -170,7 +174,7 @@ private fun jsLoadAndUnwrapVaultKey(dbName: String, wrapKeyId: String, vaultReco
         r.onerror = () => reject(r.error);
       });
       if (!rec || !rec.iv || !rec.ct) return null;
-      const aad = new TextEncoder().encode("samesame-browser-vault-v1");
+      const aad = new TextEncoder().encode(aadLabel);
       const plain = await globalThis.crypto.subtle.decrypt(
         { name: "AES-GCM", iv: new Uint8Array(rec.iv), additionalData: aad },
         wrapKey,
@@ -226,6 +230,18 @@ interface BrowserKeyStoreIndexedDb {
 
     /** Deletes the whole `dbName` database, including all of its object stores. */
     suspend fun deleteDatabase(dbName: String)
+
+    /**
+     * Stores [secret] under [recordKey], encrypted (AES-256-GCM, AAD [aadLabel]) with the same non-extractable
+     * wrapping key that protects the vault key (SEC-3 K4c).
+     */
+    suspend fun putWrappedSecret(dbName: String, recordKey: String, secret: ByteArray, aadLabel: String)
+
+    /** Reads back a secret written by [putWrappedSecret]; null when missing or no longer decryptable. */
+    suspend fun getWrappedSecret(dbName: String, recordKey: String, aadLabel: String): ByteArray?
+
+    /** Deletes one record of the `kv` store. */
+    suspend fun deleteRecord(dbName: String, recordKey: String)
 }
 
 /** Real IndexedDB implementation; a no-op when the context has no IndexedDB (Node.js tests). */
@@ -238,6 +254,23 @@ object JsBrowserKeyStoreIndexedDb : BrowserKeyStoreIndexedDb {
     override suspend fun deleteDatabase(dbName: String) {
         if (!jsHasIndexedDb()) return
         jsIdbDeleteDatabase(dbName).await<JsAny?>()
+    }
+
+    override suspend fun putWrappedSecret(dbName: String, recordKey: String, secret: ByteArray, aadLabel: String) {
+        if (!jsHasIndexedDb()) return
+        jsWrapAndStoreVaultKey(dbName, WRAPPING_KEY_ID, recordKey, secret.toJsUint8Array(), aadLabel).await<JsAny?>()
+    }
+
+    override suspend fun getWrappedSecret(dbName: String, recordKey: String, aadLabel: String): ByteArray? {
+        if (!jsHasIndexedDb()) return null
+        return runCatching {
+            jsLoadAndUnwrapVaultKey(dbName, WRAPPING_KEY_ID, recordKey, aadLabel).await<JsAny?>()?.toKotlinByteArray()
+        }.getOrNull()
+    }
+
+    override suspend fun deleteRecord(dbName: String, recordKey: String) {
+        if (!jsHasIndexedDb()) return
+        jsIdbDelete(dbName, KV_STORE, recordKey).await<JsAny?>()
     }
 }
 
@@ -275,6 +308,7 @@ class BrowserIndexedDbKeyStore(
             memoryVaultKey?.let { persistVaultKey(it) }
             memorySession?.let { persistSession(it) }
             if (memoryWrappedNoteKeys.isNotEmpty()) persistNoteKeys()
+            if (memoryRetiredVaultKeys.isNotEmpty()) persistRetiredKeys()
         }
     }
 
@@ -282,7 +316,7 @@ class BrowserIndexedDbKeyStore(
         memoryVaultKey?.let { return it.copyOf() }
         if (!rememberBrowser || !jsHasIndexedDb()) return null
         val loaded = runCatching {
-            jsLoadAndUnwrapVaultKey(dbName, WRAPPING_KEY_ID, VAULT_RECORD_KEY).await<JsAny?>()?.toKotlinByteArray()
+            jsLoadAndUnwrapVaultKey(dbName, WRAPPING_KEY_ID, VAULT_RECORD_KEY, VAULT_KEY_AAD).await<JsAny?>()?.toKotlinByteArray()
         }.getOrNull() ?: return null
         memoryVaultKey = loaded.copyOf()
         return loaded
@@ -305,16 +339,55 @@ class BrowserIndexedDbKeyStore(
         }
     }
 
-    override suspend fun loadRetiredVaultKeys(): List<ByteArray> = memoryRetiredVaultKeys.map { it.copyOf() }
+    /*
+     * SEC-3 K4c: retired (read-only) vault keys survive a reload like the active key: when the browser is remembered
+     * they are stored as one record, encrypted with the same non-extractable wrapping key. Revoke/unpair wipe them.
+     */
+    private var retiredKeysHydrated = false
+
+    private suspend fun ensureRetiredKeysLoaded() {
+        if (retiredKeysHydrated) return
+        retiredKeysHydrated = true
+        if (!rememberBrowser) return
+        val blob = runCatching { indexedDb.getWrappedSecret(dbName, RETIRED_KEYS_RECORD_KEY, RETIRED_KEYS_AAD) }
+            .getOrNull() ?: return
+        if (blob.size % VAULT_KEY_BYTES != 0) return
+        for (i in 0 until blob.size / VAULT_KEY_BYTES) {
+            val key = blob.copyOfRange(i * VAULT_KEY_BYTES, (i + 1) * VAULT_KEY_BYTES)
+            if (memoryRetiredVaultKeys.none { it.contentEquals(key) }) memoryRetiredVaultKeys.add(key)
+        }
+    }
+
+    private suspend fun persistRetiredKeys() {
+        if (memoryRetiredVaultKeys.isEmpty()) {
+            runCatching { indexedDb.deleteRecord(dbName, RETIRED_KEYS_RECORD_KEY) }
+            return
+        }
+        val blob = ByteArray(memoryRetiredVaultKeys.size * VAULT_KEY_BYTES)
+        memoryRetiredVaultKeys.forEachIndexed { i, key -> key.copyInto(blob, i * VAULT_KEY_BYTES) }
+        indexedDb.putWrappedSecret(dbName, RETIRED_KEYS_RECORD_KEY, blob, RETIRED_KEYS_AAD)
+        blob.fill(0)
+    }
+
+    override suspend fun loadRetiredVaultKeys(): List<ByteArray> {
+        ensureRetiredKeysLoaded()
+        return memoryRetiredVaultKeys.map { it.copyOf() }
+    }
 
     override suspend fun addRetiredVaultKey(key: ByteArray) {
+        require(key.size == VAULT_KEY_BYTES) { "Vault key must be $VAULT_KEY_BYTES bytes" }
+        ensureRetiredKeysLoaded()
         if (memoryRetiredVaultKeys.none { it.contentEquals(key) }) {
             memoryRetiredVaultKeys.add(key.copyOf())
+            if (rememberBrowser) persistRetiredKeys()
         }
     }
 
     override suspend fun clearRetiredVaultKeys() {
+        memoryRetiredVaultKeys.forEach { it.fill(0) }
         memoryRetiredVaultKeys.clear()
+        retiredKeysHydrated = true
+        runCatching { indexedDb.deleteRecord(dbName, RETIRED_KEYS_RECORD_KEY) }
     }
 
     override suspend fun loadSession(): AuthSession? {
@@ -392,7 +465,9 @@ class BrowserIndexedDbKeyStore(
      */
     suspend fun wipe() {
         memoryVaultKey = null
+        memoryRetiredVaultKeys.forEach { it.fill(0) }
         memoryRetiredVaultKeys.clear()
+        retiredKeysHydrated = true
         memorySession = null
         memoryWrappedNoteKeys.clear()
         // Do not hydrate note keys again from a database that is about to be deleted
@@ -405,7 +480,7 @@ class BrowserIndexedDbKeyStore(
 
     private suspend fun persistVaultKey(key: ByteArray) {
         if (!jsHasIndexedDb()) return
-        jsWrapAndStoreVaultKey(dbName, WRAPPING_KEY_ID, VAULT_RECORD_KEY, key.toJsUint8Array()).await<JsAny?>()
+        jsWrapAndStoreVaultKey(dbName, WRAPPING_KEY_ID, VAULT_RECORD_KEY, key.toJsUint8Array(), VAULT_KEY_AAD).await<JsAny?>()
     }
 
     private suspend fun persistSession(session: AuthSession) {
@@ -439,6 +514,7 @@ class BrowserIndexedDbKeyStore(
     }
 
     private suspend fun clearPersistedStorage() {
+        runCatching { indexedDb.deleteRecord(dbName, RETIRED_KEYS_RECORD_KEY) }
         if (!jsHasIndexedDb()) return
         runCatching {
             jsIdbDelete(dbName, "kv", VAULT_RECORD_KEY).await<JsAny?>()

@@ -1,5 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
 import type {
+  VaultKeyRotationListResponse,
+  VaultKeyRotationPublishRequest,
+  VaultKeyRotationRecord,
+} from "./vaultKeyRotation.js";
+import type {
   AccountDeleteRequest,
   AccountDeleteResponse,
   AuthRefreshRequest,
@@ -82,6 +87,8 @@ const VALID_PLATFORMS = new Set<Platform>(["android", "desktop", "web", "jvm-tes
 // the ciphertext cap keeps one row well under the Durable Object SQLite row limit (~2 MB).
 export const MAX_CATALOG_RECORD_ID_CHARS = 256;
 export const MAX_CATALOG_NONCE_CHARS = 64;
+/** SEC-3: a sealed 32-byte key is ~100 base64url chars; leave room for small JSON wrappers. */
+export const MAX_KEY_ROTATION_FIELD_CHARS = 1024;
 export const MAX_CATALOG_HLC_CHARS = 128;
 export const MAX_CATALOG_CIPHERTEXT_CHARS = 1024 * 1024;
 
@@ -217,6 +224,18 @@ export class VaultDO extends DurableObject<Env> {
         note_id TEXT PRIMARY KEY,
         byte_size INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS vault_key_rotations (
+        epoch INTEGER PRIMARY KEY,
+        prev_epoch INTEGER NOT NULL,
+        key_id TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        nonce TEXT NOT NULL,
+        back_ciphertext TEXT NOT NULL,
+        back_nonce TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS rate_limits (
@@ -531,6 +550,12 @@ export class VaultDO extends DurableObject<Env> {
     if (method === "POST" && path === "/internal/recovery-verifier") {
       return this.handleSetRecoveryVerifier(request, auth);
     }
+    if (method === "GET" && path === "/internal/vault-key/rotations") {
+      return this.handleListKeyRotations(url);
+    }
+    if (method === "POST" && path === "/internal/vault-key/rotations") {
+      return this.handlePublishKeyRotation(request, auth);
+    }
     if (method === "POST" && path === "/internal/catalog/push") {
       return this.handleCatalogPushHttp(request, auth);
     }
@@ -674,6 +699,142 @@ export class VaultDO extends DurableObject<Env> {
       ...(usedBytes !== undefined ? { usedBytes } : {}),
       ...(maxAccountBytes !== undefined ? { maxAccountBytes } : {}),
     });
+  }
+
+  /**
+   * SEC-3 K4a/K4b: the append-only vault-key rotation chain. Every record carries the new vault key sealed with the
+   * previous key (`sealed`) and the previous key sealed with the new key (`backSealed`), all end-to-end encrypted.
+   * The server only orders them: exactly one record per epoch, and each must extend the current head
+   * (`prevEpoch` = latest stored epoch), so concurrent rotations for the same device removal cannot diverge.
+   */
+  private listKeyRotationRows(sinceEpoch: number): VaultKeyRotationRecord[] {
+    return this.sql
+      .exec<{
+        epoch: number;
+        prev_epoch: number;
+        key_id: string;
+        ciphertext: string;
+        nonce: string;
+        back_ciphertext: string;
+        back_nonce: string;
+        device_id: string;
+        created_at: number;
+      }>(
+        `SELECT epoch, prev_epoch, key_id, ciphertext, nonce, back_ciphertext, back_nonce, device_id, created_at
+         FROM vault_key_rotations WHERE epoch > ? ORDER BY epoch ASC`,
+        sinceEpoch
+      )
+      .toArray()
+      .map((r) => ({
+        epoch: r.epoch,
+        prevEpoch: r.prev_epoch,
+        keyId: r.key_id,
+        sealed: { ciphertext: r.ciphertext, nonce: r.nonce },
+        backSealed: { ciphertext: r.back_ciphertext, nonce: r.back_nonce },
+        deviceId: r.device_id,
+        createdAt: r.created_at,
+      }));
+  }
+
+  private latestKeyRotationEpoch(): number {
+    const rows = this.sql
+      .exec<{ e: number | null }>("SELECT MAX(epoch) AS e FROM vault_key_rotations")
+      .toArray();
+    return rows[0]?.e ?? 0;
+  }
+
+  private handleListKeyRotations(url: URL): Response {
+    const sinceEpoch = Math.max(0, Number(url.searchParams.get("sinceEpoch") ?? "0") || 0);
+    const resp: VaultKeyRotationListResponse = {
+      rotations: this.listKeyRotationRows(sinceEpoch),
+      latestEpoch: this.latestKeyRotationEpoch(),
+      vaultEpoch: this.getVaultEpoch(),
+    };
+    return jsonResponse(resp);
+  }
+
+  private async handlePublishKeyRotation(request: Request, auth: VerifiedDevice): Promise<Response> {
+    let body: Partial<VaultKeyRotationPublishRequest>;
+    try {
+      body = (await request.json()) as Partial<VaultKeyRotationPublishRequest>;
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+    const isInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+    const isText = (v: unknown, max: number): v is string =>
+      typeof v === "string" && v.length > 0 && v.length <= max;
+    const isSealed = (v: unknown): v is { ciphertext: string; nonce: string } =>
+      typeof v === "object" &&
+      v !== null &&
+      isText((v as { ciphertext?: unknown }).ciphertext, MAX_KEY_ROTATION_FIELD_CHARS) &&
+      isText((v as { nonce?: unknown }).nonce, 64);
+    if (
+      !isInt(body.epoch) ||
+      !isInt(body.prevEpoch) ||
+      !isText(body.keyId, 128) ||
+      !isSealed(body.sealed) ||
+      !isSealed(body.backSealed)
+    ) {
+      return errorResponse(
+        400,
+        "INVALID_REQUEST",
+        "epoch, prevEpoch, keyId, sealed {ciphertext, nonce} and backSealed {ciphertext, nonce} are required"
+      );
+    }
+    const epoch = body.epoch;
+    const prevEpoch = body.prevEpoch;
+    const keyId = body.keyId;
+    const sealed = body.sealed;
+    const backSealed = body.backSealed;
+    const now = Date.now();
+    let conflict: Response | null = null;
+    this.ctx.storage.transactionSync(() => {
+      const latest = this.latestKeyRotationEpoch();
+      const vaultEpoch = this.getVaultEpoch();
+      if (epoch > vaultEpoch) {
+        conflict = errorResponse(400, "INVALID_EPOCH", `Rotation epoch ${epoch} is ahead of vault epoch ${vaultEpoch}`);
+        return;
+      }
+      // Compare-and-set on the chain head: the first rotation for an epoch wins, every later one is rejected and its
+      // device adopts the winner's key instead.
+      if (prevEpoch !== latest || epoch <= latest) {
+        conflict = jsonResponse(
+          {
+            code: "ROTATION_CONFLICT",
+            message: `Vault key rotation head is at epoch ${latest}; fetch and adopt it before rotating`,
+            latestEpoch: latest,
+            vaultEpoch,
+          },
+          409
+        );
+        return;
+      }
+      this.sql.exec(
+        `INSERT INTO vault_key_rotations
+           (epoch, prev_epoch, key_id, ciphertext, nonce, back_ciphertext, back_nonce, device_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        epoch,
+        prevEpoch,
+        keyId,
+        sealed.ciphertext,
+        sealed.nonce,
+        backSealed.ciphertext,
+        backSealed.nonce,
+        auth.deviceId,
+        now
+      );
+    });
+    if (conflict) return conflict;
+
+    // Wake the other devices so they pull and adopt the new key quickly.
+    const event: VaultCatalogChangedEvent = {
+      type: "catalog_changed",
+      vaultSeq: this.getVaultSeq(),
+      originDeviceId: auth.deviceId,
+      serverTime: now,
+    };
+    this.fanOutToOthers(auth.deviceId, event);
+    return jsonResponse({ epoch, latestEpoch: epoch, vaultEpoch: this.getVaultEpoch() }, 201);
   }
 
   private async handleSetRecoveryVerifier(request: Request, auth: VerifiedDevice): Promise<Response> {
@@ -2247,6 +2408,7 @@ export class VaultDO extends DurableObject<Env> {
       this.sql.exec("DELETE FROM devices");
       this.sql.exec("DELETE FROM pairing_codes");
       this.sql.exec("DELETE FROM catalog_records");
+      this.sql.exec("DELETE FROM vault_key_rotations");
       this.sql.exec("DELETE FROM blob_chunks");
       this.sql.exec("DELETE FROM blob_r2_chunks");
       this.sql.exec("DELETE FROM blob_manifests");

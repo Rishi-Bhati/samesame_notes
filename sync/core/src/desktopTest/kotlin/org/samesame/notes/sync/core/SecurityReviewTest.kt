@@ -25,6 +25,9 @@ import org.samesame.notes.sync.api.SnapshotUploadResult
 import org.samesame.notes.sync.api.SyncPlatform
 import org.samesame.notes.sync.api.SyncTransport
 import org.samesame.notes.sync.api.VaultEvent
+import org.samesame.notes.sync.api.VaultKeyRotationPublishResult
+import org.samesame.notes.sync.api.VaultKeyRotationRecord
+import org.samesame.notes.sync.core.rotation.VaultKeyChain
 import org.samesame.notes.sync.core.crypto.CryptoPrimitives
 import org.samesame.notes.sync.core.crypto.Encoding
 import org.samesame.notes.sync.core.crypto.RecoveryCode
@@ -107,6 +110,21 @@ class SecurityReviewTest {
         }
 
         override suspend fun downloadBlob(blobId: String): ByteArray = blobs.getValue(blobId).copyOf()
+
+        /** The server's rotation chain (SEC-3), with the same compare-and-set as VaultDO. */
+        val rotations = mutableListOf<VaultKeyRotationRecord>()
+
+        override suspend fun listVaultKeyRotations(sinceEpoch: Long): List<VaultKeyRotationRecord> =
+            rotations.sortedBy { it.epoch } // hostile: ignores sinceEpoch
+
+        override suspend fun publishVaultKeyRotation(rotation: VaultKeyRotationRecord): VaultKeyRotationPublishResult {
+            val latest = rotations.maxOfOrNull { it.epoch } ?: 0L
+            if (rotation.prevEpoch != latest || rotation.epoch <= latest) {
+                return VaultKeyRotationPublishResult.Conflict(latest)
+            }
+            rotations += rotation
+            return VaultKeyRotationPublishResult.Accepted
+        }
     }
 
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
@@ -475,7 +493,10 @@ class SecurityReviewTest {
         }.isSuccess
         assertThat(removedCanUnwrap).isFalse()
 
-        // Remaining device C follows the rotation the way production does: by pulling the rotation record.
+        // Exactly one rotation link was published for epoch 2.
+        assertThat(server.rotations.map { it.epoch to it.prevEpoch }).containsExactly(2L to 0L)
+
+        // Remaining device C follows the rotation the way production does: by pulling the rotation chain.
         val keysC = InMemoryKeyStore().apply { saveVaultKey(oldVaultKey) }
         val localC = InMemoryLocalNoteStore()
         val stateStoreC = InMemorySyncStateStore()
@@ -484,7 +505,7 @@ class SecurityReviewTest {
         )
         engineC.pullAll()
 
-        // No manual key hand-off: the rotation record encrypted with the old catalog key carried it.
+        // No manual key hand-off: the chain link sealed with the old key carried it.
         assertThat(keysC.loadVaultKey()).isEqualTo(rotatedVaultKey)
         assertThat(keysC.loadRetiredVaultKeys().any { it.contentEquals(oldVaultKey) }).isTrue()
         assertThat(stateStoreC.load().lastRotatedEpoch).isEqualTo(2L)
@@ -493,52 +514,48 @@ class SecurityReviewTest {
         assertThat(keysC.loadWrappedNoteKey("n1")).isEqualTo(reWrappedKey)
     }
 
-    /** K4: a replayed older rotation record cannot roll a device's active vault key back. */
+    /** K4 (SEC-3): a server that hides the newest chain link (rollback) cannot move a device back to an older key. */
     @Test
-    fun k4_replayedOlderRotationRecordIsIgnored() = runTest {
-        val oldVaultKey = SyncCrypto.generateRandomKey()
-        val newerKey = SyncCrypto.generateRandomKey()
-        val oldestKey = SyncCrypto.generateRandomKey()
-
-        // The hostile server serves the newest rotation first, then replays the oldest one.
-        val newerRecord = SyncCrypto.encryptJsonString(
-            SyncCrypto.deriveCatalogKey(oldVaultKey),
-            """{"epoch":2,"vaultKey":"${Encoding.toBase64Url(newerKey)}"}""",
-            aad = SyncCrypto.aadCatalogV2(DefaultSyncEngine.VAULT_KEY_ROTATION_RECORD_ID),
-        )
-        val oldestRecord = SyncCrypto.encryptJsonString(
-            SyncCrypto.deriveCatalogKey(oldVaultKey),
-            """{"epoch":1,"vaultKey":"${Encoding.toBase64Url(oldestKey)}"}""",
-            aad = SyncCrypto.aadCatalogV2(DefaultSyncEngine.VAULT_KEY_ROTATION_RECORD_ID),
-        )
+    fun k4_serverHidingNewerRotationCannotRollTheKeyBack() = runTest {
+        val k0 = SyncCrypto.generateRandomKey()
+        val k1 = SyncCrypto.generateRandomKey()
+        val k2 = SyncCrypto.generateRandomKey()
         val server = HostileServer()
-        server.catalog += CatalogRecordRemote(
-            recordId = DefaultSyncEngine.VAULT_KEY_ROTATION_RECORD_ID,
-            seq = 1L,
-            payload = newerRecord,
-            hlc = "h",
-            deleted = false,
-            deviceId = "devB",
-            updatedAtMs = 1L,
-        )
-        server.catalog += CatalogRecordRemote(
-            recordId = DefaultSyncEngine.VAULT_KEY_ROTATION_RECORD_ID,
-            seq = 2L,
-            payload = oldestRecord,
-            hlc = "h",
-            deleted = false,
-            deviceId = "devB",
-            updatedAtMs = 2L,
-        )
+        server.rotations += VaultKeyChain.seal(k0, k1, epoch = 2, prevEpoch = 0)
+        server.rotations += VaultKeyChain.seal(k1, k2, epoch = 3, prevEpoch = 2)
 
-        val keys = InMemoryKeyStore().apply { saveVaultKey(oldVaultKey) }
+        val keys = InMemoryKeyStore().apply { saveVaultKey(k0) }
+        val state = InMemorySyncStateStore()
+        val engine = DefaultSyncEngine(
+            server, keys, InMemoryLocalNoteStore(), state,
+            HlcClock("devC", { 1_000L }), { 1_000L },
+        )
+        engine.pullAll()
+        assertThat(keys.loadVaultKey()).isEqualTo(k2)
+        assertThat(state.load().lastRotatedEpoch).isEqualTo(3L)
+
+        // The server now drops link 3 and serves only link 2 again.
+        server.rotations.removeAt(1)
+        engine.pullAll()
+        assertThat(keys.loadVaultKey()).isEqualTo(k2)
+    }
+
+    /** K4 (SEC-3): a link the server forged (sealed with a key no member holds, or with a wrong key id) is ignored. */
+    @Test
+    fun k4_forgedRotationLinkIsIgnored() = runTest {
+        val k0 = SyncCrypto.generateRandomKey()
+        val attackerKey = SyncCrypto.generateRandomKey()
+        val server = HostileServer()
+        server.rotations += VaultKeyChain.seal(SyncCrypto.generateRandomKey(), attackerKey, epoch = 2, prevEpoch = 0)
+        // A real link whose key id was swapped by the server.
+        server.rotations += VaultKeyChain.seal(k0, attackerKey, epoch = 3, prevEpoch = 2).copy(keyId = "00")
+
+        val keys = InMemoryKeyStore().apply { saveVaultKey(k0) }
         val engine = DefaultSyncEngine(
             server, keys, InMemoryLocalNoteStore(), InMemorySyncStateStore(),
             HlcClock("devC", { 1_000L }), { 1_000L },
         )
         engine.pullAll()
-
-        assertThat(keys.loadVaultKey()).isEqualTo(newerKey)
-        assertThat(keys.loadVaultKey()).isNotEqualTo(oldestKey)
+        assertThat(keys.loadVaultKey()).isEqualTo(k0)
     }
 }

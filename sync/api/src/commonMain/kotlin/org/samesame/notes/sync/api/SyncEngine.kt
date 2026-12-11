@@ -74,10 +74,11 @@ interface SyncEngine {
     suspend fun pullAll()
 
     /**
-     * Rotates the vault key (keeping the previous key read-only in [KeyStore]) and re-wraps all note keys
-     * under the new vault key (K4). Returns the new vault key, or null if no vault key was loaded.
+     * Rotates the vault key for [vaultEpoch] (the epoch after a device removal; 0 = the session's epoch), keeping the
+     * previous key read-only in [KeyStore] and re-wrapping all note keys (K4). Only one rotation per epoch wins on the
+     * server (SEC-3); a device that loses adopts the winner's key. Returns the active key afterwards, or null.
      */
-    suspend fun rotateVaultKey(): ByteArray? = null
+    suspend fun rotateVaultKey(vaultEpoch: Long = 0L): ByteArray? = null
 
     /**
      * Adopts a rotated vault key received from a remaining peer device, keeping the previous key read-only

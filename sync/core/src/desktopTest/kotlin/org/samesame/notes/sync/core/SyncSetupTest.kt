@@ -160,6 +160,15 @@ class SyncSetupTest {
             recoveryVerifier = verifier
         }
 
+        val publishedRotations = mutableListOf<org.samesame.notes.sync.api.VaultKeyRotationRecord>()
+
+        override suspend fun publishVaultKeyRotation(
+            rotation: org.samesame.notes.sync.api.VaultKeyRotationRecord,
+        ): org.samesame.notes.sync.api.VaultKeyRotationPublishResult {
+            publishedRotations += rotation
+            return org.samesame.notes.sync.api.VaultKeyRotationPublishResult.Accepted
+        }
+
         override suspend fun createPairingCode(ttlSeconds: Long): PairingCode = PairingCode("PAIR-9999", 999_999L)
         override suspend fun pairWithCode(code: String, deviceName: String, platform: SyncPlatform): AuthSession = error("unused")
         override suspend fun refreshSession(): AuthSession {
@@ -469,6 +478,42 @@ class SyncSetupTest {
                 runBlocking { wrong.createVault("https://own.example.com", "SETUP-1", "Pixel") }
             }
             assertThat(ex.error).isEqualTo(SyncSetupError.SetupCode)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    /** SEC-3 K4b: after a rotation the same 24 words still open the vault, also after moving to another cloud. */
+    @Test
+    fun recoveryWordsStayTheFirstKeyAfterRotationAndAMove(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val keyStore = InMemoryKeyStore()
+            val created = mutableListOf<FakeTransport>()
+            val controller = controllerWith(scope, keyStore, InMemorySyncSettingsStore(), InMemorySyncStateStore()) { t ->
+                created += t
+            }
+            val words = controller.createVault("https://samesame-dev.rishibhati.in", "SETUP-1", "Pixel")
+            val k0 = keyStore.loadVaultKey()!!
+            // A device removal rotated the key (as the engine does): first key retired, new key active.
+            val k1 = SyncCrypto.generateRandomKey()
+            keyStore.addRetiredVaultKey(k0)
+            keyStore.saveVaultKey(k1)
+            // Words not confirmed yet: they are still the first key's words, not the rotated key's.
+            assertThat(controller.pendingRecoveryWords()).isEqualTo(words)
+            controller.confirmRecoveryKit()
+
+            controller.moveToCloud("own.example.com", "OWN-1", "Pixel")
+
+            val moved = created.last()
+            assertThat(moved.recoveryVerifier).isEqualTo(SyncCrypto.deriveRecoveryVerifier(k0))
+            val link = moved.publishedRotations.single()
+            assertThat(link.epoch to link.prevEpoch).isEqualTo(1L to 0L)
+            val reached = org.samesame.notes.sync.core.rotation.VaultKeyChain
+                .resolve(listOf(link), listOf(RecoveryCode.decode(words.joinToString(" "))))
+            assertThat(reached.headKey).isEqualTo(k1)
+            assertThat(keyStore.loadVaultKey()).isEqualTo(k1)
+            assertThat(keyStore.loadRetiredVaultKeys().first()).isEqualTo(k0)
         } finally {
             scope.cancel()
         }

@@ -25,6 +25,8 @@ import org.samesame.notes.sync.api.SyncStatus
 import org.samesame.notes.sync.api.SyncTransport
 import org.samesame.notes.sync.api.SyncTransportException
 import org.samesame.notes.sync.api.VaultEvent
+import org.samesame.notes.sync.api.VaultKeyRotationPublishResult
+import org.samesame.notes.sync.api.VaultKeyRotationRecord
 import org.samesame.notes.sync.core.crypto.CryptoPrimitives
 import org.samesame.notes.sync.core.crypto.Encoding
 import org.samesame.notes.sync.core.crypto.SyncCrypto
@@ -32,6 +34,7 @@ import org.samesame.notes.sync.core.merge.TextThreeWayMerge
 import org.samesame.notes.sync.core.outbox.OutboxItem
 import org.samesame.notes.sync.core.outbox.RetryBackoff
 import org.samesame.notes.sync.core.outbox.SyncStateStore
+import org.samesame.notes.sync.core.rotation.VaultKeyChain
 import org.samesame.notes.sync.records.Hlc
 import org.samesame.notes.sync.records.HlcClock
 import org.samesame.notes.sync.records.NoteRecords
@@ -373,6 +376,8 @@ class DefaultSyncEngine(
             var state = stateStore.load()
             _status.value = SyncStatus.Syncing(pendingUpdates = state.outbox.size)
             try {
+                syncKeyChainLocked()
+                state = stateStore.load()
                 state = pullCatalogLocked(state)
                 val entries = localStore.listCatalogEntries()
                 for (entry in entries) {
@@ -476,52 +481,51 @@ class DefaultSyncEngine(
         }
     }
 
-    override suspend fun rotateVaultKey(): ByteArray? = syncMutex.withLock {
-        rotateVaultKeyLocked(forEpoch = null)
+    override suspend fun rotateVaultKey(vaultEpoch: Long): ByteArray? = syncMutex.withLock {
+        val epoch = if (vaultEpoch > 0L) vaultEpoch else keyStore.loadSession()?.vaultEpoch ?: 0L
+        rotateVaultKeyLocked(epoch)
     }
 
     private suspend fun rotateVaultKeyForEpoch(vaultEpoch: Long): ByteArray? = syncMutex.withLock {
-        val state = stateStore.load()
-        if (vaultEpoch > 0L && state.lastRotatedEpoch >= vaultEpoch) {
-            return keyStore.loadVaultKey()
-        }
-        rotateVaultKeyLocked(forEpoch = vaultEpoch)
+        rotateVaultKeyLocked(vaultEpoch)
     }
 
-    private suspend fun rotateVaultKeyLocked(forEpoch: Long?): ByteArray? {
-        val currentKey = keyStore.loadVaultKey() ?: return null
-        val allPreviousKeys = allVaultKeys()
-        val newVaultKey = SyncCrypto.generateRandomKey()
+    /**
+     * SEC-3 K4a: exactly one device's rotation wins per vault epoch. The server compare-and-sets on the chain head;
+     * a device that loses adopts the winner's key from the chain instead of keeping its own.
+     */
+    private suspend fun rotateVaultKeyLocked(vaultEpoch: Long): ByteArray? {
+        if (keyStore.loadVaultKey() == null || vaultEpoch <= 0L) return null
+        repeat(MAX_ROTATION_ATTEMPTS) {
+            val records = withTokenRefresh { transport.listVaultKeyRotations(sinceEpoch = 0L) }
+            val resolution = adoptKeyChainLocked(records)
+            if (resolution.headEpoch >= vaultEpoch) {
+                // Someone (maybe us, earlier) already rotated for this removal.
+                return keyStore.loadVaultKey()
+            }
+            val currentKey = requireVaultKey()
+            // Only extend a head whose key we hold; otherwise our rotation would be sealed with a key others lack.
+            if (records.isNotEmpty() && resolution.headKey?.contentEquals(currentKey) != true) return null
+            val newVaultKey = SyncCrypto.generateRandomKey()
+            val record = VaultKeyChain.seal(currentKey, newVaultKey, epoch = vaultEpoch, prevEpoch = resolution.headEpoch)
+            when (withTokenRefresh { transport.publishVaultKeyRotation(record) }) {
+                VaultKeyRotationPublishResult.Accepted -> {
+                    switchVaultKeyLocked(currentKey, newVaultKey, vaultEpoch)
+                    return newVaultKey
+                }
+                // Lost the race: fetch and adopt the winner on the next attempt.
+                is VaultKeyRotationPublishResult.Conflict -> Unit
+            }
+        }
+        return null
+    }
 
+    /** Makes [newVaultKey] active, keeps [currentKey] read-only, and re-wraps every note key under the new key. */
+    private suspend fun switchVaultKeyLocked(currentKey: ByteArray, newVaultKey: ByteArray, epoch: Long) {
+        val allPreviousKeys = allVaultKeys()
         var state = stateStore.load()
-        val rotationEpoch = forEpoch ?: (state.lastRotatedEpoch + 1L)
         val newOutbox = state.outbox.toMutableList()
 
-        // K4: publish the new vault key first so every remaining device can follow the rotation. It is sealed with
-        // the pre-rotation catalog key: the removed device no longer has a working token, so it cannot fetch it,
-        // while every current member still holds that key.
-        val oldCatalogKey = SyncCrypto.deriveCatalogKey(currentKey)
-        val rotationJson = json.encodeToString(
-            VaultKeyRotation.serializer(),
-            VaultKeyRotation(epoch = rotationEpoch, vaultKey = Encoding.toBase64Url(newVaultKey)),
-        )
-        newOutbox.add(
-            OutboxItem.CatalogPush(
-                idempotencyKey = generateId("cat"),
-                recordId = VAULT_KEY_ROTATION_RECORD_ID,
-                payload = SyncCrypto.encryptJsonString(
-                    oldCatalogKey,
-                    rotationJson,
-                    aad = SyncCrypto.aadCatalogV2(VAULT_KEY_ROTATION_RECORD_ID),
-                ),
-                hlc = formatHlc(clock.tick()),
-                attempts = 0,
-                nextRetryAtMs = 0L,
-                createdAtMs = nowMs(),
-            ),
-        )
-
-        // Keep the old vault key read-only for decrypting historical records (K4).
         keyStore.addRetiredVaultKey(currentKey)
         keyStore.saveVaultKey(newVaultKey)
 
@@ -547,12 +551,53 @@ class DefaultSyncEngine(
 
         state = state.copy(
             outbox = newOutbox,
-            lastRotatedEpoch = maxOf(state.lastRotatedEpoch, rotationEpoch),
+            lastRotatedEpoch = maxOf(state.lastRotatedEpoch, epoch),
         )
         stateStore.save(state)
-        return newVaultKey
     }
 
+    /**
+     * Follows the server's rotation chain from the keys this device holds (SEC-3 K4a/K4b): every reachable key is kept
+     * read-only, and the newest one becomes active. Never moves backwards, so a server hiding newer links (rollback)
+     * cannot switch the device to an older key.
+     */
+    private suspend fun adoptKeyChainLocked(records: List<VaultKeyRotationRecord>): VaultKeyChain.Resolution {
+        val current = requireVaultKey()
+        val held = allVaultKeys()
+        val resolution = VaultKeyChain.resolve(records, held)
+        if (records.isEmpty()) return resolution
+        val state = stateStore.load()
+        val newest = resolution.newest
+        val adoptNewest = newest != null && newest.first > 0L && newest.first >= state.lastRotatedEpoch &&
+            !newest.second.contentEquals(current)
+        // Keep every older chain key read-only (root first), so all historical records stay readable.
+        for ((epoch, key) in resolution.keysByEpoch.toList().sortedBy { it.first }) {
+            val isNewActive = adoptNewest && epoch == newest!!.first
+            if (!isNewActive && !key.contentEquals(current) && held.none { it.contentEquals(key) }) {
+                keyStore.addRetiredVaultKey(key)
+            }
+        }
+        if (adoptNewest) {
+            keyStore.addRetiredVaultKey(current)
+            keyStore.saveVaultKey(newest!!.second)
+        }
+        if (newest != null && newest.first > state.lastRotatedEpoch &&
+            (adoptNewest || newest.second.contentEquals(current))
+        ) {
+            stateStore.save(stateStore.load().copy(lastRotatedEpoch = newest.first))
+        }
+        return resolution
+    }
+
+    /** Pulls the rotation chain after our last known link; failures (offline, old server) leave keys unchanged. */
+    private suspend fun syncKeyChainLocked() {
+        val since = stateStore.load().lastRotatedEpoch
+        val records = runCatching { withTokenRefresh { transport.listVaultKeyRotations(sinceEpoch = since) } }
+            .getOrNull() ?: return
+        if (records.isNotEmpty()) adoptKeyChainLocked(records)
+    }
+
+    /** Kept for API compatibility; production devices adopt rotations from the server chain (SEC-3). */
     override suspend fun adoptRotatedVaultKey(newVaultKey: ByteArray) = syncMutex.withLock {
         val currentKey = keyStore.loadVaultKey()
         if (currentKey != null && !currentKey.contentEquals(newVaultKey)) {
@@ -564,42 +609,15 @@ class DefaultSyncEngine(
     private suspend fun pullCatalogLocked(
         initialState: org.samesame.notes.sync.core.outbox.SyncStateSnapshot,
     ): org.samesame.notes.sync.core.outbox.SyncStateSnapshot {
-        var catalogKeys = allVaultKeys().map { SyncCrypto.deriveCatalogKey(it) }
+        val catalogKeys = allVaultKeys().map { SyncCrypto.deriveCatalogKey(it) }
         var state = initialState
         var cursor = state.vaultCursor
 
         while (true) {
             val page = withTokenRefresh { transport.pullCatalog(cursor = cursor) }
             for (rec in page.records) {
-                // K4: the rotation record carries the new vault key, sealed with the *pre-rotation* catalog key.
-                // A revoked device can no longer pull, so only current members can follow the rotation.
-                if (rec.recordId == VAULT_KEY_ROTATION_RECORD_ID) {
-                    val rotation = runCatching {
-                        json.decodeFromString(
-                            VaultKeyRotation.serializer(),
-                            SyncCrypto.decryptJsonStringWithKeys(
-                                keys = catalogKeys,
-                                payload = rec.payload,
-                                primaryAad = SyncCrypto.aadCatalogV2(rec.recordId),
-                                legacyAad = rec.recordId,
-                            ),
-                        )
-                    }.getOrNull()
-                    // Only ever move forward: a replayed older rotation record is ignored.
-                    if (rotation != null && rotation.epoch > state.lastRotatedEpoch) {
-                        val newKey = Encoding.fromBase64Url(rotation.vaultKey)
-                        if (newKey.size == SyncCrypto.KEY_BYTES) {
-                            val current = keyStore.loadVaultKey()
-                            if (current != null && !current.contentEquals(newKey)) {
-                                keyStore.addRetiredVaultKey(current)
-                                keyStore.saveVaultKey(newKey)
-                                catalogKeys = allVaultKeys().map { SyncCrypto.deriveCatalogKey(it) }
-                            }
-                            state = state.copy(lastRotatedEpoch = rotation.epoch)
-                        }
-                    }
-                    continue
-                }
+                // Pre-SEC-3 builds announced rotations in this catalog record; the server chain replaced it.
+                if (rec.recordId == LEGACY_VAULT_KEY_ROTATION_RECORD_ID) continue
                 val decryptedJson = SyncCrypto.decryptJsonStringWithKeys(
                     keys = catalogKeys,
                     payload = rec.payload,
@@ -840,21 +858,12 @@ class DefaultSyncEngine(
         "$prefix-${Encoding.toHex(CryptoPrimitives.randomBytes(12))}"
 
     companion object {
-        /**
-         * Catalog record id of the vault-key rotation announcement (K4). The record carries the new vault key
-         * sealed with the pre-rotation catalog key, so remaining devices follow the rotation (cloud-and-web.md 4.3).
-         */
-        const val VAULT_KEY_ROTATION_RECORD_ID: String = "__vault_key_rotation__"
+        /** Catalog record id pre-SEC-3 builds used to announce a rotation; now ignored (the server chain replaced it). */
+        const val LEGACY_VAULT_KEY_ROTATION_RECORD_ID: String = "__vault_key_rotation__"
+
+        private const val MAX_ROTATION_ATTEMPTS = 3
     }
 }
 
 /** Raised when the server returns a snapshot older than the highest sequence number previously observed (K3). */
 class SyncRollbackException(message: String) : IllegalStateException(message)
-
-/** Payload of the [DefaultSyncEngine.VAULT_KEY_ROTATION_RECORD_ID] catalog record (K4). */
-@kotlinx.serialization.Serializable
-data class VaultKeyRotation(
-    val epoch: Long,
-    /** Base64url of the new 32-byte vault key. */
-    val vaultKey: String,
-)

@@ -470,6 +470,16 @@ export default {
         minClientVersion
       );
     }
+    if ((method === "GET" || method === "POST") && path === "/api/vault/key-rotations") {
+      const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
+      return withVersionHeaders(
+        await forwardToDO(getVaultStub(env, resolvedAccountId), request, "/internal/vault-key/rotations", {
+          "X-Account-Id": resolvedAccountId,
+        }),
+        serverVersion,
+        minClientVersion
+      );
+    }
     if (method === "POST" && path === "/api/vault/recovery-verifier") {
       const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
       return withVersionHeaders(
