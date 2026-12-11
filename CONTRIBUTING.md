@@ -12,10 +12,9 @@ Requirements:
 - An Android device or emulator running Android 8.0 (API 26) or newer, for instrumented tests.
 
 ```bash
-./gradlew assembleDebug
-./gradlew testDebugUnitTest :core:model:test   # JVM unit tests
-./gradlew connectedDebugAndroidTest            # instrumented tests (needs a device or emulator)
-./gradlew lint
+./gradlew testDebugUnitTest :core:model:testAndroidHostTest assembleDebug lint   # what CI runs
+./gradlew assembleRelease                                                        # what CI runs (R8, unsigned)
+./gradlew connectedDebugAndroidTest                                              # instrumented tests (needs a device or emulator)
 ```
 
 Set `sdk.dir` in `local.properties` or set `ANDROID_HOME`. Gradle must run on JDK 21: set
@@ -67,7 +66,7 @@ feature/*            Screens: notes list, editor, settings, lock, share
 ## Tests
 
 - Add or update tests for behaviour changes.
-- Run `./gradlew testDebugUnitTest :core:model:test` before opening a pull request.
+- Run `./gradlew testDebugUnitTest :core:model:testAndroidHostTest assembleDebug lint` and `./gradlew assembleRelease` (the CI commands) before opening a pull request.
 - Tests that construct ink strokes or brushes must be instrumented tests.
 
 ## Submissions and copyright
