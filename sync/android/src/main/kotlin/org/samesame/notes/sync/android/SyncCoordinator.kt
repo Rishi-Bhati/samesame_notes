@@ -2,6 +2,8 @@ package org.samesame.notes.sync.android
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.StateFlow
@@ -35,6 +37,8 @@ interface SyncScheduler {
  * - local changes (catalog rows change on every autosave, rename, move, favourite, Recycle bin) are pushed in one batch
  *   after [quietMs] without changes; closing the editor pushes that note at once;
  * - pull on start, on app foreground and on live vault events (inside the engine);
+ * - SYNC-LIVE: the push socket is open only while the app is in the foreground (closed [backgroundGraceMs] after the
+ *   last screen stops, so a rotation does not drop it); the network coming back reconnects at once;
  * - remote records that wait (editor open, blobs missing) are applied as soon as possible;
  * - WorkManager: periodic pull and a network-constrained retry while the outbox is not empty.
  */
@@ -47,10 +51,15 @@ class SyncCoordinator(
     private val scheduler: SyncScheduler,
     private val scope: CoroutineScope,
     private val nowMs: () -> Long = System::currentTimeMillis,
-    private val quietMs: Long = 2_000L,
+    /** Typing pause before a push: the editor autosaves 400 ms after typing stops, so an edit leaves in ~1.4 s. */
+    private val quietMs: Long = 1_000L,
+    private val backgroundGraceMs: Long = 10_000L,
 ) {
     private val work = Mutex()
     private var started = false
+
+    @Volatile private var inForeground = false
+    private var backgroundJob: Job? = null
 
     private val batcher = DirtyBatcher(scope, quietMs) { ids -> engines.value?.let { publish(it, ids) } }
 
@@ -65,6 +74,12 @@ class SyncCoordinator(
                     return@collectLatest
                 }
                 scheduler.schedulePeriodic()
+                // A process started for background work (WorkManager) keeps no socket.
+                if (!inForeground) {
+                    runCatching { engine.setLive(false) }
+                    // The first screen may have started meanwhile (its onForeground saw no engine yet or ran first).
+                    if (inForeground) runCatching { engine.setLive(true) }
+                }
                 coroutineScope { watch(engine) }
             }
         }
@@ -98,13 +113,42 @@ class SyncCoordinator(
         }
     }
 
-    /** App came to the foreground: catch up. */
+    /** App came to the foreground: open the live channel and catch up. */
     fun onForeground() {
+        inForeground = true
+        backgroundJob?.cancel()
+        backgroundJob = null
         val engine = engines.value ?: return
         scope.launch {
             batcher.flushNow()
-            runCatching { engine.syncNow() }
+            // setLive(true) reconnects and catches up; when the socket was still open it just catches up.
+            runCatching { engine.setLive(true) }
             applyPending(engine)
+        }
+    }
+
+    /** The last screen stopped: push what waits, then close the live channel (WorkManager covers the background). */
+    fun onBackground() {
+        inForeground = false
+        backgroundJob?.cancel()
+        backgroundJob = scope.launch {
+            batcher.flushNow()
+            delay(backgroundGraceMs)
+            if (!inForeground) engines.value?.let { runCatching { it.setLive(false) } }
+        }
+    }
+
+    /** The device has a network again: reconnect now (foreground) or catch up once (background with queued pushes). */
+    fun onNetworkAvailable() {
+        val engine = engines.value ?: return
+        scope.launch {
+            if (inForeground) {
+                runCatching { engine.onNetworkAvailable() }
+                applyPending(engine)
+            } else {
+                val status = engine.status.value
+                if (status is SyncStatus.Offline && status.pendingUpdates > 0) scheduler.scheduleRetry()
+            }
         }
     }
 

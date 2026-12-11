@@ -5,6 +5,7 @@ import dagger.hilt.android.HiltAndroidApp
 import org.samesame.notes.core.data.StartupMaintenance
 import org.samesame.notes.feature.composer.voice.VoiceRecordingHub
 import org.samesame.notes.feature.widgets.WidgetUpdater
+import org.samesame.notes.sync.android.NetworkWatcher
 import org.samesame.notes.sync.android.SyncCoordinator
 import javax.inject.Inject
 
@@ -24,7 +25,9 @@ class SameSameApplication : Application() {
         startup.run { VoiceRecordingHub.discardOrphans(this, started) }
         // Save sync (does nothing until Settings > Sync is set up): pull on start and whenever the app comes back.
         sync.start()
-        registerActivityLifecycleCallbacks(ForegroundWatcher { sync.onForeground() })
+        // SYNC-LIVE: the live socket is open only while a screen is visible; the network coming back reconnects it.
+        registerActivityLifecycleCallbacks(ForegroundWatcher(onForeground = sync::onForeground, onBackground = sync::onBackground))
+        NetworkWatcher.register(this) { sync.onNetworkAvailable() }
     }
 
     /**
