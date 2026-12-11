@@ -233,13 +233,14 @@ class WebSyncLocalStore(private val store: BlobStore) : LocalNoteStore {
         store.write(blobKey(blobId), plaintext)
     }
 
+    /** Blobs the viewer still needs: media files and the encrypted containers of locked notes (LOCK-SYNC). */
     suspend fun missingMediaBlobs(): List<Pair<String, String>> = mutex.withLock {
         val missing = ArrayList<Pair<String, String>>()
         for (entry in syncCatalogMap.values) {
-            if (entry.deleted || entry.locked) continue
+            if (entry.deleted) continue
             val records = readRecordsLocked(entry.recordId) ?: continue
             for ((k, opaque) in records.opaque) {
-                if (!k.startsWith(MEDIA_PREFIX)) continue
+                if (!k.startsWith(MEDIA_PREFIX) && k != LOCKED_KEY) continue
                 val b64 = opaque.payloadBase64 ?: continue
                 val blobId = runCatching { Encoding.fromBase64Url(b64).decodeToString() }.getOrNull() ?: continue
                 if (blobId.isNotBlank() && store.read(blobKey(blobId)) == null) {
@@ -248,6 +249,33 @@ class WebSyncLocalStore(private val store: BlobStore) : LocalNoteStore {
             }
         }
         missing
+    }
+
+    /** The newest portable lock config carried by the synced catalog; null when none has arrived yet. */
+    suspend fun sharedLockConfig(): ByteArray? = mutex.withLock {
+        syncCatalogMap.values
+            .filter { it.lockVault != null }
+            .maxByOrNull { it.lockVaultUpdatedAtMs }
+            ?.lockVault
+            ?.let { raw -> runCatching { Encoding.fromBase64Url(raw) }.getOrNull() }
+    }
+
+    /**
+     * Decrypts a locked synced note with the shared lock password, in memory. The password and the unwrapped master
+     * key never leave this call: nothing unlocked is written to the [BlobStore].
+     *
+     * @throws WrongLockPasswordException when the password is wrong.
+     */
+    suspend fun openLockedBundle(noteId: String, password: CharArray): NoteBundle? {
+        if (wiped) return null
+        val records = loadNoteRecords(noteId) ?: return null
+        val b64 = records.opaque[LOCKED_KEY]?.payloadBase64 ?: return null
+        val blobId = runCatching { Encoding.fromBase64Url(b64).decodeToString() }.getOrNull() ?: return null
+        val container = loadBlob(blobId)
+            ?: throw NoteBundleException("The locked note has not downloaded yet; sync and try again.")
+        val config = sharedLockConfig()
+            ?: throw NoteBundleException("The lock password has not synced to this browser yet.")
+        return LockedNoteUnlock.unlock(container, config, password)
     }
 
     suspend fun openSyncedBundle(noteId: String): NoteBundle? {

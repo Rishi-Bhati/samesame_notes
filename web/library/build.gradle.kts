@@ -21,5 +21,9 @@ kotlin {
         commonTest.dependencies {
             implementation(libs.kotlinx.coroutines.test)
         }
+        getByName("desktopTest").dependencies {
+            // The phone-side lock vault: proves a locked note made by the JVM crypto opens in the browser code.
+            implementation(projects.core.security)
+        }
     }
 }

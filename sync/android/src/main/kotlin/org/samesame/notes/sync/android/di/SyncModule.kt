@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
+import org.samesame.notes.core.data.repository.LockRepository
 import org.samesame.notes.core.data.sync.DefaultNoteSyncGateway
 import org.samesame.notes.core.data.sync.NoteSyncGateway
 import org.samesame.notes.platform.android.AndroidKeystoreVault
@@ -113,6 +114,7 @@ internal abstract class SyncModule {
             @ApplicationContext context: Context,
             gateway: NoteSyncGateway,
             clock: HlcClock,
+            lock: LockRepository,
         ): GatewayLocalNoteStore = GatewayLocalNoteStore(
             gateway = gateway,
             clock = clock,
@@ -122,6 +124,7 @@ internal abstract class SyncModule {
                 if (title.isBlank()) context.getString(R.string.sync_android_conflict_copy_untitled)
                 else context.getString(R.string.sync_android_conflict_copy_title, title)
             },
+            lock = lock,
         )
 
         @Provides @Singleton
@@ -164,6 +167,7 @@ internal abstract class SyncModule {
             gateway: NoteSyncGateway,
             localStore: GatewayLocalNoteStore,
             @SyncScope scope: CoroutineScope,
+            lock: LockRepository,
         ): SyncCoordinator = SyncCoordinator(
             engines = controller.engine,
             startController = controller::start,
@@ -171,6 +175,7 @@ internal abstract class SyncModule {
             store = localStore,
             scheduler = WorkManagerSyncScheduler(context),
             scope = scope,
+            lock = lock,
         )
     }
 }

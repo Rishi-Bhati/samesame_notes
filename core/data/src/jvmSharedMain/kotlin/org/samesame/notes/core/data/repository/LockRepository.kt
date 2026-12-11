@@ -2,6 +2,7 @@ package org.samesame.notes.core.data.repository
 
 import kotlinx.coroutines.flow.Flow
 import org.samesame.notes.core.security.LockToken
+import org.samesame.notes.core.security.SharedLockVault
 import javax.crypto.Cipher
 
 /** Max password length (the reference's create-password field limit). */
@@ -55,6 +56,24 @@ interface LockRepository {
 
     /** True once after biometrics were reset because the enrolled biometrics changed. */
     fun consumeBiometricReset(): Boolean
+
+    /**
+     * The portable lock config sync may publish (password wrap, salt, iterations, key tag; never the device seal or
+     * the biometric wrap), or null when no lock password exists (LOCK-SYNC).
+     */
+    suspend fun exportSharedConfig(): SharedLockVault?
+
+    /**
+     * Adopts a portable config received through sync: always when this device has no password, or when it is the
+     * same master key (same tag) with a newer timestamp. Returns true when the local config was replaced.
+     */
+    suspend fun importSharedConfig(config: ByteArray, updatedAtMs: Long): Boolean
+
+    /** When the local lock config was last written; 0 for none or a config from before sharing. */
+    fun lockConfigUpdatedAtMs(): Long
+
+    /** Emits the local config timestamp after every password create/change and every adopted shared config. */
+    val lockConfigUpdated: Flow<Long>
 
     companion object {
         fun isValidPassword(password: CharArray): Boolean =

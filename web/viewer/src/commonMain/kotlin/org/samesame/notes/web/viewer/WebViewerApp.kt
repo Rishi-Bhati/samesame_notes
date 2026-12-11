@@ -80,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.samesame.notes.core.designsystem.component.AppPushDrawer
 import org.samesame.notes.core.designsystem.component.ChromeIconButton
@@ -105,6 +106,7 @@ import org.samesame.notes.web.library.export.WebExportFormat
 import org.samesame.notes.web.library.import.FileImportResult
 import org.samesame.notes.web.library.import.FileImporter
 import org.samesame.notes.web.library.import.PdfPasswordPrompt
+import org.samesame.notes.web.library.sync.WrongLockPasswordException
 import org.samesame.notes.web.library.ui.FolderDeletePrompt
 import org.samesame.notes.web.storage.StoragePersistence
 
@@ -127,11 +129,23 @@ private class PdfPasswordRequest(
     val answer: CompletableDeferred<String?>,
 )
 
+/**
+ * An open lock-password prompt for a synced locked note. Like the PDF prompt, the open coroutine suspends on [answer]
+ * until the dialog completes it with the typed password or null (Cancel/Escape). Nothing is persisted.
+ */
+private class UnlockRequest(
+    val title: String,
+    val wrongPassword: Boolean,
+    val answer: CompletableDeferred<CharArray?>,
+)
+
 /** Persisted viewer UI preferences (theme, sort order, grid/list layout). */
 data class ViewerPreferences(
     val darkTheme: Boolean? = null,
     val sort: LibrarySort = LibrarySort.ModifiedNewest,
     val gridView: Boolean = true,
+    /** Hides locked notes from All/Favourites/folders; the Locked filter always shows them. */
+    val hideLocked: Boolean = false,
 )
 
 /**
@@ -174,26 +188,33 @@ fun WebViewerApp(
     var searchQuery by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var gridView by remember { mutableStateOf(initialPreferences.gridView) }
+    var hideLocked by remember { mutableStateOf(initialPreferences.hideLocked) }
     var sidebarPinned by remember { mutableStateOf(true) }
     var openBundle by remember { mutableStateOf<Pair<CatalogEntry, NoteBundle>?>(null) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var loadingNote by remember { mutableStateOf(false) }
     var importingFiles by remember { mutableStateOf(false) }
     var passwordRequest by remember { mutableStateOf<PdfPasswordRequest?>(null) }
+    var unlockRequest by remember { mutableStateOf<UnlockRequest?>(null) }
 
     fun updateDarkTheme(next: Boolean) {
         darkThemeOverride = next
-        onPreferencesChange(ViewerPreferences(darkTheme = next, sort = sort, gridView = gridView))
+        onPreferencesChange(ViewerPreferences(darkTheme = next, sort = sort, gridView = gridView, hideLocked = hideLocked))
     }
 
     fun updateSort(next: LibrarySort) {
         sort = next
-        onPreferencesChange(ViewerPreferences(darkTheme = darkThemeOverride, sort = next, gridView = gridView))
+        onPreferencesChange(ViewerPreferences(darkTheme = darkThemeOverride, sort = next, gridView = gridView, hideLocked = hideLocked))
     }
 
     fun updateGridView(next: Boolean) {
         gridView = next
-        onPreferencesChange(ViewerPreferences(darkTheme = darkThemeOverride, sort = sort, gridView = next))
+        onPreferencesChange(ViewerPreferences(darkTheme = darkThemeOverride, sort = sort, gridView = next, hideLocked = hideLocked))
+    }
+
+    fun updateHideLocked(next: Boolean) {
+        hideLocked = next
+        onPreferencesChange(ViewerPreferences(darkTheme = darkThemeOverride, sort = sort, gridView = gridView, hideLocked = next))
     }
 
     val catalog by library.catalog.collectAsState()
@@ -201,7 +222,40 @@ fun WebViewerApp(
     val scope = rememberCoroutineScope()
     val drawerState = rememberPushDrawerState()
 
+    suspend fun unlockAndOpen(entry: CatalogEntry, wrongPassword: Boolean = false) {
+        val request = UnlockRequest(entry.title, wrongPassword, CompletableDeferred())
+        unlockRequest = request
+        val typed = try {
+            request.answer.await()
+        } finally {
+            if (unlockRequest === request) unlockRequest = null
+        }
+        if (typed == null) return
+        loadingNote = true
+        val started = nowMs()
+        try {
+            // Decrypted in memory by the library; the password and key are not stored anywhere.
+            val bundle = library.openLockedNote(entry.id, typed)
+            openBundle = entry to bundle
+            statusBanner = null
+            onNoteOpened(entry.sourceFileName ?: entry.title, nowMs() - started)
+        } catch (e: WrongLockPasswordException) {
+            unlockAndOpen(entry, wrongPassword = true)
+        } catch (e: NoteBundleException) {
+            statusBanner = "${entry.title}: ${e.message}"
+        } catch (e: Exception) {
+            statusBanner = "${entry.title}: ${e::class.simpleName}: ${e.message}"
+        } finally {
+            typed.fill('\u0000')
+            loadingNote = false
+        }
+    }
+
     fun openEntry(entry: CatalogEntry, clearBanner: Boolean = true) {
+        if (entry.locked && library.requiresUnlock(entry.id)) {
+            scope.launch { unlockAndOpen(entry) }
+            return
+        }
         if (entry.locked) {
             statusBanner = "${entry.title}: locked notes cannot be decrypted in the web viewer yet."
             return
@@ -302,10 +356,22 @@ fun WebViewerApp(
         }
     }
 
+    // A locked note that was opened re-locks after five minutes; closing it (Back) already drops the bundle.
+    LaunchedEffect(openBundle?.first?.id, openBundle?.second) {
+        val active = openBundle ?: return@LaunchedEffect
+        if (!active.first.locked) return@LaunchedEffect
+        delay(5 * 60_000L)
+        if (openBundle?.first?.id == active.first.id) {
+            openBundle = null
+            statusBanner = "${active.first.title}: locked again after 5 minutes."
+        }
+    }
+
     SameSameTheme(darkTheme = darkTheme) {
         val colors = SameSameTheme.colors
-        val displayedNotes = remember(catalog, searchQuery, filter, sort) {
-            library.query(search = searchQuery, filter = filter, sort = sort)
+        val displayedNotes = remember(catalog, searchQuery, filter, sort, hideLocked) {
+            val results = library.query(search = searchQuery, filter = filter, sort = sort)
+            if (hideLocked && filter !is LibraryFilter.Locked) results.filterNot { it.locked } else results
         }
 
         // Tooltips, menus, and dialogs are drawn in-window (no Popup/Dialog layer) so the browser accessibility tree
@@ -318,6 +384,16 @@ fun WebViewerApp(
                     onResult = { answer ->
                         passwordRequest = null
                         if (!request.answer.isCompleted) request.answer.complete(answer)
+                    },
+                )
+            }
+            val unlock = unlockRequest
+            if (unlock != null) {
+                UnlockNoteDialog(
+                    request = unlock,
+                    onResult = { answer ->
+                        unlockRequest = null
+                        if (!unlock.answer.isCompleted) unlock.answer.complete(answer)
                     },
                 )
             }
@@ -435,6 +511,8 @@ fun WebViewerApp(
                                     onSortChange = ::updateSort,
                                     onToggleViewMode = { updateGridView(!gridView) },
                                     onToggleDark = { updateDarkTheme(!darkTheme) },
+                                    hideLocked = hideLocked,
+                                    onToggleHideLocked = { updateHideLocked(!hideLocked) },
                                     onImportClick = {
                                         scope.launch { importFiles(onPickFiles(), openSingle = true) }
                                     },
@@ -834,6 +912,8 @@ private fun NotesListScreen(
     onSortChange: (LibrarySort) -> Unit,
     onToggleViewMode: () -> Unit,
     onToggleDark: () -> Unit,
+    hideLocked: Boolean,
+    onToggleHideLocked: () -> Unit,
     onImportClick: () -> Unit,
     onOpenSample: () -> Unit,
     onOpenNote: (CatalogEntry) -> Unit,
@@ -975,6 +1055,18 @@ private fun NotesListScreen(
                 )
             }
             Spacer(Modifier.weight(1f))
+            if (filter !is LibraryFilter.Locked && catalog.notes.any { it.locked }) {
+                Text(
+                    text = if (hideLocked) "Show locked" else "Hide locked",
+                    fontSize = 12.sp,
+                    color = colors.textSecondary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onToggleHideLocked)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+            }
             Box {
                 Row(
                     Modifier
@@ -1804,6 +1896,79 @@ private fun PdfPasswordDialog(
                     onValueChange = { password = it },
                     singleLine = true,
                     label = { Text("Password", fontSize = 13.sp) },
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    OutlinedButton(
+                        onClick = { onResult(null) },
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    ) { Text("Cancel", fontSize = 13.sp) }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = { submit() },
+                        enabled = password.isNotEmpty(),
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    ) { Text("Unlock", fontSize = 13.sp) }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Lock password prompt for a synced locked note (LOCK-SYNC). The password is used in memory only and the note
+ * re-locks when it is closed or after the viewing timeout.
+ */
+@Composable
+private fun UnlockNoteDialog(
+    request: UnlockRequest,
+    onResult: (CharArray?) -> Unit,
+) {
+    val colors = SameSameTheme.colors
+    var password by remember(request) { mutableStateOf("") }
+    fun submit() {
+        if (password.isNotEmpty()) onResult(password.toCharArray())
+    }
+    WebDialog(onDismissRequest = { onResult(null) }) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = colors.card,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 380.dp)
+                .border(1.dp, colors.divider, RoundedCornerShape(22.dp)),
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = if (request.wrongPassword) "Wrong lock password" else "This note is locked",
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                )
+                Text(
+                    text = if (request.wrongPassword) {
+                        "Try the lock password for \u201C${request.title}\u201D again."
+                    } else {
+                        "Enter the lock password used on your phone to open \u201C${request.title}\u201D. " +
+                            "It stays in this tab only; the note re-locks when you leave it."
+                    },
+                    fontSize = 14.sp,
+                    color = colors.textSecondary,
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    singleLine = true,
+                    label = { Text("Lock password", fontSize = 13.sp) },
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth(),
                 )

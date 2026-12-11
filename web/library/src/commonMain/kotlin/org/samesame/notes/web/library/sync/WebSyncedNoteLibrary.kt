@@ -64,6 +64,13 @@ class WebSyncedNoteLibrary(
         return local.openNote(id)
     }
 
+    override fun requiresUnlock(id: String): Boolean =
+        syncStore.hasSyncedNote(id) && _catalog.value.notes.firstOrNull { it.id == id }?.locked == true
+
+    override suspend fun openLockedNote(id: String, password: CharArray): NoteBundle =
+        syncStore.openLockedBundle(id, password)
+            ?: throw org.samesame.notes.core.document.bundle.NoteBundleException("The locked note is not on this browser yet")
+
     override suspend fun readRawBundle(id: String): ByteArray? =
         if (syncStore.hasSyncedNote(id)) null else local.readRawBundle(id)
 

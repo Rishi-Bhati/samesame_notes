@@ -72,7 +72,22 @@ class NoteBundle(
                 throw NoteBundleException("Note is locked: its content needs the note key")
             }
             val noteId = manifest.string("noteId") ?: throw NoteBundleException("Bad manifest")
+            return readContent(zip, noteId, containerVersion, inflater)
+        }
 
+        /**
+         * Opens the plain inner ZIP of a locked note, after its `payload.enc` was decrypted. The inner archive has no
+         * manifest (the locked container's manifest stayed outside the encryption), so [noteId] comes from it.
+         */
+        fun readLockedPayload(bytes: ByteArray, noteId: String, inflater: Inflater = KotlinInflater): NoteBundle =
+            readContent(ZipArchive.open(bytes, inflater), noteId, CONTAINER_VERSION, inflater)
+
+        private fun readContent(
+            zip: ZipArchive,
+            noteId: String,
+            containerVersion: Int,
+            inflater: Inflater,
+        ): NoteBundle {
             val documentBytes = zip.read(DOCUMENT_FILE)
                 ?: throw NoteBundleException("Bundle has no $DOCUMENT_FILE")
             if (documentBytes.size > Limits.MAX_DOCUMENT_JSON_BYTES) {

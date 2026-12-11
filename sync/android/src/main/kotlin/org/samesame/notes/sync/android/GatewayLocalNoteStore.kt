@@ -8,6 +8,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
+import org.samesame.notes.core.data.repository.LockRepository
 import org.samesame.notes.core.data.sync.NoteSyncGateway
 import org.samesame.notes.core.data.sync.SyncNoteMeta
 import org.samesame.notes.core.model.document.NoteDocument
@@ -20,6 +21,7 @@ import org.samesame.notes.sync.records.HlcClock
 import org.samesame.notes.sync.records.NoteRecords
 import org.samesame.notes.sync.records.OpaqueRecord
 import org.samesame.notes.sync.records.RecordsJson
+import org.samesame.notes.sync.core.crypto.Encoding
 import org.samesame.notes.sync.records.fromDocument
 import org.samesame.notes.sync.records.toDocument
 import java.io.File
@@ -45,6 +47,8 @@ class GatewayLocalNoteStore(
     private val blobDir: File,
     /** "<title> (conflict copy)" from the app's strings. */
     private val conflictTitle: (String) -> String,
+    /** Adopts the lock-vault config carried by synced catalog entries (LOCK-SYNC); null in tests. */
+    private val lock: LockRepository? = null,
 ) : LocalNoteStore {
 
     @Serializable
@@ -165,6 +169,12 @@ class GatewayLocalNoteStore(
         val previous = catalogMap()[entry.recordId]
         catalogMap()[entry.recordId] = entry
         saveCatalog()
+        // The config is end-to-end encrypted with the catalog; adopting it makes this device's lock password the
+        // shared one (LOCK-SYNC). A config older than the local one is ignored by the vault.
+        entry.lockVault?.let { raw ->
+            val config = runCatching { Encoding.fromBase64Url(raw) }.getOrNull()
+            if (config != null) runCatching { lock?.importSharedConfig(config, entry.lockVaultUpdatedAtMs) }
+        }
         if (previous != null && previous.sameFacts(entry)) return@withLock
         // Title, folder, favourite and Recycle bin of an existing note follow the catalog.
         val meta = gateway.meta(entry.recordId) ?: return@withLock
@@ -201,6 +211,26 @@ class GatewayLocalNoteStore(
     suspend fun knownBlob(noteId: String, key: String): String? = mutex.withLock { readState(noteId).blobs[key] }
 
     suspend fun publishedModifiedAt(noteId: String): Long? = mutex.withLock { readState(noteId).publishedModifiedAt }
+
+    /** Newest `lockVaultUpdatedAtMs` among synced catalog entries (0 when none carries one). */
+    suspend fun newestRemoteLockConfigAt(): Long = mutex.withLock {
+        catalogMap().values.maxOfOrNull { it.lockVaultUpdatedAtMs } ?: 0L
+    }
+
+    /**
+     * The newest portable lock config carried by a synced catalog entry, or null. Used to retry adopting it: a device
+     * with a pre-sharing config can only import the shared one after its own password was verified once (which tags
+     * its vault), and the pull cursor will not deliver the entry again.
+     */
+    suspend fun newestRemoteLockConfig(): Pair<ByteArray, Long>? = mutex.withLock {
+        catalogMap().values
+            .filter { it.lockVault != null }
+            .maxByOrNull { it.lockVaultUpdatedAtMs }
+            ?.let { entry ->
+                val raw = entry.lockVault ?: return@let null
+                runCatching { Encoding.fromBase64Url(raw) }.getOrNull()?.let { it to entry.lockVaultUpdatedAtMs }
+            }
+    }
 
     suspend fun markPublished(noteId: String, modifiedAt: Long) = mutex.withLock {
         val state = readState(noteId)

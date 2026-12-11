@@ -150,6 +150,7 @@ private fun jsStorageSet(key: String, value: String): Unit = js(
 private const val PREF_DARK_THEME = "samesame.viewer.darkTheme"
 private const val PREF_SORT = "samesame.viewer.sort"
 private const val PREF_GRID_VIEW = "samesame.viewer.gridView"
+private const val PREF_HIDE_LOCKED = "samesame.viewer.hideLocked"
 
 /**
  * Revoked-browser marker. The synced notes and the IndexedDB keys are wiped on revocation, so the only place
@@ -178,13 +179,15 @@ fun loadViewerPreferences(): ViewerPreferences {
         "false" -> false
         else -> true
     }
-    return ViewerPreferences(darkTheme = dark, sort = sort, gridView = grid)
+    val hideLocked = jsStorageGet(PREF_HIDE_LOCKED) == "true"
+    return ViewerPreferences(darkTheme = dark, sort = sort, gridView = grid, hideLocked = hideLocked)
 }
 
 fun saveViewerPreferences(prefs: ViewerPreferences) {
     prefs.darkTheme?.let { jsStorageSet(PREF_DARK_THEME, it.toString()) }
     jsStorageSet(PREF_SORT, prefs.sort.name)
     jsStorageSet(PREF_GRID_VIEW, prefs.gridView.toString())
+    jsStorageSet(PREF_HIDE_LOCKED, prefs.hideLocked.toString())
 }
 
 private fun jsNewDownloadArray(size: Int): JsAny = js("new Uint8Array(size)")
