@@ -26,3 +26,19 @@ internal fun wsAuthFrame(deviceToken: String): String = buildJsonObject {
     put("type", "auth")
     put("token", deviceToken)
 }.toString()
+
+/**
+ * SYNC-LIVE liveness frame. Sent as this exact text so the server's runtime auto-responds `{"type":"hb_ack"}` without
+ * waking the vault Durable Object (no request billed per heartbeat).
+ */
+internal const val HEARTBEAT_FRAME: String = "{\"type\":\"hb\"}"
+
+/**
+ * Wait before reconnect attempt [attempt] (0-based): [initialMs] doubled per attempt up to [maxMs], plus up to 20 %
+ * jitter from [random] (0.0 until 1.0) so many devices dropped by one outage don't reconnect in the same instant.
+ */
+internal fun reconnectDelayMs(attempt: Int, initialMs: Long, maxMs: Long, random: Double): Long {
+    val base = minOf(initialMs * (1L shl minOf(attempt, 16)), maxMs)
+    val jitter = (base * 0.2 * random.coerceIn(0.0, 1.0)).toLong()
+    return base + jitter
+}

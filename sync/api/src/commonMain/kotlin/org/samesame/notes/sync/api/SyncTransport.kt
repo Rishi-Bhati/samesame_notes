@@ -72,6 +72,23 @@ data class NoteUpdateRemote(
     val createdAtMs: Long,
 )
 
+/** One entry of the vault's note change feed: [noteId] has updates up to [latestSeq] on the server. */
+@Serializable
+data class NoteHead(
+    val noteId: String,
+    val latestSeq: Long,
+)
+
+/** A page of the note change feed after [cursor] (SYNC-LIVE). [noteChangeSeq] is the feed's current head. */
+@Serializable
+data class NoteHeadsResult(
+    val cursor: Long,
+    val nextCursor: Long,
+    val hasMore: Boolean,
+    val noteChangeSeq: Long,
+    val heads: List<NoteHead>,
+)
+
 @Serializable
 data class NoteSnapshotRemote(
     val snapshotId: String,
@@ -232,6 +249,20 @@ interface SyncTransport {
     suspend fun pushNoteUpdate(noteId: String, update: NoteUpdateUpload): NoteUpdatePushResult
 
     suspend fun pullNoteUpdates(noteId: String, cursor: Long = 0, limit: Int = 200): NotePullResult
+
+    /**
+     * The notes whose latest update changed after [cursor] (the vault's note change feed), so a device that missed live
+     * events pulls only those notes. Transports or servers without the feed throw [UnsupportedOperationException] or a
+     * [SyncTransportException] with HTTP 404; the engine then pulls every note as before.
+     */
+    suspend fun pullNoteHeads(cursor: Long = 0, limit: Int = 500): NoteHeadsResult =
+        throw UnsupportedOperationException("The note change feed is not supported by this transport")
+
+    /**
+     * Skips the wait before the next reconnect attempt of the live channel (network is back, app came to the
+     * foreground). No-op when connected or not connecting.
+     */
+    suspend fun reconnectNow() {}
 
     suspend fun uploadSnapshot(
         noteId: String,
