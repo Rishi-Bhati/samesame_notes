@@ -1,7 +1,11 @@
 package org.samesame.notes.sync.core
 
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
@@ -134,8 +138,18 @@ class SyncSetupTest {
         private val accountId: String,
         private val keyStore: KeyStore,
     ) : SyncTransport {
-        override val events: Flow<VaultEvent> = MutableSharedFlow()
+        val eventFlow = MutableSharedFlow<VaultEvent>()
+        override val events: Flow<VaultEvent> = eventFlow
         override val isConnected: StateFlow<Boolean> = MutableStateFlow(true)
+
+        /** When set, the call signals `*Entered` and then waits for the gate (to cancel or race it mid-flight). */
+        var bootstrapGate: CompletableDeferred<Unit>? = null
+        var bootstrapEntered: CompletableDeferred<Unit>? = null
+        var refreshGate: CompletableDeferred<Unit>? = null
+        var refreshEntered: CompletableDeferred<Unit>? = null
+        var connectGate: CompletableDeferred<Unit>? = null
+        val connectEntered = CompletableDeferred<Unit>()
+        var pullCatalogCalls = 0
 
         var lastApprovedSessionId: String? = null
         var lastPhonePublicKey: String? = null
@@ -148,9 +162,14 @@ class SyncSetupTest {
         var refreshError: Exception? = null
         var recoveryVerifier: String? = null
 
-        override suspend fun connect() = Unit
+        override suspend fun connect() {
+            connectEntered.complete(Unit)
+            connectGate?.await()
+        }
         override suspend fun disconnect() = Unit
         override suspend fun bootstrap(setupCode: String, deviceName: String, platform: SyncPlatform): AuthSession {
+            bootstrapEntered?.complete(Unit)
+            bootstrapGate?.await()
             bootstrapError?.let { throw it }
             val session = AuthSession(serverUrl, accountId, "dev-owner", "tok", "ref", 999_999L, 1L)
             keyStore.saveSession(session)
@@ -173,9 +192,11 @@ class SyncSetupTest {
         override suspend fun createPairingCode(ttlSeconds: Long): PairingCode = PairingCode("PAIR-9999", 999_999L)
         override suspend fun pairWithCode(code: String, deviceName: String, platform: SyncPlatform): AuthSession = error("unused")
         override suspend fun refreshSession(): AuthSession {
+            refreshEntered?.complete(Unit)
+            refreshGate?.await()
             refreshError?.let { throw it }
             refreshCalls++
-            val session = AuthSession(serverUrl, accountId, "dev-owner", "tok-refreshed-$refreshCalls", "ref", 999_999L, 2L)
+            val session = AuthSession(serverUrl, accountId, "dev-owner", "tok-refreshed-$refreshCalls", "ref-rotated-$refreshCalls", 999_999L, 2L)
             keyStore.saveSession(session)
             return session
         }
@@ -187,8 +208,10 @@ class SyncSetupTest {
             return 2L
         }
         override suspend fun pushCatalog(records: List<CatalogRecordUpload>, expectedVaultSeq: Long?): CatalogPushResult = error("unused")
-        override suspend fun pullCatalog(cursor: Long, limit: Int): CatalogPullResult =
-            CatalogPullResult(cursor = cursor, nextCursor = cursor, hasMore = false, vaultSeq = 0L, records = emptyList())
+        override suspend fun pullCatalog(cursor: Long, limit: Int): CatalogPullResult {
+            pullCatalogCalls++
+            return CatalogPullResult(cursor = cursor, nextCursor = cursor, hasMore = false, vaultSeq = 0L, records = emptyList())
+        }
         override suspend fun pushNoteUpdate(noteId: String, update: NoteUpdateUpload): NoteUpdatePushResult = error("unused")
         override suspend fun pullNoteUpdates(noteId: String, cursor: Long, limit: Int): NotePullResult =
             NotePullResult(noteId = noteId, cursor = cursor, latestSeq = 0L, updates = emptyList(), hasMore = false)
@@ -722,6 +745,188 @@ class SyncSetupTest {
             assertThat(controller.status.value).isEqualTo(SyncStatus.Off)
         } finally {
             scope.cancel()
+        }
+    }
+
+    /** A key store that really suspends (like the file / IndexedDB stores), so a cancelled caller notices. */
+    private class SuspendingKeyStore(private val inner: InMemoryKeyStore = InMemoryKeyStore()) : KeyStore by inner {
+        override suspend fun saveSession(session: AuthSession) {
+            yield()
+            inner.saveSession(session)
+        }
+        override suspend fun clearSession() {
+            yield()
+            inner.clearSession()
+        }
+        override suspend fun clearVaultKey() {
+            yield()
+            inner.clearVaultKey()
+        }
+    }
+
+    /** FIX7: closing the wizard while a new cloud checks the setup code must put the old sync back. */
+    @Test
+    fun cancelledCreateVaultPutsTheOldSyncBack(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val keyStore = SuspendingKeyStore()
+            var gate: CompletableDeferred<Unit>? = null
+            val entered = CompletableDeferred<Unit>()
+            val controller = controllerWith(scope, keyStore) { t -> t.bootstrapGate = gate; t.bootstrapEntered = entered }
+            controller.createVault("https://samesame-dev.rishibhati.in", "SETUP-1", "Pixel")
+            val oldSession = keyStore.loadSession()
+
+            gate = CompletableDeferred()
+            val job = launch(Dispatchers.Default) { controller.createVault("https://own.example.com", "OWN-1", "Pixel") }
+            entered.await()
+            job.cancel()
+            job.join()
+
+            assertThat(job.isCancelled).isTrue()
+            assertThat(keyStore.loadSession()).isEqualTo(oldSession)
+            assertThat(controller.setup.value.enabled).isTrue()
+            assertThat(controller.engine.value).isNotNull()
+            assertThat(controller.status.value).isNotEqualTo(SyncStatus.Pairing)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    /** FIX7: the same for a move; the old cloud stays in use. */
+    @Test
+    fun cancelledMoveToCloudKeepsTheOldCloud(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val keyStore = SuspendingKeyStore()
+            var gate: CompletableDeferred<Unit>? = null
+            val entered = CompletableDeferred<Unit>()
+            val controller = controllerWith(scope, keyStore) { t -> t.bootstrapGate = gate; t.bootstrapEntered = entered }
+            controller.createVault("https://samesame-dev.rishibhati.in", "SETUP-1", "Pixel")
+            val oldSession = keyStore.loadSession()
+            val oldKey = keyStore.loadVaultKey()
+
+            gate = CompletableDeferred()
+            val job = launch(Dispatchers.Default) { controller.moveToCloud("https://own.example.com", "OWN-1", "Pixel") }
+            entered.await()
+            job.cancel()
+            job.join()
+
+            assertThat(keyStore.loadSession()).isEqualTo(oldSession)
+            assertThat(keyStore.loadVaultKey()).isEqualTo(oldKey)
+            assertThat(controller.setup.value.serverUrl).isEqualTo("https://samesame-dev.rishibhati.in")
+            assertThat(controller.engine.value).isNotNull()
+            assertThat(controller.status.value).isNotEqualTo(SyncStatus.Pairing)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    /** FIX7: a failing platform reset during a move must not leave keys on the new cloud and settings on the old. */
+    @Test
+    fun moveToCloudFinishesWhenTheVaultResetFails(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val keyStore = InMemoryKeyStore()
+            var failReset = false
+            val controller = controllerWith(scope, keyStore, onVaultReset = { if (failReset) error("disk full") })
+            controller.createVault("https://samesame-dev.rishibhati.in", "SETUP-1", "Pixel")
+            failReset = true
+
+            controller.moveToCloud("https://own.example.com", "OWN-1", "Pixel")
+
+            assertThat(keyStore.loadSession()?.serverUrl).isEqualTo("https://own.example.com")
+            assertThat(controller.setup.value.serverUrl).isEqualTo("https://own.example.com")
+            assertThat(controller.setup.value.enabled).isTrue()
+            assertThat(controller.engine.value).isNotNull()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    /** FIX7: an offline check of a saved session leaves this device's sync bookkeeping alone. */
+    @Test
+    fun adoptSessionOfflineForgetsNothing(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val keyStore = InMemoryKeyStore()
+            keyStore.saveWrappedNoteKey("note-1", WrappedKey("ct", "iv"))
+            val stateStore = InMemorySyncStateStore(org.samesame.notes.sync.core.outbox.SyncStateSnapshot(vaultCursor = 7L))
+            var resets = 0
+            val controller = controllerWith(scope, keyStore, stateStore = stateStore, onVaultReset = { resets++ }) {
+                it.refreshError = SyncTransportException(null, "NETWORK", "offline")
+            }
+            val saved = AuthSession("https://own.example.com", "default", "dev-old", "tok", "ref", 1L, 1L)
+            val ex = assertThrows(SyncSetupException::class.java) {
+                runBlocking { controller.adoptSession(saved, SyncCrypto.generateRandomKey()) }
+            }
+            assertThat(ex.error).isEqualTo(SyncSetupError.Network)
+            assertThat(resets).isEqualTo(0)
+            assertThat(stateStore.load().vaultCursor).isEqualTo(7L)
+            assertThat(keyStore.loadWrappedNoteKey("note-1")).isNotNull()
+            assertThat(keyStore.loadSession()).isNull()
+            assertThat(controller.status.value).isEqualTo(SyncStatus.Off)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    /** FIX7: once the server rotated the refresh token, the new token is kept even if the caller goes away. */
+    @Test
+    fun adoptSessionKeepsTheRotatedTokenWhenCancelledAfterTheCheck(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val keyStore = SuspendingKeyStore()
+            val created = mutableListOf<FakeTransport>()
+            val controller = controllerWith(scope, keyStore) { created += it }
+            val vaultKey = SyncCrypto.generateRandomKey()
+            val saved = AuthSession("https://own.example.com", "default", "dev-old", "tok", "ref", 1L, 1L)
+            controller.adoptSession(saved, vaultKey)
+            assertThat(keyStore.loadSession()?.refreshToken).isEqualTo("ref-rotated-1")
+            assertThat(controller.setup.value.enabled).isTrue()
+
+            // Cancelled while the server check runs: nothing half-adopted is left behind.
+            controller.turnOff()
+            val gate = CompletableDeferred<Unit>()
+            val entered = CompletableDeferred<Unit>()
+            val controller2 = controllerWith(scope, keyStore) { it.refreshGate = gate; it.refreshEntered = entered }
+            val job = launch(Dispatchers.Default) { controller2.adoptSession(saved, vaultKey) }
+            entered.await()
+            job.cancel()
+            job.join()
+            assertThat(keyStore.loadSession()).isNull()
+            assertThat(keyStore.loadVaultKey()).isNull()
+            assertThat(controller2.status.value).isEqualTo(SyncStatus.Off)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    /** FIX7: an engine stopped while its start is still connecting must not subscribe or sync afterwards. */
+    @Test
+    fun stoppedEngineDoesNotFinishALateStart(): Unit = runBlocking {
+        val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val keyStore = InMemoryKeyStore().apply {
+                saveVaultKey(SyncCrypto.generateRandomKey())
+                saveSession(AuthSession("https://own.example.com", "default", "dev", "tok", "ref", 999_999L, 1L))
+            }
+            val transport = FakeTransport("https://own.example.com", "default", keyStore)
+            transport.connectGate = CompletableDeferred()
+            val engine = DefaultSyncEngine(
+                transport, keyStore, InMemoryLocalNoteStore(), InMemorySyncStateStore(),
+                org.samesame.notes.sync.records.HlcClock("dev", { 1L }), { 1L }, scope = engineScope,
+            )
+            val starting = launch(Dispatchers.Default) { engine.start() }
+            transport.connectEntered.await()
+            engine.stop()
+            transport.connectGate!!.complete(Unit)
+            starting.join()
+
+            assertThat(transport.eventFlow.subscriptionCount.value).isEqualTo(0)
+            assertThat(transport.pullCatalogCalls).isEqualTo(0)
+            assertThat(engine.status.value).isEqualTo(SyncStatus.Off)
+        } finally {
+            engineScope.cancel()
         }
     }
 }

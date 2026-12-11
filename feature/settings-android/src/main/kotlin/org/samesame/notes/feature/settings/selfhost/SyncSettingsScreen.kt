@@ -63,6 +63,7 @@ import org.samesame.notes.feature.settings.RowDivider
 import org.samesame.notes.feature.settings.SectionHeader
 import org.samesame.notes.feature.settings.SettingsRow
 import org.samesame.notes.feature.settings.SettingsScaffold
+import org.samesame.notes.sync.api.SyncSetup
 
 /**
  * Settings > Sync screen (FINDINGS.md screens 1 & 10).
@@ -73,6 +74,8 @@ import org.samesame.notes.feature.settings.SettingsScaffold
 internal fun SyncSettingsPage(
     onBack: () -> Unit,
     onOpenWizard: () -> Unit,
+    /** The live sync state: "Paired as owner" comes from it, never from the stored deploy record alone. */
+    syncSetup: SyncSetup,
     viewModel: SelfHostWizardViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -110,12 +113,7 @@ internal fun SyncSettingsPage(
                 GroupCard {
                     SettingsRow(
                         title = cloud.url.removePrefix("https://"),
-                        summary = buildString {
-                            append("Server ${cloud.serverVersion}")
-                            cloud.serverBuild?.let { append(" ($it)") }
-                            if (cloud.pairedAsOwner) append(" • Paired as owner")
-                            if (state.updateAvailable) append(" • Update available (${state.bundledVersionLabel})")
-                        },
+                        summary = cloudRowSummary(cloud, syncSetup, state.updateAvailable, state.bundledVersionLabel),
                         onClick = { openUrl(context, cloud.url) },
                     )
                     RowDivider()
@@ -819,6 +817,25 @@ private fun ErrorStep(
             Text("Try again")
         }
     }
+}
+
+/**
+ * The "your cloud" row summary. The connection part is derived from the live [setup] (as Settings > Sync does in
+ * SyncSettings.kt): a stored "paired as owner" flag alone says nothing once sync is off or points elsewhere.
+ */
+internal fun cloudRowSummary(
+    cloud: DeployedCloudInfo,
+    setup: SyncSetup,
+    updateAvailable: Boolean,
+    bundledVersionLabel: String,
+): String = buildString {
+    append("Server ${cloud.serverVersion}")
+    cloud.serverBuild?.let { append(" ($it)") }
+    when (val connection = deriveOwnCloudConnection(cloud, setup)) {
+        is OwnCloudConnection.Connected -> append(if (connection.asOwner) " • Paired as owner" else " • Connected")
+        is OwnCloudConnection.NotConnected -> append(" • Not connected")
+    }
+    if (updateAvailable) append(" • Update available ($bundledVersionLabel)")
 }
 
 private fun openUrl(context: Context, url: String) {

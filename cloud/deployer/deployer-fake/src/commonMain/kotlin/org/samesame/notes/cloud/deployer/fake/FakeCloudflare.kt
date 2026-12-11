@@ -82,6 +82,16 @@ class FakeCloudflare(
     /** How many `/api/health` calls fail before the Worker answers (0 = answers at once). */
     var healthFailures: Int = 0
 
+    /** How many `GET .../secrets` calls fail with [secretsFailureStatus] (a transient Cloudflare error). */
+    var secretsFailures: Int = 0
+    var secretsFailureStatus: Int = 503
+
+    /**
+     * How many `/api/health` calls right after an upload still answer with the previous upload's `build` (Cloudflare's
+     * edge serving the old version while a new one rolls out). 0 = the new build answers at once.
+     */
+    var healthBuildLag: Int = 0
+
     /** subdomain names already used by somebody else on Cloudflare. */
     val takenSubdomains: MutableSet<String> = mutableSetOf("taken")
 
@@ -98,6 +108,8 @@ class FakeCloudflare(
 
     private var dohCalls: Int = 0
     private var healthCalls: Int = 0
+    private var staleBuildAnswersLeft: Int = 0
+    private var previousBuild: String? = null
 
     // ---------------------------------------------------------------- transport
 
@@ -264,6 +276,10 @@ class FakeCloudflare(
 
     private fun listSecrets(accountId: String, worker: String): HttpResponse {
         val script = scripts[key(accountId, worker)] ?: return error(404, 10007, "Worker not found")
+        if (secretsFailures > 0) {
+            secretsFailures--
+            return error(secretsFailureStatus, 10013, "An unknown error has occurred")
+        }
         val names = buildList {
             if (script.hasSetupCode) add("SETUP_CODE")
             if (script.hasTokenSecret) add("TOKEN_SECRET")
@@ -333,6 +349,10 @@ class FakeCloudflare(
             return error(400, 10021, "The upload would remove the TOKEN_SECRET secret (send keep_bindings or the secret)")
         }
 
+        if (existing != null) {
+            previousBuild = plainVar(worker, "CLOUD_BUILD")
+            staleBuildAnswersLeft = healthBuildLag
+        }
         val script = existing ?: Script(accountId, worker, metadata, newTag, modulePart.content.size)
         script.metadata = metadata
         script.migrationTag = newTag
@@ -428,7 +448,12 @@ class FakeCloudflare(
         }
         // Same shape as cloud/worker/src/index.ts: `build` only when the CLOUD_BUILD var was uploaded.
         val worker = workerAt(host)
-        val build = worker?.let { plainVar(it.name, "CLOUD_BUILD") }
+        val build = if (staleBuildAnswersLeft > 0) {
+            staleBuildAnswersLeft--
+            previousBuild
+        } else {
+            worker?.let { plainVar(it.name, "CLOUD_BUILD") }
+        }
         val body = buildJsonObject {
             put("ok", true)
             put("service", "samesame-cloud")

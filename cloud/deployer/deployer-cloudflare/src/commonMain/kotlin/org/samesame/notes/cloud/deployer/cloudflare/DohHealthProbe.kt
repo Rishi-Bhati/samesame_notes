@@ -82,16 +82,25 @@ class DohHealthProbe(
      * Polls DoH until DNS exists, then polls `GET <url>/api/health`, up to [maxAttempts] tries separated by
      * [intervalMillis]. Emits progress updates on every attempt via [progress].
      *
+     * With [expectedBuild] (an update to an address that already answers), a healthy answer from the previous build
+     * is not accepted at once: Cloudflare's edge keeps serving the old version for a few seconds while it rolls out.
+     * Polling goes on for up to [staleBuildAttempts] more tries; after that the stale answer is returned (the server
+     * is healthy, only the rollout is slow) and the caller decides what to show.
+     *
      * Returns what the health endpoint reported on success, or throws [HealthProbeFailed].
      */
     fun waitForHealth(
         url: String,
         progress: DeployProgress = DeployProgress.None,
         notes: MutableList<String> = mutableListOf(),
+        expectedBuild: String? = null,
+        staleBuildAttempts: Int = DEFAULT_STALE_BUILD_ATTEMPTS,
     ): HealthResponse {
         val host = extractHost(url)
         val totalSeconds = ((maxAttempts * intervalMillis) / 1_000L).coerceAtLeast(1L)
         var dnsReady = dohEndpoint == null || host == null || isLoopbackHost(host)
+        var stale: HealthResponse? = null
+        var staleTries = 0
 
         for (attempt in 0 until maxAttempts) {
             if (isCancelled()) {
@@ -108,17 +117,26 @@ class DohHealthProbe(
                     continue
                 }
                 progress.onStep(DeployStep.HealthCheck, "Address found on DNS, waiting for HTTPS ($timeNote)")
+            } else if (stale != null) {
+                progress.onStep(DeployStep.HealthCheck, "Waiting for Cloudflare to switch to the new version ($timeNote)")
             } else {
                 progress.onStep(DeployStep.HealthCheck, "Checking your cloud ($timeNote)")
             }
 
             val health = fetchHealth(url)
             if (health != null) {
-                if (attempt > 0) notes += "Your cloud answered after ${attempt + 1} tries."
-                return health
+                if (expectedBuild == null || health.build == expectedBuild) {
+                    if (attempt > 0) notes += "Your cloud answered after ${attempt + 1} tries."
+                    return health
+                }
+                // Healthy, but still the previous build: give the rollout a bounded amount of time.
+                stale = health
+                staleTries++
+                if (staleTries > staleBuildAttempts) return health
             }
             if (attempt + 1 < maxAttempts) sleeper.sleep(intervalMillis)
         }
+        stale?.let { return it }
 
         val detail = if (!dnsReady) {
             "DNS did not resolve after $maxAttempts tries"
@@ -165,6 +183,8 @@ class DohHealthProbe(
         const val DEFAULT_DOH_ENDPOINT = "https://cloudflare-dns.com/dns-query"
         const val DEFAULT_MAX_ATTEMPTS = 120 // 120 * 5s = 10 minutes
         const val DEFAULT_INTERVAL_MILLIS = 5_000L
+        /** Extra tries while an updated address still reports the previous build: 24 x 5s = 2 minutes. */
+        const val DEFAULT_STALE_BUILD_ATTEMPTS = 24
         private val DNS_RECORD_TYPES = listOf("A", "AAAA", "CNAME")
 
         internal fun extractHost(url: String): String? {

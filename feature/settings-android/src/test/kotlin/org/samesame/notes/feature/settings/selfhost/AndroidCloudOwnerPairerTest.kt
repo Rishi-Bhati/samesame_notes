@@ -215,4 +215,17 @@ class AndroidCloudOwnerPairerTest {
         assertThat(failure.cloudHasOwner).isTrue()
         assertThat(store.cleared).isFalse()
     }
+
+    /** FIX7: offline is not "the cloud has an owner": nothing is marked, the saved session is kept for a retry. */
+    @Test
+    fun offlineLegacySessionCheckIsARetryableFailure() = runBlocking {
+        val controller = FakeSyncController(SyncSetup(enabled = false)).apply {
+            adoptFailure = SyncSetupException(SyncSetupError.Network, "timeout")
+        }
+        val store = FakeLegacyStore(legacy())
+        val failure = AndroidCloudOwnerPairer(controller, store).restoreSavedSession("https://own.workers.dev") as PairingOutcome.Failure
+        assertThat(failure.cloudHasOwner).isFalse()
+        assertThat(failure.message).isEqualTo(AndroidCloudOwnerPairer.CANT_REACH_CLOUD)
+        assertThat(store.cleared).isFalse()
+    }
 }

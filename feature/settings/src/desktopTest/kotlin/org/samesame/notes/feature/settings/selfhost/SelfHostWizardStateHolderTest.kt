@@ -91,6 +91,7 @@ class SelfHostWizardStateHolderTest {
         bundleBuild: String? = null,
         pairedCalls: MutableList<Pair<String, String>> = mutableListOf(),
         movedFromPreviousCloud: Boolean = false,
+        ownerPairer: CloudOwnerPairer? = null,
     ): SelfHostWizardStateHolder {
         val deployer = CloudflareDeployer(
             transport = fake,
@@ -104,7 +105,7 @@ class SelfHostWizardStateHolderTest {
             tokenStore = tokenStore,
             configStore = configStore,
             bundleProvider = WorkerBundleProvider { testBundle(bundleVersion, bundleBuild) },
-            ownerPairer = CloudOwnerPairer { url, code, _ ->
+            ownerPairer = ownerPairer ?: CloudOwnerPairer { url, code, _ ->
                 pairedCalls += url to code
                 PairingOutcome.Success(
                     session = AuthSession(
@@ -368,5 +369,80 @@ class SelfHostWizardStateHolderTest {
         holder.checkForCloudUpdate()
         advanceUntilIdle()
         assertFalse(holder.state.value.updateAvailable)
+    }
+
+    private fun ownCloud(pairedAsOwner: Boolean = false) = DeployedCloudInfo(
+        url = "https://samesame-cloud.samesame-owner.workers.dev",
+        accountId = FakeCloudflare.DEFAULT_ACCOUNT_ID,
+        workerName = "samesame-cloud",
+        serverVersion = "0.2.0",
+        accountSubdomain = "samesame-owner",
+        pairedAsOwner = pairedAsOwner,
+    )
+
+    /** A pairer whose saved-session check fails with [failure]. */
+    private fun restoringPairer(failure: PairingOutcome.Failure) = object : CloudOwnerPairer {
+        override suspend fun pairAsOwner(serverUrl: String, setupCode: String, deviceName: String): PairingOutcome =
+            error("not expected")
+        override suspend fun restoreSavedSession(serverUrl: String): PairingOutcome = failure
+    }
+
+    /** FIX7: offline while checking a saved session must not claim the cloud has an owner. */
+    @Test
+    fun `connect this device offline shows a retryable error and changes nothing`() = runTest(testDispatcher) {
+        val configStore = InMemoryConfigStore(ownCloud())
+        val holder = createHolder(
+            FakeCloudflare(),
+            this,
+            configStore = configStore,
+            ownerPairer = restoringPairer(PairingOutcome.Failure("Can't reach your cloud.", cloudHasOwner = false)),
+        )
+
+        holder.connectThisDevice()
+        advanceUntilIdle()
+
+        val st = holder.state.value
+        assertEquals(PairingState.Failed, st.pairingState)
+        assertEquals("Can't reach your cloud.", st.pairingError)
+        assertNull(st.connectPrompt)
+        assertFalse(assertNotNull(configStore.load()).ownerClaimed)
+    }
+
+    @Test
+    fun `connect this device with a refused saved session asks to join the existing vault`() = runTest(testDispatcher) {
+        val configStore = InMemoryConfigStore(ownCloud())
+        val holder = createHolder(
+            FakeCloudflare(),
+            this,
+            configStore = configStore,
+            ownerPairer = restoringPairer(PairingOutcome.Failure("revoked", cloudHasOwner = true)),
+        )
+
+        holder.connectThisDevice()
+        advanceUntilIdle()
+
+        assertEquals(ConnectPrompt.JoinExisting, holder.state.value.connectPrompt)
+        assertTrue(assertNotNull(configStore.load()).ownerClaimed)
+    }
+
+    /** FIX7 (minor): a Worker deleted on Cloudflare is not offered an update. */
+    @Test
+    fun `a deleted worker offers no update`() = runTest(testDispatcher) {
+        val cfToken = "cfut_deletedworker0123456789abcdef01"
+        val fake = FakeCloudflare(token = cfToken).apply { subdomains[FakeCloudflare.DEFAULT_ACCOUNT_ID] = "samesame-owner" }
+        val holder = createHolder(
+            fake,
+            this,
+            InMemoryTokenStore(cfToken),
+            InMemoryConfigStore(ownCloud(pairedAsOwner = true).copy(serverVersion = "0.1.0")),
+            bundleVersion = "0.2.0",
+        )
+        assertTrue(holder.state.value.updateAvailable)
+
+        holder.checkForCloudUpdate()
+        advanceUntilIdle()
+
+        assertFalse(holder.state.value.updateAvailable)
+        assertFalse(holder.state.value.checkingUpdate)
     }
 }

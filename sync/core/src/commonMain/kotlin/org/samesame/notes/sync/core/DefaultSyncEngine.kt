@@ -1,5 +1,6 @@
 package org.samesame.notes.sync.core
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -84,31 +85,41 @@ class DefaultSyncEngine(
     private var eventJob: Job? = null
     private var started = false
 
+    /** Bumped by every [stop]: a [start] still connecting from before must not subscribe or sync afterwards. */
+    private var generation = 0L
+
     override suspend fun start() {
-        syncMutex.withLock {
+        val myGeneration = syncMutex.withLock {
             if (started) return
             started = true
+            generation
         }
         val state = stateStore.load()
         _status.value = SyncStatus.Syncing(pendingUpdates = state.outbox.size)
         try {
             transport.connect()
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             _status.value = SyncStatus.Offline(pendingUpdates = state.outbox.size)
         }
-        eventJob = scope.launch {
-            transport.events.collect { event ->
-                handleVaultEvent(event)
-            }
+        val subscribed = syncMutex.withLock {
+            if (!started || generation != myGeneration) return
+            scope.launch {
+                transport.events.collect { event ->
+                    handleVaultEvent(event)
+                }
+            }.also { eventJob = it }
         }
+        if (!subscribed.isActive) return
         syncNow()
     }
 
     override suspend fun stop() {
-        eventJob?.cancel()
-        eventJob = null
         syncMutex.withLock {
             started = false
+            generation++
+            eventJob?.cancel()
+            eventJob = null
         }
         runCatching { transport.disconnect() }
         _status.value = SyncStatus.Off

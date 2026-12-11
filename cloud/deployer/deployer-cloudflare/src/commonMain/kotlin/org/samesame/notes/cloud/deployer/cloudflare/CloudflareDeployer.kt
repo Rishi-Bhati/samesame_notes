@@ -54,6 +54,8 @@ class CloudflareDeployer(
     /** DoH endpoint used before probing HTTPS so local OS DNS does not negative-cache NXDOMAIN. Null disables DoH. */
     private val dohEndpoint: String? = DohHealthProbe.DEFAULT_DOH_ENDPOINT,
     private val isCancelled: () -> Boolean = { false },
+    /** Extra health tries while an updated Worker still reports the previous build (bounded rollout wait). */
+    private val staleBuildAttempts: Int = DohHealthProbe.DEFAULT_STALE_BUILD_ATTEMPTS,
 ) : CloudDeployer {
 
     private val healthProbe: DohHealthProbe
@@ -151,10 +153,18 @@ class CloudflareDeployer(
             }
 
             progress.onStep(DeployStep.HealthCheck, url)
-            val health = try {
-                healthProbe.waitForHealth(url, progress, notes)
+            // On an existing Worker the old version keeps answering while Cloudflare rolls out the new one: wait
+            // (bounded) for the new build, so the app does not save the old build and keep showing "Update available".
+            val expectedBuild = if (existing.exists) request.bundle.build else null
+            var health = try {
+                healthProbe.waitForHealth(url, progress, notes, expectedBuild = expectedBuild, staleBuildAttempts = staleBuildAttempts)
             } catch (failed: DohHealthProbe.HealthProbeFailed) {
                 throw Stop(failed.error)
+            }
+            if (expectedBuild != null && health.build != expectedBuild) {
+                // The upload succeeded and the cloud is healthy; only the rollout is slow. Report what was uploaded.
+                notes += "Cloudflare is still switching your cloud to the new version. It finishes on its own in a minute or two."
+                health = health.copy(version = request.bundle.version, build = expectedBuild)
             }
             DeployResult.Success(
                 url = url,
@@ -266,7 +276,15 @@ class CloudflareDeployer(
         if (!list.success) throw errorFor(list, "Workers Scripts: Edit", DeployStep.CheckExisting)
         val script = list.result.objects().firstOrNull { it.str("id") == worker } ?: return Existing(false, null, false, false)
         val secrets = cf.get("/accounts/$account/workers/scripts/$worker/secrets")
-        val secretNames = if (secrets.success) secrets.result.objects().mapNotNull { it.str("name") }.toSet() else emptySet()
+        // Fail closed: reading "no secrets" on a live Worker would make a new SETUP_CODE and TOKEN_SECRET and drop
+        // keep_bindings, which logs every device out. Nothing has been changed yet, so the user can just try again.
+        if (!secrets.success) {
+            if (secrets.status == 401 || secrets.status == 403 || looksLikeAccountBlock(secrets)) {
+                throw errorFor(secrets, "Workers Scripts: Edit", DeployStep.CheckExisting)
+            }
+            throw Stop(DeployError.Unexpected(secrets.status, SECRETS_UNREADABLE))
+        }
+        val secretNames = secrets.result.objects().mapNotNull { it.str("name") }.toSet()
         return Existing(
             exists = true,
             migrationTag = script.str("migration_tag"),
@@ -353,8 +371,9 @@ class CloudflareDeployer(
                 put("text", newTokenSecret)
             })
         }
-        // Without this an update would wipe existing secrets (uploads replace bindings).
-        if (existing.hasSetupCode || existing.hasTokenSecret || (newSetupCode == null && newTokenSecret == null)) {
+        // Without this an update would wipe existing secrets (uploads replace bindings). Always sent for a Worker that
+        // already exists: its secrets are never dropped, whatever we think it has.
+        if (existing.exists || existing.hasSetupCode || existing.hasTokenSecret || (newSetupCode == null && newTokenSecret == null)) {
             putJsonArray("keep_bindings") { add(JsonPrimitive("secret_text")) }
         }
         migrationsFor(bundle, existing.migrationTag)?.let { put("migrations", it) }
@@ -445,6 +464,8 @@ class CloudflareDeployer(
         const val MIN_CLIENT_VERSION_BINDING = "MIN_CLIENT_VERSION"
         const val VERSION_BINDING = "CLOUD_VERSION"
         const val BUILD_BINDING = "CLOUD_BUILD"
+        internal const val SECRETS_UNREADABLE =
+            "Could not check your cloud's secrets, so nothing was changed. Press Try again."
         private val BLOCK_WORDS = listOf("payment", "verify your email", "email verification", "billing", "subscription")
     }
 }
