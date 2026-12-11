@@ -19,7 +19,6 @@ import org.samesame.notes.core.data.pdf.PdfCoordinates
 import org.samesame.notes.core.model.document.PageSpec
 import org.samesame.notes.core.model.document.PdfMarkupKind
 import org.samesame.notes.core.model.document.QuadPu
-import org.samesame.notes.core.model.document.RectPu
 import org.samesame.notes.core.model.pdf.PdfLinkDestination
 import org.samesame.notes.feature.composer.canvas.DocumentLayout
 import org.samesame.notes.feature.composer.canvas.Viewport
@@ -35,7 +34,7 @@ private const val LINE_COLOR = 0xFFE53935L
  */
 @Composable
 fun rememberPdfInteraction(
-    host: PdfEngineHost,
+    host: PdfTextHost,
     pages: List<PageSpec>,
     layout: DocumentLayout,
     viewport: Viewport,
@@ -52,6 +51,8 @@ fun rememberPdfInteraction(
     val enabledNow by rememberUpdatedState(enabled)
     // The markup a tap picked: (page index, markup id); it shows its own menu until a tap elsewhere.
     var pickedMarkup by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    // The selection bar and markup menu: a press on them belongs to their buttons, not to the page below (PDF-46).
+    val chrome = remember { PdfChromeBounds() }
 
     LaunchedEffect(enabled) { if (!enabled) { selection.clear(); pickedMarkup = null } }
     // Start extracting the text of the pages in view, so a long press finds its words ready.
@@ -93,9 +94,9 @@ fun rememberPdfInteraction(
         selection.clear()
     }
 
-    val pressModifier = Modifier.pdfPresses(
+    val pressModifier = chrome.host.pdfPresses(
             onTap = { p ->
-                if (!enabledNow) return@pdfPresses
+                if (!enabledNow || chrome.contains(p)) return@pdfPresses
                 val i = pageAt(p)
                 val pdf = pagesNow.getOrNull(i)?.pdf
                 val text = if (pdf != null) host.pageText(pdf, i) else null
@@ -122,7 +123,7 @@ fun rememberPdfInteraction(
                 }
             },
             onLongPress = { p ->
-                if (!enabledNow) return@pdfPresses false
+                if (!enabledNow || chrome.contains(p)) return@pdfPresses false
                 val i = pageAt(p)
                 val pdf = pagesNow.getOrNull(i)?.pdf ?: return@pdfPresses false
                 val text = host.pageText(pdf, i) ?: return@pdfPresses false
@@ -140,11 +141,7 @@ fun rememberPdfInteraction(
         val i = selection.selectedPage ?: return null
         val text = pagesNow.getOrNull(i)?.pdf?.let { host.pageText(it, i) } ?: return null
         val (w, transform) = fitOf(i) ?: return null
-        val quads = selection.selectionRectsPt(text).map { r ->
-            val pu = PdfCoordinates.ptToPagePu(r, w, transform)
-            QuadPu.fromRect(RectPu(pu.left, pu.top, pu.right, pu.bottom))
-        }
-        return i to quads
+        return i to PdfMarkupQuads.fromSelection(selection.selectionRectsPt(text), w, transform)
     }
 
     return PdfInteraction(pressModifier) {
@@ -157,6 +154,7 @@ fun rememberPdfInteraction(
                     pageIndex = picked.first,
                     layout = layout,
                     viewport = viewport,
+                    menuModifier = chrome.part("markupMenu"),
                     onDelete = {
                         onRemoveMarkups(picked.first, setOf(picked.second))
                         pickedMarkup = null
@@ -172,6 +170,7 @@ fun rememberPdfInteraction(
                 pageFitProvider = { i -> fitOf(i) },
                 layout = layout,
                 viewport = viewport,
+                barModifier = chrome.part("selectionBar"),
                 onRemoveMarkup = covered?.takeIf { it.second.isNotEmpty() }?.let { (i, hits) ->
                     {
                         // Select it -> Delete: every markup the selection covers goes in one undo step.

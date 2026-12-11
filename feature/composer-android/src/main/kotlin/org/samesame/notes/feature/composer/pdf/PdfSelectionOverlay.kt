@@ -66,6 +66,8 @@ fun PdfSelectionOverlay(
     layout: DocumentLayout,
     viewport: Viewport,
     modifier: Modifier = Modifier,
+    /** Goes on the floating action bar (lets the page tap handler skip presses on it). */
+    barModifier: Modifier = Modifier,
     /** Highlight / underline / strike the selection (null hides the three buttons). The caller clears the selection. */
     onMarkup: ((PdfMarkupKind) -> Unit)? = null,
     /** Removes the markups under the selection (null hides the button: nothing is marked there). */
@@ -209,7 +211,8 @@ fun PdfSelectionOverlay(
                 shadowElevation = 6.dp,
                 modifier = Modifier
                     .offset { menuOffset }
-                    .wrapContentSize(),
+                    .wrapContentSize()
+                    .then(barModifier),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

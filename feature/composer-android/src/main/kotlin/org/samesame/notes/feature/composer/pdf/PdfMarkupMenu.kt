@@ -42,6 +42,8 @@ internal fun PdfMarkupMenu(
     pageIndex: Int,
     layout: DocumentLayout,
     viewport: Viewport,
+    /** Goes on the floating bar (lets the page tap handler skip presses on it). */
+    menuModifier: Modifier = Modifier,
     onDelete: () -> Unit,
 ) {
     if (pageIndex !in 0 until layout.pageCount) return
@@ -73,7 +75,7 @@ internal fun PdfMarkupMenu(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surfaceVariant,
             shadowElevation = 6.dp,
-            modifier = Modifier.offset { menuOffset }.wrapContentSize(),
+            modifier = Modifier.offset { menuOffset }.wrapContentSize().then(menuModifier),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
                 TextButton(onClick = onDelete) {
