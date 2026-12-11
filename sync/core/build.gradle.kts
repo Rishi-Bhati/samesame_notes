@@ -21,3 +21,9 @@ kotlin {
         }
     }
 }
+
+// The Android host JVM has no libss_text_crdt, so the Loro merge suite runs on desktop and wasmJs only
+// (:sync:text-crdt-loro covers loading the library on the Android host).
+tasks.withType<Test>().matching { it.name == "testAndroidHostTest" }.configureEach {
+    filter.excludeTestsMatching("*CrdtSyncMergeTest")
+}
