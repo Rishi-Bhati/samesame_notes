@@ -20,6 +20,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -113,9 +114,30 @@ fun AppPushDrawer(
             scope.launch { state.settle(if (DrawerSwipe.shouldOpen(state.fraction.value, velocity)) 1f else 0f) }
         },
     )
-    // A horizontal drag anywhere over the content opens the drawer; vertical scrolling and taps are untouched because the
-    // drag only starts after horizontal touch slop. Edge controls (the scroll bar strip) sit above the content and take their own touches.
-    val contentSwipe = dragModifier
+    val endExclusionPx = rememberUpdatedState(with(LocalDensity.current) { openSwipeEndExclusion.toPx() })
+    val gesturesAllowed = rememberUpdatedState(gesturesEnabled)
+    // Only claim rightward drags while closed so leftward drags pass through to an outer end-page swipe.
+    val contentSwipe = Modifier.pointerInput(state, widthPx) {
+        var fraction = 0f
+        detectDirectionalSwipe(
+            towardsRight = true,
+            allowed = { gesturesAllowed.value },
+            canStart = { x -> gesturesAllowed.value && state.fraction.value == 0f && x <= size.width - endExclusionPx.value },
+            onStart = {
+                fraction = state.fraction.value
+                scope.launch { state.fraction.snapTo(fraction) }
+            },
+            onDrag = { deltaX ->
+                if (widthPx > 0f) fraction = (fraction + deltaX / widthPx).coerceIn(0f, 1f)
+                val target = fraction
+                scope.launch { state.fraction.snapTo(target) }
+            },
+            onSettle = { velocityX, cancelled ->
+                val targetOpen = !cancelled && DrawerSwipe.shouldOpen(fraction, velocityX)
+                scope.launch { state.settle(if (targetOpen) 1f else 0f) }
+            },
+        )
+    }
     PlatformBackHandler(enabled = open) { scope.launch { state.close() } }
     Box(modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().then(contentSwipe).graphicsLayer { translationX = state.fraction.value * widthPx }) { content() }

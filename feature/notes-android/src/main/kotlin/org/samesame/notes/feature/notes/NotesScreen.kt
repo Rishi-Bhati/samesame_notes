@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -49,6 +51,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -73,6 +77,7 @@ import org.samesame.notes.core.designsystem.component.CollapsingHeaderScaffold
 import org.samesame.notes.core.designsystem.component.EmptyState
 import org.samesame.notes.core.designsystem.component.AppDialog
 import org.samesame.notes.core.designsystem.component.AppDropdownMenu
+import org.samesame.notes.core.designsystem.component.AppEndPage
 import org.samesame.notes.core.designsystem.component.AppPushDrawer
 import org.samesame.notes.core.designsystem.component.rememberPushDrawerState
 import org.samesame.notes.core.designsystem.component.FastScrollBar
@@ -109,6 +114,11 @@ import org.samesame.notes.feature.lock.LockFlowTransition
 import org.samesame.notes.feature.lock.LockAuthMode
 import org.samesame.notes.feature.lock.UnlockConfirmDialog
 
+/** The Files page that a leftward swipe on the notes home slides in; `onAtRootChange(false)` turns off swipe-to-close. */
+typealias FilesPageContent = @Composable (close: () -> Unit, onAtRootChange: (Boolean) -> Unit) -> Unit
+
+private val ScrollBarExclusion = 24.dp
+
 private enum class Page { Notes, ManageFolders, Search, SearchSettings, Move }
 
 @Composable
@@ -117,12 +127,13 @@ fun NotesRoute(
     onOpenSettings: () -> Unit,
     onOpenSyncSettings: () -> Unit = onOpenSettings,
     onOpenFiles: () -> Unit = {},
+    filesPage: FilesPageContent? = null,
     viewModel: NotesViewModel = hiltViewModel(),
     drawerFiles: DrawerFilesViewModel = hiltViewModel(),
     syncStatusViewModel: SyncStatusViewModel = hiltViewModel(),
 ) = FontSectionScope(FontSection.Notes) {
     val syncStatus by syncStatusViewModel.status.collectAsStateWithLifecycle()
-    NotesRouteContent(onOpenNote, onOpenSettings, onOpenSyncSettings, onOpenFiles, syncStatus, viewModel, drawerFiles)
+    NotesRouteContent(onOpenNote, onOpenSettings, onOpenSyncSettings, onOpenFiles, filesPage, syncStatus, viewModel, drawerFiles)
 }
 
 @Composable
@@ -131,6 +142,7 @@ private fun NotesRouteContent(
     onOpenSettings: () -> Unit,
     onOpenSyncSettings: () -> Unit,
     onOpenFiles: () -> Unit,
+    filesPage: FilesPageContent?,
     syncStatus: org.samesame.notes.sync.api.SyncStatus,
     viewModel: NotesViewModel,
     drawerFiles: DrawerFilesViewModel,
@@ -148,6 +160,7 @@ private fun NotesRouteContent(
             syncStatus = syncStatus,
             filesCount = filesCount,
             onOpenFiles = onOpenFiles,
+            filesPage = filesPage,
             onOpenSearch = { page = Page.Search },
             onManageFolders = { page = Page.ManageFolders },
             onMove = { page = Page.Move },
@@ -254,11 +267,18 @@ internal fun NotesScreen(
     syncStatus: org.samesame.notes.sync.api.SyncStatus = org.samesame.notes.sync.api.SyncStatus.Off,
     filesCount: Int = 0,
     onOpenFiles: () -> Unit = {},
+    filesPage: FilesPageContent? = null,
     onOpenSearch: () -> Unit,
     onManageFolders: () -> Unit,
     onMove: () -> Unit,
 ) {
     val drawerState = rememberPushDrawerState()
+    // Saveable like the drawer: a rotated activity brings the Files page back where it was.
+    val filesState = rememberPushDrawerState()
+    var filesAtRoot by remember { mutableStateOf(true) }
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val systemGestures = WindowInsets.systemGestures
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     fun message(text: String) { scope.launch { snackbar.currentSnackbarData?.dismiss(); snackbar.showSnackbar(text) } }
@@ -397,238 +417,251 @@ internal fun NotesScreen(
     val isEmpty = state.notes.isEmpty() && state.visibleFolders.isEmpty() && state.trashFolders.isEmpty()
 
     Box(Modifier.fillMaxSize()) {
-        AppPushDrawer(
-            state = drawerState,
-            drawerWidth = DrawerWidth,
-            gesturesEnabled = !state.selecting,
-            // The scroll bar's 24 dp touch strip keeps its own vertical drags.
-            openSwipeEndExclusion = 24.dp,
-            drawerContent = {
-                fun close(action: () -> Unit) { action(); scope.launch { drawerState.close() } }
-                FontSectionScope(FontSection.Drawer) {
-                NotesDrawer(
-                    selected = state.filter,
-                    allCount = state.allNotesCount,
-                    foldersCount = state.rootFolderCount,
-                    favoritesCount = state.favoritesCount,
-                    lockedCount = state.lockedCount,
-                    onSelectAll = { close { viewModel.selectFilter(NoteFilter.All) } },
-                    onSelectTrash = { close { viewModel.selectFilter(NoteFilter.Trash) } },
-                    onSelectFolders = { close { viewModel.selectFilter(NoteFilter.Uncategorized) } },
-                    onSelectFavorites = { close { viewModel.selectFilter(NoteFilter.Favorites) } },
-                    onSelectLocked = { close { viewModel.selectFilter(NoteFilter.Locked) } },
-                    showFolderCards = state.preferences.showFolderCards,
-                    onShowFolderCards = viewModel::setShowFolderCards,
-                    onManageFolders = onManageFolders,
-                    onOpenSettings = onOpenSettings,
-                    filesCount = filesCount,
-                    onOpenFiles = { close { onOpenFiles() } },
-                )
-                }
-            },
+        AppEndPage(
+            state = filesState,
+            // Notes list only: Search and the other pages replace this screen, dialogs and menus are their own windows.
+            openEnabled = filesPage != null && !state.selecting && lockAction == null && drawerState.isClosed &&
+                !confirmEmpty && !importingPdf && pickedPdfs.size <= 1 && transfer == null &&
+                menu == MenuState.None && !sortMenu,
+            closeEnabled = filesAtRoot,
+            // Both swipes stay out of the system Back zones; the end edge also keeps the scroll bar's strip.
+            startExclusion = with(density) { systemGestures.getLeft(this, layoutDirection).toDp() },
+            endExclusion = with(density) { systemGestures.getRight(this, layoutDirection).toDp() }.coerceAtLeast(ScrollBarExclusion),
+            page = { close -> filesPage?.invoke(close) { filesAtRoot = it } },
         ) {
-            val drawerButton: @Composable () -> Unit = {
-                IconButton(onClick = { scope.launch { drawerState.open() } }, modifier = Modifier.size(40.dp)) {
-                    Icon(AppIcons.Menu, stringResource(R.string.feature_notes_open_drawer), tint = SameSameTheme.colors.textPrimary, modifier = Modifier.size(24.dp))
-                }
-            }
-            val bottomBar: @Composable () -> Unit = {
-                AnimatedVisibility(
-                    visible = state.selecting,
-                    enter = slideInVertically(tween(SameSameMotion.BottomBarMs, easing = SameSameMotion.SineInOut90)) { it } +
-                        expandVertically(tween(SameSameMotion.BottomBarMs, easing = SameSameMotion.SineInOut90), expandFrom = Alignment.Bottom),
-                    exit = slideOutVertically(tween(SameSameMotion.BottomBarMs, easing = SameSameMotion.SineInOut90)) { it } +
-                        shrinkVertically(tween(SameSameMotion.BottomBarMs, easing = SameSameMotion.SineInOut90), shrinkTowards = Alignment.Bottom),
-                ) {
-                    // The bar keeps its last content while it slides away (the selection is already cleared by then).
-                    val hasSelection = state.selectedCount > 0
-                    val hasNotes = state.selection.isNotEmpty()
-                    if (isTrash) {
-                        BottomActionBar(
-                            listOf(
-                                BottomBarItem(AppIcons.RestoreFromTrash, stringResource(R.string.feature_notes_action_restore), {
-                                    val toast = restoreToast(state.folderSelection.size, state.selection.size)
-                                    viewModel.restoreSelection()
-                                    message(
-                                        resources.getString(
-                                            when (toast) {
-                                                RestoreToast.Folder -> R.string.feature_notes_toast_folder_restored
-                                                RestoreToast.Folders -> R.string.feature_notes_toast_folders_restored
-                                                RestoreToast.Items -> R.string.feature_notes_toast_items_restored
-                                                RestoreToast.Note -> R.string.feature_notes_toast_note_restored
-                                                RestoreToast.Notes -> R.string.feature_notes_toast_notes_restored
-                                            },
-                                        ),
-                                    )
-                                }, hasSelection),
-                                BottomBarItem(AppIcons.Trash, stringResource(R.string.feature_notes_action_delete), { confirmDeleteForever = true }, hasSelection),
-                            ),
-                        )
-                    } else {
-                        BottomActionBar(
-                            listOf(
-                                BottomBarItem(AppIcons.FolderMove, stringResource(R.string.feature_notes_action_move), onMove, hasNotes),
-                                BottomBarItem(AppIcons.Share, stringResource(R.string.feature_notes_action_share), { beginTransfer(TransferKind.Share) }, hasNotes),
-                                BottomBarItem(AppIcons.Trash, stringResource(R.string.feature_notes_action_delete), { confirmTrash = true }, hasSelection),
-                                BottomBarItem(AppIcons.More, stringResource(R.string.feature_notes_action_more), { moreMenu = true }, hasNotes && moreItems.isNotEmpty()),
-                            ),
-                        )
+            AppPushDrawer(
+                state = drawerState,
+                drawerWidth = DrawerWidth,
+                gesturesEnabled = !state.selecting,
+                // The scroll bar's 24 dp touch strip keeps its own vertical drags.
+                openSwipeEndExclusion = ScrollBarExclusion,
+                drawerContent = {
+                    fun close(action: () -> Unit) { action(); scope.launch { drawerState.close() } }
+                    FontSectionScope(FontSection.Drawer) {
+                    NotesDrawer(
+                        selected = state.filter,
+                        allCount = state.allNotesCount,
+                        foldersCount = state.rootFolderCount,
+                        favoritesCount = state.favoritesCount,
+                        lockedCount = state.lockedCount,
+                        onSelectAll = { close { viewModel.selectFilter(NoteFilter.All) } },
+                        onSelectTrash = { close { viewModel.selectFilter(NoteFilter.Trash) } },
+                        onSelectFolders = { close { viewModel.selectFilter(NoteFilter.Uncategorized) } },
+                        onSelectFavorites = { close { viewModel.selectFilter(NoteFilter.Favorites) } },
+                        onSelectLocked = { close { viewModel.selectFilter(NoteFilter.Locked) } },
+                        showFolderCards = state.preferences.showFolderCards,
+                        onShowFolderCards = viewModel::setShowFolderCards,
+                        onManageFolders = onManageFolders,
+                        onOpenSettings = onOpenSettings,
+                        filesCount = filesCount,
+                        onOpenFiles = { close { onOpenFiles() } },
+                    )
+                    }
+                },
+            ) {
+                val drawerButton: @Composable () -> Unit = {
+                    IconButton(onClick = { scope.launch { drawerState.open() } }, modifier = Modifier.size(40.dp)) {
+                        Icon(AppIcons.Menu, stringResource(R.string.feature_notes_open_drawer), tint = SameSameTheme.colors.textPrimary, modifier = Modifier.size(24.dp))
                     }
                 }
-            }
-            val fab: @Composable () -> Unit = {
-                MotionPopup(visible = !state.selecting && !isTrash, motion = PopupMotion.Fab) {
-                    AppFab(AppIcons.ComposeFab, stringResource(R.string.feature_notes_new_note), {
-                        scope.launch { onOpenNote(viewModel.createNote()) }
-                    })
-                }
-            }
-            val body: @Composable () -> Unit = {
-                when {
-                    !state.loaded -> Unit
-                    isEmpty -> EmptyState(
-                        message = stringResource(emptyTitleRes(state.filter)),
-                        hint = emptyHintRes(state.filter)?.let { stringResource(it) },
-                    )
-                    else -> NotesGrid(
-                        state = state,
-                        onClickNote = { note ->
-                            when {
-                                state.selecting -> viewModel.toggleSelected(note)
-                                isTrash -> viewModel.startSelecting(note)
-                                note.isLocked -> lockAction = LockAction.Open(note.id)
-                                else -> onOpenNote(note.id)
-                            }
-                        },
-                        onLongClickNote = { note -> if (state.selecting) viewModel.toggleSelected(note) else viewModel.startSelecting(note) },
-                        onOpenFolder = { id -> if (isTrash) message(trashFolderTap) else viewModel.selectFilter(NoteFilter.InFolder(id)) },
-                        onToggleFolder = viewModel::toggleSelected,
-                        onLongClickFolder = { folder -> if (state.selecting) viewModel.toggleSelected(folder) else viewModel.startSelecting(firstFolder = folder) },
-                        sortMenu = sortMenu,
-                        onSortMenu = { sortMenu = it },
-                        onSortField = viewModel::setSortField,
-                        onToggleDirection = viewModel::toggleSortDirection,
-                        showSortRow = !isTrash,
-                        onScrollableChange = { contentScrollable = it },
-                        darkTheme = darkTheme,
-                        previewFor = { viewModel.previewFor(it, darkTheme) },
-                        requestPreview = { viewModel.requestPreview(it, darkTheme) },
-                    )
-                }
-            }
-
-            // Overflow menu content (shared by both header styles).
-            // The menu's content while it plays its exit animation (the state is already back to None by then).
-            var shownMenu by remember { mutableStateOf(MenuState.Main) }
-            if (menu != MenuState.None) shownMenu = menu
-            val overflow: @Composable () -> Unit = {
-                Box {
-                    // Narrower than the other toolbar buttons and inset 4.8dp more (measured on ref #02).
-                    IconButton(onClick = { menu = MenuState.Main }, modifier = Modifier.padding(end = 4.8.dp).size(width = 32.dp, height = 40.dp)) {
-                        Icon(AppIcons.More, stringResource(R.string.feature_notes_more_options), tint = SameSameTheme.colors.textPrimary)
-                    }
-                    AppDropdownMenu(expanded = menu != MenuState.None, onDismissRequest = { menu = MenuState.None }, offset = androidx.compose.ui.unit.DpOffset((-1.7).dp, (-46.1).dp)) {
+                val bottomBar: @Composable () -> Unit = {
+                    AnimatedVisibility(
+                        visible = state.selecting,
+                        enter = slideInVertically(tween(SameSameMotion.BottomBarMs, easing = SameSameMotion.SineInOut90)) { it } +
+                            expandVertically(tween(SameSameMotion.BottomBarMs, easing = SameSameMotion.SineInOut90), expandFrom = Alignment.Bottom),
+                        exit = slideOutVertically(tween(SameSameMotion.BottomBarMs, easing = SameSameMotion.SineInOut90)) { it } +
+                            shrinkVertically(tween(SameSameMotion.BottomBarMs, easing = SameSameMotion.SineInOut90), shrinkTowards = Alignment.Bottom),
+                    ) {
+                        // The bar keeps its last content while it slides away (the selection is already cleared by then).
+                        val hasSelection = state.selectedCount > 0
+                        val hasNotes = state.selection.isNotEmpty()
                         if (isTrash) {
-                            AppMenuItem(stringResource(R.string.feature_notes_trash_empty_action), { menu = MenuState.None; confirmEmpty = true })
-                        } else if (shownMenu == MenuState.View) {
-                            val mode = state.viewMode
-                            listOf(
-                                ViewMode.GridSmall to R.string.feature_notes_view_grid_small,
-                                ViewMode.GridMedium to R.string.feature_notes_view_grid_medium,
-                                ViewMode.GridLarge to R.string.feature_notes_view_grid_large,
-                                ViewMode.List to R.string.feature_notes_view_list,
-                                ViewMode.SimpleList to R.string.feature_notes_view_simple_list,
-                            ).forEach { (m, label) ->
-                                AppMenuItem(stringResource(label), { viewModel.setViewMode(m); menu = MenuState.None }, checked = m == mode)
-                            }
+                            BottomActionBar(
+                                listOf(
+                                    BottomBarItem(AppIcons.RestoreFromTrash, stringResource(R.string.feature_notes_action_restore), {
+                                        val toast = restoreToast(state.folderSelection.size, state.selection.size)
+                                        viewModel.restoreSelection()
+                                        message(
+                                            resources.getString(
+                                                when (toast) {
+                                                    RestoreToast.Folder -> R.string.feature_notes_toast_folder_restored
+                                                    RestoreToast.Folders -> R.string.feature_notes_toast_folders_restored
+                                                    RestoreToast.Items -> R.string.feature_notes_toast_items_restored
+                                                    RestoreToast.Note -> R.string.feature_notes_toast_note_restored
+                                                    RestoreToast.Notes -> R.string.feature_notes_toast_notes_restored
+                                                },
+                                            ),
+                                        )
+                                    }, hasSelection),
+                                    BottomBarItem(AppIcons.Trash, stringResource(R.string.feature_notes_action_delete), { confirmDeleteForever = true }, hasSelection),
+                                ),
+                            )
                         } else {
-                            AppMenuItem(stringResource(R.string.feature_notes_new_markdown_note), {
-                                menu = MenuState.None
-                                scope.launch { onOpenNote(viewModel.createMarkdownNote()) }
-                            })
-                            AppMenuItem(stringResource(R.string.feature_notes_menu_edit), { menu = MenuState.None; viewModel.startSelecting() })
-                            AppMenuItem(stringResource(R.string.feature_notes_menu_view), { menu = MenuState.View })
-                            AppMenuItem(
-                                stringResource(R.string.feature_notes_menu_pin_favorites),
-                                { viewModel.setPinFavorites(!state.preferences.pinFavoritesToTop); menu = MenuState.None },
-                                checked = if (state.preferences.pinFavoritesToTop) true else null,
+                            BottomActionBar(
+                                listOf(
+                                    BottomBarItem(AppIcons.FolderMove, stringResource(R.string.feature_notes_action_move), onMove, hasNotes),
+                                    BottomBarItem(AppIcons.Share, stringResource(R.string.feature_notes_action_share), { beginTransfer(TransferKind.Share) }, hasNotes),
+                                    BottomBarItem(AppIcons.Trash, stringResource(R.string.feature_notes_action_delete), { confirmTrash = true }, hasSelection),
+                                    BottomBarItem(AppIcons.More, stringResource(R.string.feature_notes_action_more), { moreMenu = true }, hasNotes && moreItems.isNotEmpty()),
+                                ),
                             )
                         }
                     }
                 }
-            }
-
-            Box(Modifier.fillMaxSize()) {
-                if (isTrash) {
-                    TrashLayout(
-                        title = title, subtitle = subtitle, state = state, drawerButton = drawerButton,
-                        overflow = overflow, bottomBar = bottomBar, body = body,
-                        onEdit = { viewModel.startSelecting() },
-                        selectAll = viewModel::toggleSelectAll,
-                    )
-                } else {
-                    CollapsingHeaderScaffold(
-                        title = title,
-                        contentScrollable = !isEmpty && contentScrollable,
-                        titleKey = state.selecting,
-                        subtitle = if (state.selecting) null else subtitle,
-                        navigationIcon = {
-                            if (state.selecting) SelectAllControl(state, viewModel::toggleSelectAll) else drawerButton()
-                        },
-                        actions = {
-                            if (!state.selecting) {
-                                SyncStatusAction(syncStatus, onOpenSyncSettings)
-                                IconButton(onClick = { pdfPicker.launch(arrayOf("application/pdf")) }, modifier = Modifier.size(40.dp)) {
-                                    Icon(AppIcons.PdfAdd, stringResource(R.string.feature_notes_import_pdf), tint = SameSameTheme.colors.textPrimary, modifier = Modifier.size(24.dp))
-                                }
-                                if (!isEmpty) {
-                                    IconButton(onClick = onOpenSearch, modifier = Modifier.size(40.dp)) {
-                                        Icon(AppIcons.Search, stringResource(R.string.feature_notes_search), tint = SameSameTheme.colors.textPrimary)
-                                    }
-                                    overflow()
-                                }
-                            }
-                        },
-                        floatingActionButton = fab,
-                        bottomBar = bottomBar,
-                        content = body,
-                    )
+                val fab: @Composable () -> Unit = {
+                    MotionPopup(visible = !state.selecting && !isTrash, motion = PopupMotion.Fab) {
+                        AppFab(AppIcons.ComposeFab, stringResource(R.string.feature_notes_new_note), {
+                            scope.launch { onOpenNote(viewModel.createNote()) }
+                        })
+                    }
                 }
-                SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 80.dp))
-
-                // The Share format popup hangs off the bottom bar (Share is its second button).
-                Box(Modifier.align(Alignment.BottomStart).padding(bottom = 90.3.dp, start = 20.2.dp)) {
-                    ShareFormatMenu(
-                        expanded = shareMenu,
-                        onDismiss = { shareMenu = false },
-                        onPick = { format ->
-                            shareMenu = false
-                            if (lockedCount > 0) message(resources.getString(R.string.feature_notes_share_except_locked))
-                            transfer = TransferRequest.Share(unlockedIds, format)
-                        },
-                    )
+                val body: @Composable () -> Unit = {
+                    when {
+                        !state.loaded -> Unit
+                        isEmpty -> EmptyState(
+                            message = stringResource(emptyTitleRes(state.filter)),
+                            hint = emptyHintRes(state.filter)?.let { stringResource(it) },
+                        )
+                        else -> NotesGrid(
+                            state = state,
+                            onClickNote = { note ->
+                                when {
+                                    state.selecting -> viewModel.toggleSelected(note)
+                                    isTrash -> viewModel.startSelecting(note)
+                                    note.isLocked -> lockAction = LockAction.Open(note.id)
+                                    else -> onOpenNote(note.id)
+                                }
+                            },
+                            onLongClickNote = { note -> if (state.selecting) viewModel.toggleSelected(note) else viewModel.startSelecting(note) },
+                            onOpenFolder = { id -> if (isTrash) message(trashFolderTap) else viewModel.selectFilter(NoteFilter.InFolder(id)) },
+                            onToggleFolder = viewModel::toggleSelected,
+                            onLongClickFolder = { folder -> if (state.selecting) viewModel.toggleSelected(folder) else viewModel.startSelecting(firstFolder = folder) },
+                            sortMenu = sortMenu,
+                            onSortMenu = { sortMenu = it },
+                            onSortField = viewModel::setSortField,
+                            onToggleDirection = viewModel::toggleSortDirection,
+                            showSortRow = !isTrash,
+                            onScrollableChange = { contentScrollable = it },
+                            darkTheme = darkTheme,
+                            previewFor = { viewModel.previewFor(it, darkTheme) },
+                            requestPreview = { viewModel.requestPreview(it, darkTheme) },
+                        )
+                    }
                 }
 
-                // The "More" menu hangs off the bottom bar's right side.
-                // Ref #19: menu bottom 90.3dp above the screen bottom, right edge 20.2dp from the screen edge.
-                Box(Modifier.align(Alignment.BottomEnd).padding(bottom = 90.3.dp, end = 20.2.dp)) {
-                    AppDropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
-                        // Which items show follows the reference rules (SelectionMenu.kt): no Duplicate with a locked note, ...
-                        moreItems.forEach { item ->
-                            when (item) {
-                                SelectionMenuItem.Lock -> AppMenuItem(stringResource(R.string.feature_notes_more_lock), {
-                                    moreMenu = false
-                                    if (viewModel.selectionOnWidget()) {
-                                        android.widget.Toast.makeText(context, R.string.feature_notes_widget_cant_lock, android.widget.Toast.LENGTH_LONG).show()
-                                    } else {
-                                        lockAction = LockAction.Lock
-                                    }
+                // Overflow menu content (shared by both header styles).
+                // The menu's content while it plays its exit animation (the state is already back to None by then).
+                var shownMenu by remember { mutableStateOf(MenuState.Main) }
+                if (menu != MenuState.None) shownMenu = menu
+                val overflow: @Composable () -> Unit = {
+                    Box {
+                        // Narrower than the other toolbar buttons and inset 4.8dp more (measured on ref #02).
+                        IconButton(onClick = { menu = MenuState.Main }, modifier = Modifier.padding(end = 4.8.dp).size(width = 32.dp, height = 40.dp)) {
+                            Icon(AppIcons.More, stringResource(R.string.feature_notes_more_options), tint = SameSameTheme.colors.textPrimary)
+                        }
+                        AppDropdownMenu(expanded = menu != MenuState.None, onDismissRequest = { menu = MenuState.None }, offset = androidx.compose.ui.unit.DpOffset((-1.7).dp, (-46.1).dp)) {
+                            if (isTrash) {
+                                AppMenuItem(stringResource(R.string.feature_notes_trash_empty_action), { menu = MenuState.None; confirmEmpty = true })
+                            } else if (shownMenu == MenuState.View) {
+                                val mode = state.viewMode
+                                listOf(
+                                    ViewMode.GridSmall to R.string.feature_notes_view_grid_small,
+                                    ViewMode.GridMedium to R.string.feature_notes_view_grid_medium,
+                                    ViewMode.GridLarge to R.string.feature_notes_view_grid_large,
+                                    ViewMode.List to R.string.feature_notes_view_list,
+                                    ViewMode.SimpleList to R.string.feature_notes_view_simple_list,
+                                ).forEach { (m, label) ->
+                                    AppMenuItem(stringResource(label), { viewModel.setViewMode(m); menu = MenuState.None }, checked = m == mode)
+                                }
+                            } else {
+                                AppMenuItem(stringResource(R.string.feature_notes_new_markdown_note), {
+                                    menu = MenuState.None
+                                    scope.launch { onOpenNote(viewModel.createMarkdownNote()) }
                                 })
-                                SelectionMenuItem.Unlock -> AppMenuItem(stringResource(R.string.feature_notes_more_unlock), { moreMenu = false; confirmUnlock = true })
-                                SelectionMenuItem.SaveAsFile -> AppMenuItem(stringResource(R.string.feature_notes_more_save_as_file), { moreMenu = false; beginTransfer(TransferKind.Save) })
-                                SelectionMenuItem.Duplicate -> AppMenuItem(stringResource(R.string.feature_notes_more_duplicate), { moreMenu = false; viewModel.duplicateSelection() })
-                                SelectionMenuItem.RemoveFavorite -> AppMenuItem(stringResource(R.string.feature_notes_more_remove_favorite), { moreMenu = false; viewModel.toggleSelectionFavorite() })
-                                SelectionMenuItem.AddFavorite -> AppMenuItem(stringResource(R.string.feature_notes_more_add_favorite), { moreMenu = false; viewModel.toggleSelectionFavorite() })
+                                AppMenuItem(stringResource(R.string.feature_notes_menu_edit), { menu = MenuState.None; viewModel.startSelecting() })
+                                AppMenuItem(stringResource(R.string.feature_notes_menu_view), { menu = MenuState.View })
+                                AppMenuItem(
+                                    stringResource(R.string.feature_notes_menu_pin_favorites),
+                                    { viewModel.setPinFavorites(!state.preferences.pinFavoritesToTop); menu = MenuState.None },
+                                    checked = if (state.preferences.pinFavoritesToTop) true else null,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Box(Modifier.fillMaxSize()) {
+                    if (isTrash) {
+                        TrashLayout(
+                            title = title, subtitle = subtitle, state = state, drawerButton = drawerButton,
+                            overflow = overflow, bottomBar = bottomBar, body = body,
+                            onEdit = { viewModel.startSelecting() },
+                            selectAll = viewModel::toggleSelectAll,
+                        )
+                    } else {
+                        CollapsingHeaderScaffold(
+                            title = title,
+                            contentScrollable = !isEmpty && contentScrollable,
+                            titleKey = state.selecting,
+                            subtitle = if (state.selecting) null else subtitle,
+                            navigationIcon = {
+                                if (state.selecting) SelectAllControl(state, viewModel::toggleSelectAll) else drawerButton()
+                            },
+                            actions = {
+                                if (!state.selecting) {
+                                    SyncStatusAction(syncStatus, onOpenSyncSettings)
+                                    IconButton(onClick = { pdfPicker.launch(arrayOf("application/pdf")) }, modifier = Modifier.size(40.dp)) {
+                                        Icon(AppIcons.PdfAdd, stringResource(R.string.feature_notes_import_pdf), tint = SameSameTheme.colors.textPrimary, modifier = Modifier.size(24.dp))
+                                    }
+                                    if (!isEmpty) {
+                                        IconButton(onClick = onOpenSearch, modifier = Modifier.size(40.dp)) {
+                                            Icon(AppIcons.Search, stringResource(R.string.feature_notes_search), tint = SameSameTheme.colors.textPrimary)
+                                        }
+                                        overflow()
+                                    }
+                                }
+                            },
+                            floatingActionButton = fab,
+                            bottomBar = bottomBar,
+                            content = body,
+                        )
+                    }
+                    SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 80.dp))
+
+                    // The Share format popup hangs off the bottom bar (Share is its second button).
+                    Box(Modifier.align(Alignment.BottomStart).padding(bottom = 90.3.dp, start = 20.2.dp)) {
+                        ShareFormatMenu(
+                            expanded = shareMenu,
+                            onDismiss = { shareMenu = false },
+                            onPick = { format ->
+                                shareMenu = false
+                                if (lockedCount > 0) message(resources.getString(R.string.feature_notes_share_except_locked))
+                                transfer = TransferRequest.Share(unlockedIds, format)
+                            },
+                        )
+                    }
+
+                    // The "More" menu hangs off the bottom bar's right side.
+                    // Ref #19: menu bottom 90.3dp above the screen bottom, right edge 20.2dp from the screen edge.
+                    Box(Modifier.align(Alignment.BottomEnd).padding(bottom = 90.3.dp, end = 20.2.dp)) {
+                        AppDropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
+                            // Which items show follows the reference rules (SelectionMenu.kt): no Duplicate with a locked note, ...
+                            moreItems.forEach { item ->
+                                when (item) {
+                                    SelectionMenuItem.Lock -> AppMenuItem(stringResource(R.string.feature_notes_more_lock), {
+                                        moreMenu = false
+                                        if (viewModel.selectionOnWidget()) {
+                                            android.widget.Toast.makeText(context, R.string.feature_notes_widget_cant_lock, android.widget.Toast.LENGTH_LONG).show()
+                                        } else {
+                                            lockAction = LockAction.Lock
+                                        }
+                                    })
+                                    SelectionMenuItem.Unlock -> AppMenuItem(stringResource(R.string.feature_notes_more_unlock), { moreMenu = false; confirmUnlock = true })
+                                    SelectionMenuItem.SaveAsFile -> AppMenuItem(stringResource(R.string.feature_notes_more_save_as_file), { moreMenu = false; beginTransfer(TransferKind.Save) })
+                                    SelectionMenuItem.Duplicate -> AppMenuItem(stringResource(R.string.feature_notes_more_duplicate), { moreMenu = false; viewModel.duplicateSelection() })
+                                    SelectionMenuItem.RemoveFavorite -> AppMenuItem(stringResource(R.string.feature_notes_more_remove_favorite), { moreMenu = false; viewModel.toggleSelectionFavorite() })
+                                    SelectionMenuItem.AddFavorite -> AppMenuItem(stringResource(R.string.feature_notes_more_add_favorite), { moreMenu = false; viewModel.toggleSelectionFavorite() })
+                                }
                             }
                         }
                     }

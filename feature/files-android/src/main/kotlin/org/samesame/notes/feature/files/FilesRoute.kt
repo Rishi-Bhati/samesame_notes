@@ -37,9 +37,14 @@ fun FilesRoute(
     onBack: () -> Unit,
     onOpenNote: (NoteId) -> Unit,
     initialTarget: FilesTarget? = null,
+    /**
+     * True while the Files root list shows with nothing selected, i.e. when Back closes the screen: a host may then let
+     * a swipe close it. Inside a folder or a sub-page Back goes back first, so the swipe stays off there.
+     */
+    onAtRootChange: (Boolean) -> Unit = {},
     viewModel: FilesViewModel = hiltViewModel(),
 ) = org.samesame.notes.core.designsystem.theme.FontSectionScope(org.samesame.notes.core.model.FontSection.Files) {
-    FilesRouteContent(onBack, onOpenNote, initialTarget, viewModel)
+    FilesRouteContent(onBack, onOpenNote, initialTarget, onAtRootChange, viewModel)
 }
 
 @Composable
@@ -47,6 +52,7 @@ private fun FilesRouteContent(
     onBack: () -> Unit,
     onOpenNote: (NoteId) -> Unit,
     initialTarget: FilesTarget?,
+    onAtRootChange: (Boolean) -> Unit,
     viewModel: FilesViewModel,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -61,6 +67,8 @@ private fun FilesRouteContent(
             if (initialTarget is FilesTarget.File) viewModel.reveal(initialTarget.id)
         }
     }
+    val atRoot = page == FilesPage.Files && !state.selecting && state.folderId == null
+    LaunchedEffect(atRoot) { onAtRootChange(atRoot) }
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     val resources = androidx.compose.ui.platform.LocalResources.current
