@@ -49,7 +49,7 @@ private enum class Step { Decide, Warn, Create1, Create2, Biometric, Password }
  * - no password and [LockAuthMode.VerifyOrCreate]: "remember your password" dialog -> Create password
  *   (+ "Also let me unlock with fingerprints" when the device has biometrics) -> confirm
  * - password set: BiometricPrompt first when enabled (and [allowBiometrics]), "USE PASSWORD" or any failure
- *   falls back to the Confirm password page
+ *   falls back to the Enter your password page
  */
 @Composable
 fun LockAuthFlow(
@@ -175,7 +175,7 @@ fun LockAuthFlow(
         )
 
         Step.Create2 -> LockPasswordPage(
-            title = stringResource(R.string.feature_lock_create_title),
+            title = stringResource(R.string.feature_lock_confirm_title),
             guide = stringResource(R.string.feature_lock_guide_confirm),
             primaryLabel = stringResource(R.string.feature_lock_ok),
             onCancel = { firstPassword = ""; error = null; attempt++; step = Step.Create1 },
@@ -202,7 +202,7 @@ fun LockAuthFlow(
         )
 
         Step.Password -> LockPasswordPage(
-            title = stringResource(R.string.feature_lock_confirm_title),
+            title = stringResource(R.string.feature_lock_enter_title),
             guide = stringResource(R.string.feature_lock_guide_default),
             primaryLabel = stringResource(R.string.feature_lock_continue),
             onCancel = onCancel,

@@ -7,6 +7,7 @@
     <string name="feature_lock_ok">OK</string>
     <string name="feature_lock_create_title">Create password</string>
     <string name="feature_lock_confirm_title">Confirm password</string>
+    <string name="feature_lock_enter_title">Enter your password</string>
     <string name="feature_lock_change_title">Change password</string>
     <string name="feature_lock_guide_default">Enter your password.</string>
     <string name="feature_lock_guide_confirm">Enter the password again to confirm it.</string>
