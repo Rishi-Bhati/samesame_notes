@@ -213,7 +213,7 @@
     <string name="feature_settings_sync_join_manual_summary">Enter a pairing code and your 24 recovery words</string>
     <string name="feature_settings_sync_recovery_section">Recovery kit</string>
     <string name="feature_settings_sync_save_recovery_kit">Save your recovery kit</string>
-    <string name="feature_settings_sync_save_recovery_kit_summary">View your 24 recovery words — shown once</string>
+    <string name="feature_settings_sync_save_recovery_kit_summary">View your 24 words and save them somewhere safe</string>
     <string name="feature_settings_sync_recovery_title">Recovery kit</string>
     <string name="feature_settings_sync_recovery_explain">Write down these 24 words in order and keep them safe. They unlock your encrypted notes on a new device. If you use the hosted SameSame Cloud, sign in with the same Google account and enter the words. If you use your own cloud, you also need a pairing code from a device that is still connected: the words alone can\'t bring your notes back when every device is lost. The words aren\'t stored on this device and won\'t be shown again after you confirm.</string>
     <string name="feature_settings_sync_recovery_copy">Copy</string>
