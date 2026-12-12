@@ -80,12 +80,7 @@ fun App() {
         DefaultNoteExporter(createPageRasterizer(pdfPageRenderer))
     }
 
-    var showPairing by remember {
-        mutableStateOf(
-            org.samesame.notes.sync.core.hosted.WebPkceHelpers.parseGoogleAuthCallbackFragment(jsReadLocationHash()) !is
-                org.samesame.notes.sync.core.hosted.GoogleAuthCallbackResult.None,
-        )
-    }
+    var showPairing by remember { mutableStateOf(false) }
     var incomingFiles by remember { mutableStateOf<List<ImportedFile>>(emptyList()) }
     var dragging by remember { mutableStateOf(isWindowDragging()) }
     var initialOpenId by remember { mutableStateOf<String?>(null) }
@@ -175,7 +170,6 @@ fun App() {
                 onUnpaired = {
                     scope.launch { syncController.onUnpaired() }
                 },
-                onDownloadFile = ::downloadBrowserFile,
             )
         }
     }

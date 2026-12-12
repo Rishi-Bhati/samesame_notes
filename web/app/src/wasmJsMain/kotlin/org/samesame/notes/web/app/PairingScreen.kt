@@ -127,7 +127,7 @@ private suspend fun originIsSameSameCloud(): Boolean {
     val body = runCatching { jsFetchOwnHealth(PairingServerDefault.HEALTH_PATH).await<JsAny?>()?.toString() }.getOrNull()
     return PairingServerDefault.isCloudHealthBody(body)
 }
-private fun browserHostname(): String = js("globalThis.location ? globalThis.location.hostname : 'notes.rishibhati.in'")
+private fun browserHostname(): String = js("globalThis.location ? globalThis.location.hostname : 'browser'")
 private fun browserUserAgent(): String = js("globalThis.navigator ? globalThis.navigator.userAgent : 'Web Browser'")
 
 private fun jsSetWindowPairingLink(link: String): Unit = js(
@@ -173,7 +173,6 @@ fun PairingScreen(
     onClose: () -> Unit,
     onPaired: (AuthSession) -> Unit = {},
     onUnpaired: () -> Unit = {},
-    onDownloadFile: (org.samesame.notes.web.library.export.ExportedFile) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     // Prefilled once the saved session / own origin / last-used URL is known (PairingServerDefault); not overwritten
@@ -272,20 +271,6 @@ fun PairingScreen(
                     "Your vault key is encrypted end-to-end to this browser's ephemeral key.",
                 fontSize = 13.sp,
                 color = Color(0xFF5A5A5A),
-            )
-
-            HostedWebAuthSection(
-                serverUrl = serverUrl,
-                keyStore = keyStore,
-                onPaired = { session ->
-                    uiState = PairingUiState.Paired(session, hasPasskey)
-                    onPaired(session)
-                },
-                onUnpaired = {
-                    uiState = PairingUiState.Idle
-                    onUnpaired()
-                },
-                onDownloadFile = onDownloadFile,
             )
 
             Row(verticalAlignment = Alignment.CenterVertically) {

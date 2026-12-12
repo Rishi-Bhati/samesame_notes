@@ -120,7 +120,7 @@ class AndroidCloudOwnerPairerTest {
         val controller = FakeSyncController(
             SyncSetup(
                 enabled = true,
-                serverUrl = "https://samesame-dev.rishibhati.in",
+                serverUrl = "https://my-cloud.example.com",
                 accountId = "v-old",
                 deviceId = "dev-old",
             ),
@@ -176,7 +176,7 @@ class AndroidCloudOwnerPairerTest {
 
     @Test
     fun restoresTheLegacyOwnerSessionAndClearsIt() = runBlocking {
-        val controller = FakeSyncController(SyncSetup(enabled = false, serverUrl = "https://samesame-dev.rishibhati.in"))
+        val controller = FakeSyncController(SyncSetup(enabled = false, serverUrl = "https://my-cloud.example.com"))
         val store = FakeLegacyStore(legacy())
         val outcome = AndroidCloudOwnerPairer(controller, store).restoreSavedSession("https://own.workers.dev/")
 
@@ -194,7 +194,7 @@ class AndroidCloudOwnerPairerTest {
         assertThat(other.cleared).isFalse()
 
         val syncingElsewhere = FakeSyncController(
-            SyncSetup(enabled = true, serverUrl = "https://samesame-dev.rishibhati.in", accountId = "v", deviceId = "d"),
+            SyncSetup(enabled = true, serverUrl = "https://my-cloud.example.com", accountId = "v", deviceId = "d"),
         )
         val store = FakeLegacyStore(legacy())
         assertThat(AndroidCloudOwnerPairer(syncingElsewhere, store).restoreSavedSession("https://own.workers.dev")).isNull()

@@ -49,7 +49,7 @@ import kotlin.test.assertNotNull
 class BrowserPairingTest {
 
     private class FakePairingRelayTransport(
-        private val serverUrl: String = "https://notes.rishibhati.in",
+        private val serverUrl: String = "https://other-cloud.example.com",
         private val accountId: String = "acct-1",
     ) : SyncTransport {
         override val events: Flow<VaultEvent> = MutableSharedFlow()
@@ -179,21 +179,21 @@ class BrowserPairingTest {
         val kp = CryptoPrimitives.generateEcdhP256KeyPair()
         val pubB64 = Encoding.toBase64Url(kp.publicKey)
         val payload = PairingQrPayload(
-            serverUrl = "https://notes.rishibhati.in/",
+            serverUrl = "https://other-cloud.example.com/",
             accountId = "user-42",
             sessionId = "ps_abc123",
             browserPublicKey = pubB64,
         )
         val uri = payload.toUri()
         val parsed = PairingQrPayload.parse(uri)
-        assertEquals("https://notes.rishibhati.in", parsed.serverUrl)
+        assertEquals("https://other-cloud.example.com", parsed.serverUrl)
         assertEquals("user-42", parsed.accountId)
         assertEquals("ps_abc123", parsed.sessionId)
         assertEquals(pubB64, parsed.browserPublicKey)
 
         // Accountless pairing QR omits `a=` and parses with null accountId
         val accountless = PairingQrPayload(
-            serverUrl = "https://notes.rishibhati.in",
+            serverUrl = "https://other-cloud.example.com",
             accountId = null,
             sessionId = "ps_noacct",
             browserPublicKey = pubB64,
@@ -201,7 +201,7 @@ class BrowserPairingTest {
         val accountlessUri = accountless.toUri()
         assertEquals(-1, accountlessUri.indexOf("&a="))
         val parsedAccountless = PairingQrPayload.parse(accountlessUri)
-        assertEquals("https://notes.rishibhati.in", parsedAccountless.serverUrl)
+        assertEquals("https://other-cloud.example.com", parsedAccountless.serverUrl)
         assertEquals(null, parsedAccountless.accountId)
         assertEquals("ps_noacct", parsedAccountless.sessionId)
         assertEquals(pubB64, parsedAccountless.browserPublicKey)
@@ -225,7 +225,7 @@ class BrowserPairingTest {
 
         // 1. Browser initiates pairing session & generates QR URI
         val pending = browserClient.startPairing(
-            serverUrl = "https://notes.rishibhati.in",
+            serverUrl = "https://other-cloud.example.com",
             accountId = "acct-1",
             deviceName = "Chromium on Linux",
         )
@@ -309,7 +309,7 @@ class BrowserPairingTest {
         val relay = FakePairingRelayTransport()
         val browserClient = BrowserPairingClient(transport = relay, keyStore = InMemoryKeyStore())
         val pending = browserClient.startPairing(
-            serverUrl = "https://notes.rishibhati.in",
+            serverUrl = "https://other-cloud.example.com",
             accountId = "acct-1",
             deviceName = "Safari",
         )
@@ -328,7 +328,7 @@ class BrowserPairingTest {
             prfOutput = prfOutput,
             credentialId = "cred-id-123",
             prfSalt = prfSalt,
-            rpId = "notes.rishibhati.in",
+            rpId = "other-cloud.example.com",
             userName = "rishi",
         )
         val unwrapped = PasskeyPrfCrypto.unwrapVaultKey(enrollment, prfOutput)

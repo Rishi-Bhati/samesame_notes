@@ -20,12 +20,10 @@ import org.samesame.notes.sync.android.KeyVaultSealer
 import org.samesame.notes.sync.android.R
 import org.samesame.notes.sync.android.SyncCoordinator
 import org.samesame.notes.sync.android.WorkManagerSyncScheduler
-import org.samesame.notes.sync.api.HostedAccountClient
 import org.samesame.notes.sync.api.KeyStore
 import org.samesame.notes.sync.api.SyncController
 import org.samesame.notes.sync.api.SyncPlatform
 import org.samesame.notes.sync.api.SyncTransportFactory
-import org.samesame.notes.sync.cloud.HostedAccountClientImpl
 import org.samesame.notes.sync.cloud.SameSameCloudTransportFactory
 import org.samesame.notes.sync.core.DefaultSyncEngine
 import org.samesame.notes.sync.core.crypto.CryptoPrimitives
@@ -45,9 +43,6 @@ import javax.inject.Singleton
 
 /** Defaults of this build's sync. */
 object SyncDefaults {
-    /** SameSame Cloud development server (until hosted sign-in, C5). */
-    const val SERVER_URL = "https://samesame-dev.rishibhati.in"
-
     /** Sync protocol client version sent to the server (not the app version; the server checks its minimum). */
     const val CLIENT_VERSION = "0.5.0"
 }
@@ -94,9 +89,6 @@ internal abstract class SyncModule {
         @Provides @Singleton
         fun transportFactory(): SyncTransportFactory = SameSameCloudTransportFactory(SyncDefaults.CLIENT_VERSION)
 
-        @Provides @Singleton
-        fun hostedAccountClient(@SaveSyncKeyStore keyStore: KeyStore): HostedAccountClient =
-            HostedAccountClientImpl(SyncDefaults.CLIENT_VERSION, sessionStore = keyStore)
 
         @Provides @Singleton
         fun textCrdtFactory(): TextCrdtFactory = createTextCrdtFactoryOrFallback()
@@ -162,7 +154,8 @@ internal abstract class SyncModule {
             },
             platform = SyncPlatform.ANDROID,
             scope = scope,
-            defaultServerUrl = SyncDefaults.SERVER_URL,
+            // No built-in server: people set up their own cloud or type its address (owner 2026-12-12).
+            defaultServerUrl = "",
             onVaultReset = localStore::resetForNewVault,
         )
 

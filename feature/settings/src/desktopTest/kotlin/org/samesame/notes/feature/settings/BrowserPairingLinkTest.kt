@@ -15,13 +15,13 @@ class BrowserPairingLinkTest {
 
     private val setup = SyncSetup(
         enabled = true,
-        serverUrl = "https://samesame-dev.rishibhati.in",
+        serverUrl = "https://my-cloud.example.com",
         accountId = "v0123456789abcdef",
         deviceId = "dev-phone-1",
     )
 
     private fun validUri(
-        server: String = "https%3A%2F%2Fsamesame-dev.rishibhati.in",
+        server: String = "https%3A%2F%2Fmy-cloud.example.com",
         account: String = "v0123456789abcdef",
         sessionId: String = "ps_abc123",
         pk: String = validPubKey,
@@ -30,10 +30,10 @@ class BrowserPairingLinkTest {
 
     @Test
     fun acceptsValidPairingLinkAndTrimsWhitespaceAndTrailingSlash() {
-        val uri = "  ${validUri(server = "https%3A%2F%2Fsamesame-dev.rishibhati.in%2F")}  "
+        val uri = "  ${validUri(server = "https%3A%2F%2Fmy-cloud.example.com%2F")}  "
         val result = validateBrowserPairingLink(uri, setup)
         val valid = assertIs<PairingLinkValidation.Valid>(result)
-        assertEquals("https://samesame-dev.rishibhati.in", valid.link.serverUrl)
+        assertEquals("https://my-cloud.example.com", valid.link.serverUrl)
         assertEquals("v0123456789abcdef", valid.link.accountId)
         assertEquals("ps_abc123", valid.link.sessionId)
         assertEquals(validPubKey, valid.link.browserPublicKey)
@@ -41,10 +41,10 @@ class BrowserPairingLinkTest {
 
     @Test
     fun acceptsAccountlessPairingLink() {
-        val uri = "samesame://pair?v=1&s=https%3A%2F%2Fsamesame-dev.rishibhati.in&id=ps_relay_1&pk=$validPubKey"
+        val uri = "samesame://pair?v=1&s=https%3A%2F%2Fmy-cloud.example.com&id=ps_relay_1&pk=$validPubKey"
         val result = validateBrowserPairingLink(uri, setup)
         val valid = assertIs<PairingLinkValidation.Valid>(result)
-        assertEquals("https://samesame-dev.rishibhati.in", valid.link.serverUrl)
+        assertEquals("https://my-cloud.example.com", valid.link.serverUrl)
         assertEquals(null, valid.link.accountId)
         assertEquals("ps_relay_1", valid.link.sessionId)
     }
@@ -71,7 +71,7 @@ class BrowserPairingLinkTest {
         )
         assertIs<PairingLinkValidation.WrongServerOrVault>(wrongServer)
         assertEquals("https://other.example.com", wrongServer.actualServerUrl)
-        assertEquals("https://samesame-dev.rishibhati.in", wrongServer.expectedServerUrl)
+        assertEquals("https://my-cloud.example.com", wrongServer.expectedServerUrl)
 
         val wrongVault = validateBrowserPairingLink(
             validUri(account = "v-other-vault"),

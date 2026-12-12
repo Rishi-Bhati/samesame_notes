@@ -281,31 +281,6 @@ class DefaultSyncController(
         keyStore.loadSession()
     }
 
-    override suspend fun createHostedVault(session: AuthSession): List<String> {
-        val vaultKey = SyncCrypto.generateRandomKey()
-        joinWithSession(
-            session = session,
-            vaultKey = vaultKey,
-            verifyOpensVault = false,
-            recoveryKitConfirmed = false,
-        )
-        return RecoveryCode.encode(vaultKey)
-    }
-
-    override suspend fun joinHostedWithRecoveryWords(session: AuthSession, recoveryWords: String) {
-        val vaultKey = try {
-            RecoveryCode.decode(recoveryWords)
-        } catch (e: IllegalArgumentException) {
-            throw SyncSetupException(SyncSetupError.RecoveryWords, e.message ?: "Invalid recovery words", e)
-        }
-        joinWithSession(
-            session = session,
-            vaultKey = vaultKey,
-            verifyOpensVault = true,
-            recoveryKitConfirmed = true,
-        )
-    }
-
     override suspend fun joinWithSession(
         session: AuthSession,
         vaultKey: ByteArray,

@@ -86,7 +86,7 @@ class PhonePairingApproverJvmTest {
     fun phoneApproverEncryptsVaultKeyToScannedBrowserPublicKey() = runBlocking {
         val browserKp = CryptoPrimitives.generateEcdhP256KeyPair()
         val qrUri = PairingQrPayload(
-            serverUrl = "https://notes.rishibhati.in",
+            serverUrl = "https://other-cloud.example.com",
             accountId = "acct-jvm",
             sessionId = "ps_jvm_test_1",
             browserPublicKey = Encoding.toBase64Url(browserKp.publicKey),
@@ -123,7 +123,7 @@ class PhonePairingApproverJvmTest {
         val qrUri = runBlocking {
             val kp = CryptoPrimitives.generateEcdhP256KeyPair()
             PairingQrPayload(
-                serverUrl = "https://notes.rishibhati.in",
+                serverUrl = "https://other-cloud.example.com",
                 accountId = "acct-jvm",
                 sessionId = "ps_missing_key",
                 browserPublicKey = Encoding.toBase64Url(kp.publicKey),

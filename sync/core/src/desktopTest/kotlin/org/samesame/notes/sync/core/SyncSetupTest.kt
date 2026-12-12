@@ -121,7 +121,7 @@ class SyncSetupTest {
     fun pairingInviteRoundTripAndValidation() {
         val key = SyncCrypto.generateRandomKey()
         val invite = PairingInvite(
-            serverUrl = "https://samesame-dev.rishibhati.in",
+            serverUrl = "https://my-cloud.example.com",
             accountId = "v0123456789abcdef",
             code = "ABCD-1234",
             vaultKey = key,
@@ -267,10 +267,10 @@ class SyncSetupTest {
                 engineFactory = { NoOpEngine() },
                 platform = SyncPlatform.ANDROID,
                 scope = scope,
-                defaultServerUrl = "https://samesame-dev.rishibhati.in",
+                defaultServerUrl = "https://my-cloud.example.com",
             )
 
-            val words = controller.createVault("https://samesame-dev.rishibhati.in", "SETUP-1", "Pixel")
+            val words = controller.createVault("https://my-cloud.example.com", "SETUP-1", "Pixel")
             assertThat(words).hasSize(24)
             assertThat(controller.setup.value.enabled).isTrue()
             assertThat(controller.setup.value.recoveryKitConfirmed).isFalse()
@@ -284,7 +284,7 @@ class SyncSetupTest {
             val browserKp = CryptoPrimitives.generateEcdhP256KeyPair()
             val accountId = controller.setup.value.accountId!!
             val qrUri = PairingQrPayload(
-                serverUrl = "https://samesame-dev.rishibhati.in",
+                serverUrl = "https://my-cloud.example.com",
                 accountId = accountId,
                 sessionId = "ps_browser_42",
                 browserPublicKey = Encoding.toBase64Url(browserKp.publicKey),
@@ -306,7 +306,7 @@ class SyncSetupTest {
 
             // Accountless browser pairing QR is also accepted
             val accountlessQrUri = PairingQrPayload(
-                serverUrl = "https://samesame-dev.rishibhati.in",
+                serverUrl = "https://my-cloud.example.com",
                 accountId = null,
                 sessionId = "ps_browser_relay",
                 browserPublicKey = Encoding.toBase64Url(browserKp.publicKey),
@@ -325,7 +325,7 @@ class SyncSetupTest {
 
             // Wrong vault QR is rejected
             val wrongVaultUri = PairingQrPayload(
-                serverUrl = "https://samesame-dev.rishibhati.in",
+                serverUrl = "https://my-cloud.example.com",
                 accountId = "other-vault",
                 sessionId = "ps_wrong",
                 browserPublicKey = Encoding.toBase64Url(browserKp.publicKey),
@@ -403,7 +403,7 @@ class SyncSetupTest {
                 override suspend fun connect() = Unit
                 override suspend fun disconnect() = Unit
                 override suspend fun bootstrap(setupCode: String, deviceName: String, platform: SyncPlatform): AuthSession {
-                    val session = AuthSession("https://samesame-dev.rishibhati.in", "v-rem-test", "dev-owner", "tok-e1", "ref", 999_999L, currentEpoch)
+                    val session = AuthSession("https://my-cloud.example.com", "v-rem-test", "dev-owner", "tok-e1", "ref", 999_999L, currentEpoch)
                     keyStore.saveSession(session)
                     return session
                 }
@@ -411,7 +411,7 @@ class SyncSetupTest {
                 override suspend fun pairWithCode(code: String, deviceName: String, platform: SyncPlatform): AuthSession = error("unused")
                 override suspend fun refreshSession(): AuthSession {
                     refreshCalls++
-                    val session = AuthSession("https://samesame-dev.rishibhati.in", "v-rem-test", "dev-owner", "tok-e$currentEpoch", "ref", 999_999L, currentEpoch)
+                    val session = AuthSession("https://my-cloud.example.com", "v-rem-test", "dev-owner", "tok-e$currentEpoch", "ref", 999_999L, currentEpoch)
                     keyStore.saveSession(session)
                     return session
                 }
@@ -450,9 +450,9 @@ class SyncSetupTest {
                 engineFactory = { NoOpEngine() },
                 platform = SyncPlatform.ANDROID,
                 scope = scope,
-                defaultServerUrl = "https://samesame-dev.rishibhati.in",
+                defaultServerUrl = "https://my-cloud.example.com",
             )
-            controller.createVault("https://samesame-dev.rishibhati.in", "SETUP-1", "Pixel")
+            controller.createVault("https://my-cloud.example.com", "SETUP-1", "Pixel")
             assertThat(controller.listDevices().map { it.deviceId }).containsExactly("dev-owner", "dev-web-1")
 
             // First remove bumps epoch, refreshes our session, and listDevices immediately reflects removal
@@ -483,7 +483,7 @@ class SyncSetupTest {
         engineFactory = { NoOpEngine() },
         platform = SyncPlatform.ANDROID,
         scope = scope,
-        defaultServerUrl = "https://samesame-dev.rishibhati.in",
+        defaultServerUrl = "https://my-cloud.example.com",
         onVaultReset = onVaultReset,
     )
 
@@ -543,7 +543,7 @@ class SyncSetupTest {
             val controller = controllerWith(scope, keyStore, settingsStore, stateStore, onVaultReset = { resets++ }) { t ->
                 failNextBootstrap?.let { t.bootstrapError = it }
             }
-            controller.createVault("https://samesame-dev.rishibhati.in", "SETUP-1", "Pixel")
+            controller.createVault("https://my-cloud.example.com", "SETUP-1", "Pixel")
             controller.confirmRecoveryKit()
             keyStore.saveWrappedNoteKey("note-1", WrappedKey("ct", "iv"))
             val session = keyStore.loadSession()
@@ -615,7 +615,7 @@ class SyncSetupTest {
             val controller = controllerWith(scope, keyStore, InMemorySyncSettingsStore(), InMemorySyncStateStore()) { t ->
                 created += t
             }
-            val words = controller.createVault("https://samesame-dev.rishibhati.in", "SETUP-1", "Pixel")
+            val words = controller.createVault("https://my-cloud.example.com", "SETUP-1", "Pixel")
             val k0 = keyStore.loadVaultKey()!!
             // A device removal rotated the key (as the engine does): first key retired, new key active.
             val k1 = SyncCrypto.generateRandomKey()
@@ -656,7 +656,7 @@ class SyncSetupTest {
                 failNextBootstrap?.let { t.bootstrapError = it }
             }
 
-            val words = controller.createVault("https://samesame-dev.rishibhati.in", "SETUP-1", "Pixel")
+            val words = controller.createVault("https://my-cloud.example.com", "SETUP-1", "Pixel")
             controller.confirmRecoveryKit()
             val oldAccount = controller.setup.value.accountId!!
             keyStore.saveWrappedNoteKey("note-1", WrappedKey("ct", "iv"))
@@ -669,16 +669,16 @@ class SyncSetupTest {
             }
             assertThat(ex.error).isEqualTo(SyncSetupError.SetupCodeUsed)
             assertThat(controller.setup.value.enabled).isTrue()
-            assertThat(controller.setup.value.serverUrl).isEqualTo("https://samesame-dev.rishibhati.in")
+            assertThat(controller.setup.value.serverUrl).isEqualTo("https://my-cloud.example.com")
             assertThat(controller.setup.value.accountId).isEqualTo(oldAccount)
-            assertThat(keyStore.loadSession()?.serverUrl).isEqualTo("https://samesame-dev.rishibhati.in")
+            assertThat(keyStore.loadSession()?.serverUrl).isEqualTo("https://my-cloud.example.com")
             assertThat(keyStore.loadWrappedNoteKey("note-1")).isNotNull()
             assertThat(resets).isEqualTo(resetsBefore)
 
             // Moving to the same cloud is refused.
             failNextBootstrap = null
             assertThrows(SyncSetupException::class.java) {
-                runBlocking { controller.moveToCloud("samesame-dev.rishibhati.in/", "X", "Pixel") }
+                runBlocking { controller.moveToCloud("my-cloud.example.com/", "X", "Pixel") }
             }
 
             // The move: new cloud and vault id, same vault key (recovery words unchanged), old per-vault state gone.
@@ -719,7 +719,7 @@ class SyncSetupTest {
             val controller = controllerWith(scope, keyStore, settingsStore) { created += it }
             controller.start()
             assertThat(controller.setup.value.enabled).isFalse()
-            assertThat(controller.setup.value.serverUrl).isEqualTo("https://samesame-dev.rishibhati.in")
+            assertThat(controller.setup.value.serverUrl).isEqualTo("https://my-cloud.example.com")
 
             val vaultKey = SyncCrypto.generateRandomKey()
             val saved = AuthSession("samesame-cloud.owner.workers.dev/", "default", "dev-old", "tok", "ref", 1L, 1L)
@@ -795,7 +795,7 @@ class SyncSetupTest {
             var gate: CompletableDeferred<Unit>? = null
             val entered = CompletableDeferred<Unit>()
             val controller = controllerWith(scope, keyStore) { t -> t.bootstrapGate = gate; t.bootstrapEntered = entered }
-            controller.createVault("https://samesame-dev.rishibhati.in", "SETUP-1", "Pixel")
+            controller.createVault("https://my-cloud.example.com", "SETUP-1", "Pixel")
             val oldSession = keyStore.loadSession()
 
             gate = CompletableDeferred()
@@ -823,7 +823,7 @@ class SyncSetupTest {
             var gate: CompletableDeferred<Unit>? = null
             val entered = CompletableDeferred<Unit>()
             val controller = controllerWith(scope, keyStore) { t -> t.bootstrapGate = gate; t.bootstrapEntered = entered }
-            controller.createVault("https://samesame-dev.rishibhati.in", "SETUP-1", "Pixel")
+            controller.createVault("https://my-cloud.example.com", "SETUP-1", "Pixel")
             val oldSession = keyStore.loadSession()
             val oldKey = keyStore.loadVaultKey()
 
@@ -835,7 +835,7 @@ class SyncSetupTest {
 
             assertThat(keyStore.loadSession()).isEqualTo(oldSession)
             assertThat(keyStore.loadVaultKey()).isEqualTo(oldKey)
-            assertThat(controller.setup.value.serverUrl).isEqualTo("https://samesame-dev.rishibhati.in")
+            assertThat(controller.setup.value.serverUrl).isEqualTo("https://my-cloud.example.com")
             assertThat(controller.engine.value).isNotNull()
             assertThat(controller.status.value).isNotEqualTo(SyncStatus.Pairing)
         } finally {
@@ -851,7 +851,7 @@ class SyncSetupTest {
             val keyStore = InMemoryKeyStore()
             var failReset = false
             val controller = controllerWith(scope, keyStore, onVaultReset = { if (failReset) error("disk full") })
-            controller.createVault("https://samesame-dev.rishibhati.in", "SETUP-1", "Pixel")
+            controller.createVault("https://my-cloud.example.com", "SETUP-1", "Pixel")
             failReset = true
 
             controller.moveToCloud("https://own.example.com", "OWN-1", "Pixel")

@@ -185,9 +185,9 @@ class CloudflareDeployerTest {
     fun `custom domain that already points somewhere is explained`() {
         val fake = FakeCloudflare()
         fake.zones += FakeCloudflare.Zone("zone123", account, "rishibhati.in")
-        fake.takenHostnames += "notes.rishibhati.in"
+        fake.takenHostnames += "other-cloud.example.com"
         val failure = assertIs<DeployResult.Failure>(
-            deployer(fake).deploy(request(fake, AddressChoice.CustomDomain("notes.rishibhati.in", "rishibhati.in"))),
+            deployer(fake).deploy(request(fake, AddressChoice.CustomDomain("other-cloud.example.com", "rishibhati.in"))),
         )
         assertIs<DeployError.HostnameInUse>(failure.error)
     }

@@ -5,7 +5,7 @@ Open-source, end-to-end encrypted sync server for SameSame Notes, built on Cloud
 The same Worker binary runs in two modes controlled by the `MODE` environment variable:
 
 - **`MODE=selfhost`** (default): single-owner cloud with a one-time `SETUP_CODE` bootstrap and QR device pairing. No accounts or external identity provider required.
-- **`MODE=hosted`** (official instance at `notes.rishibhati.in`): multi-tenant hosted mode with Sign in with Google (OpenID Connect, `openid email profile`), sign-up cap + waitlist, per-account storage quotas, account info/export/deletion, and static legal/status pages.
+- **`MODE=hosted`** (the project does not run a public instance; use your own cloud): multi-tenant hosted mode with Sign in with Google (OpenID Connect, `openid email profile`), sign-up cap + waitlist, per-account storage quotas, account info/export/deletion, and static legal/status pages.
 
 In both modes, the server **never** receives note plaintext or vault decryption keys. Hosted mode stores only the user's Google account email (plus hashed `sub`) and opaque ciphertext.
 
@@ -47,7 +47,7 @@ All Cloudflare Workers configs must keep `name: "samesame-*"`, `"workers_dev": f
 | `GOOGLE_CLIENT_IDS` | Var | *(placeholders)* | Comma-separated Google OAuth 2.0 client IDs accepted as ID-token `aud` (web, Android, desktop). Replace placeholders before deploy. |
 | `GOOGLE_WEB_CLIENT_ID` | Var | First ID in `GOOGLE_CLIENT_IDS` | Explicit Google OAuth Web client ID used for `/api/auth/google/start` and `/callback`. |
 | `GOOGLE_WEB_CLIENT_SECRET` | **Secret** *(optional)* | *(none)* | Server-side OAuth client secret if the Google Web OAuth client requires one during code exchange. Never sent to browsers. |
-| `PUBLIC_ORIGIN` | Var *(optional)* | Request origin | Canonical public origin (e.g. `https://notes.rishibhati.in`) used for OAuth callback URLs. |
+| `PUBLIC_ORIGIN` | Var *(optional)* | Request origin | Canonical public origin (e.g. `https://cloud.example.com`) used for OAuth callback URLs. |
 | `ALLOWED_REDIRECT_ORIGINS` | Var *(optional)* | Same origin only | Comma-separated additional origins allowed for `redirect_uri` in browser sign-in. |
 | `MAX_ACCOUNTS` | Var | `"100"` | Maximum active hosted accounts before new sign-ups are placed on the waitlist (`0` = waitlist-only). |
 | `MAX_ACCOUNT_BYTES` | Var | `"1073741824"` (1 GiB) | Per-account storage quota across catalog, notes, and blobs. |

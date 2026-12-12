@@ -64,7 +64,7 @@ class OwnCloudConnectionTest {
     @Test
     fun `stale paired flag with sync off on the default server is not connected`() {
         // The owner's phone: deploy record says paired, sync controller is off and shows the built-in server.
-        val setup = SyncSetup(enabled = false, serverUrl = "https://samesame-dev.rishibhati.in")
+        val setup = SyncSetup(enabled = false, serverUrl = "https://my-cloud.example.com")
         val state = deriveOwnCloudConnection(cloud(pairedAsOwner = true, pairedDeviceId = "dev-1"), setup)
         assertEquals(OwnCloudConnection.NotConnected(cloudHasOwner = true, syncingWith = null), state)
     }
@@ -86,13 +86,13 @@ class OwnCloudConnectionTest {
 
     @Test
     fun `sync on with another server is not connected to the own cloud`() {
-        val setup = SyncSetup(enabled = true, serverUrl = "https://samesame-dev.rishibhati.in", accountId = "v1", deviceId = "d")
+        val setup = SyncSetup(enabled = true, serverUrl = "https://my-cloud.example.com", accountId = "v1", deviceId = "d")
         assertEquals(
-            OwnCloudConnection.NotConnected(cloudHasOwner = false, syncingWith = "https://samesame-dev.rishibhati.in"),
+            OwnCloudConnection.NotConnected(cloudHasOwner = false, syncingWith = "https://my-cloud.example.com"),
             deriveOwnCloudConnection(cloud(), setup),
         )
         assertEquals(
-            OwnCloudConnection.NotConnected(cloudHasOwner = true, syncingWith = "https://samesame-dev.rishibhati.in"),
+            OwnCloudConnection.NotConnected(cloudHasOwner = true, syncingWith = "https://my-cloud.example.com"),
             deriveOwnCloudConnection(cloud(ownerClaimed = true), setup),
         )
     }

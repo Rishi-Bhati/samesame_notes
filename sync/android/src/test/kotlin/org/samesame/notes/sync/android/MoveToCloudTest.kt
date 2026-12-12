@@ -266,7 +266,7 @@ class MoveToCloudTest {
     fun moveToOwnCloudPushesAllLocalNotesWithSameKeyAndLeavesOldCloudUntouched() = runBlocking {
         val scope = CoroutineScope(SupervisorJob())
         try {
-            val oldUrl = "https://samesame-dev.rishibhati.in"
+            val oldUrl = "https://my-cloud.example.com"
             val newUrl = "https://samesame-cloud.me.workers.dev"
             val oldServer = FakeCloudServer(oldUrl)
             val newServer = FakeCloudServer(newUrl)

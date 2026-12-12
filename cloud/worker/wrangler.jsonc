@@ -21,7 +21,7 @@
   //   GOOGLE_CLIENT_IDS       - comma-separated Google OAuth client IDs (web, Android, desktop) — placeholders until Google Cloud project is created
   //   GOOGLE_WEB_CLIENT_ID    - optional explicit web client ID (defaults to first entry in GOOGLE_CLIENT_IDS)
   //   ALLOWED_REDIRECT_ORIGINS - optional comma-separated allowed redirect origins for browser sign-in
-  //   PUBLIC_ORIGIN           - optional canonical origin (e.g. "https://notes.rishibhati.in")
+  //   PUBLIC_ORIGIN           - optional canonical origin (e.g. "https://cloud.example.com")
   //   MAX_ACCOUNTS            - sign-up cap before waitlist (default "100")
   //   MAX_ACCOUNT_BYTES       - per-account storage quota in bytes (default 1 GiB)
   // Optional R2 binding for accounts that enable R2 blob storage (defaults to DO SQLite):

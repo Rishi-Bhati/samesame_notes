@@ -32,7 +32,7 @@ class IncomingIntentsTest {
         assertThat(IncomingIntents.isPairingDeepLink(pairIntent)).isTrue()
         assertThat(IncomingIntents.isIncoming(pairIntent)).isFalse()
 
-        val otherScheme = Intent(Intent.ACTION_VIEW, Uri.parse("https://notes.rishibhati.in/pair"))
+        val otherScheme = Intent(Intent.ACTION_VIEW, Uri.parse("https://other-cloud.example.com/pair"))
         assertThat(IncomingIntents.isPairingDeepLink(otherScheme)).isFalse()
         assertThat(IncomingIntents.isIncoming(otherScheme)).isTrue()
     }
