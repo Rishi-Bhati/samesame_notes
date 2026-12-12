@@ -324,36 +324,27 @@ class DefaultSyncController(
         val t = transportFactory.create(url, accountId, keyStore)
         _status.value = SyncStatus.Pairing
         if (verifyOpensVault) {
-            val opens = try {
-                val page = t.pullCatalog(cursor = 0, limit = 1)
-                val rec = page.records.firstOrNull()
-                val candidates = if (rec == null) {
-                    emptyList()
+            // Fail closed: unlike pairing (where the server just answered), a check that can't run must not keep a
+            // key that may belong to another vault.
+            val failure: SyncSetupException? = try {
+                if (VaultKeyCheck.opensVault(t, vaultKey)) {
+                    null
                 } else {
-                    val chain = runCatching { t.listVaultKeyRotations(sinceEpoch = 0L) }.getOrDefault(emptyList())
-                    listOf(vaultKey) + VaultKeyChain.resolve(chain, listOf(vaultKey)).keysByEpoch.values
+                    SyncSetupException(SyncSetupError.WrongVault, "The recovery words don't open this vault")
                 }
-                rec == null || candidates.any { key ->
-                    runCatching {
-                        SyncCrypto.decryptJsonStringWithFallback(
-                            SyncCrypto.deriveCatalogKey(key),
-                            rec.payload,
-                            primaryAad = SyncCrypto.aadCatalogV2(rec.recordId),
-                            legacyAad = rec.recordId,
-                        )
-                    }.isSuccess
-                }
-            } catch (_: Exception) {
-                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mapError(e, SyncSetupError.Network)
             }
-            if (!opens) {
+            if (failure != null) {
                 withContext(NonCancellable) {
                     if (oldSession != null) keyStore.saveSession(oldSession) else keyStore.clearSession()
                     if (oldVaultKey != null) keyStore.saveVaultKey(oldVaultKey) else keyStore.clearVaultKey()
                     if (_setup.value.enabled) launchEngineLocked()
                     if (_engine.value == null) _status.value = SyncStatus.Off
                 }
-                throw SyncSetupException(SyncSetupError.WrongVault, "The recovery words don't open this vault")
+                throw failure
             }
         }
         withContext(NonCancellable) {
@@ -431,26 +422,7 @@ class DefaultSyncController(
             }
             // The words or QR must open this vault: try the first catalog record before keeping anything.
             val opens = try {
-                val page = t.pullCatalog(cursor = 0, limit = 1)
-                val rec = page.records.firstOrNull()
-                // SEC-3 K4b: the words are the first vault key; the record may be sealed with a later rotated key,
-                // which the rotation chain reaches from the words.
-                val candidates = if (rec == null) {
-                    emptyList()
-                } else {
-                    val chain = runCatching { t.listVaultKeyRotations(sinceEpoch = 0L) }.getOrDefault(emptyList())
-                    listOf(vaultKey) + VaultKeyChain.resolve(chain, listOf(vaultKey)).keysByEpoch.values
-                }
-                rec == null || candidates.any { key ->
-                    runCatching {
-                        SyncCrypto.decryptJsonStringWithFallback(
-                            SyncCrypto.deriveCatalogKey(key),
-                            rec.payload,
-                            primaryAad = SyncCrypto.aadCatalogV2(rec.recordId),
-                            legacyAad = rec.recordId,
-                        )
-                    }.isSuccess
-                }
+                VaultKeyCheck.opensVault(t, vaultKey)
             } catch (e: Exception) {
                 true // Can't check now (offline); the engine reports a key mismatch later.
             }
