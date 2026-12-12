@@ -95,6 +95,7 @@
     <string name="feature_settings_app_name">SameSame notes</string>
     <string name="feature_settings_version">Version %1$s</string>
     <string name="feature_settings_licences">Open source licences</string>
+    <!-- Used by the desktop About page (its "Check for updates" opens the releases page in the browser). -->
     <string name="feature_settings_update_check">Check for updates</string>
     <string name="feature_settings_update_checking">Checking&#8230;</string>
     <string name="feature_settings_update_download">Download</string>
@@ -105,7 +106,7 @@
     <string name="feature_settings_update_no_browser">No browser found to open the download page.</string>
     <string name="feature_settings_about_info">About</string>
     <string name="feature_settings_privacy_heading">Your notes stay on your device</string>
-    <string name="feature_settings_privacy_body">SameSame notes keeps your notes on this device. It has no account, no analytics and no advertising, and the app itself never sends what you write anywhere. The app goes online only when you tap Check for updates in About, to ask GitHub for the latest version number. If Android backup is on, your notes are included in your device backup; locked notes stay encrypted. Notes you lock are protected by the method you choose, and you can export or delete your notes at any time.</string>
+    <string name="feature_settings_privacy_body">SameSame notes keeps your notes on this device. It has no account, no analytics and no advertising, and the app itself never sends what you write anywhere. To find updates, the app asks GitHub for the latest version number: on Android at most once every 12 hours when it starts, and whenever you tap Check for updates. When an update is offered, it is downloaded from GitHub and its checksum and signing key are checked before it is installed. If Android backup is on, your notes are included in your device backup; locked notes stay encrypted. Notes you lock are protected by the method you choose, and you can export or delete your notes at any time.</string>
     <!-- Bulk import / export -->
     <string name="feature_settings_import_notes">Import notes</string>
     <string name="feature_settings_export_notes">Export notes</string>

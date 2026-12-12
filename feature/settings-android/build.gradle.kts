@@ -162,6 +162,7 @@ dependencies {
     implementation(projects.platform.api)
     implementation(projects.feature.lockAndroid)
     implementation(projects.feature.shareAndroid)
+    implementation(projects.feature.update)
     // Settings > Sync: camera feature's QR scanner.
     implementation(projects.feature.camera)
     implementation(libs.androidx.activity.compose)

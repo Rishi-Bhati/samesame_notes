@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Used only by Settings > About > Check for updates: one HTTPS request to the public releases API, made when the user taps the button. -->
+    <!-- Used only by the in-app updater: checks the public releases API and downloads the APK the user asked for. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- In-app updates: install the downloaded APK through PackageInstaller (the user is sent to "install unknown apps" first). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:name=".SameSameApplication"

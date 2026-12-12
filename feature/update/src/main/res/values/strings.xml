@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="feature_update_available_title">Update %1$s available</string>
+    <string name="feature_update_whats_new">What&#8217;s new</string>
+    <string name="feature_update_now">Update now</string>
+    <string name="feature_update_later">Later</string>
+    <string name="feature_update_skip">Skip this version</string>
+    <string name="feature_update_downloading_title">Downloading update</string>
+    <string name="feature_update_checking_download">Checking the download&#8230;</string>
+    <string name="feature_update_installing_title">Installing update</string>
+    <string name="feature_update_installing_body">Android is installing the update. SameSame notes closes when it is done.</string>
+    <string name="feature_update_installed_title">Update installed</string>
+    <string name="feature_update_installed_body">Open SameSame notes again to use version %1$s.</string>
+    <string name="feature_update_cancel">Cancel</string>
+    <string name="feature_update_hide">Hide</string>
+    <string name="feature_update_done">Done</string>
+    <string name="feature_update_try_again">Try again</string>
+    <string name="feature_update_permission_title">Allow installs from SameSame notes</string>
+    <string name="feature_update_permission_body">Android needs your permission before SameSame notes can install its own update. Open Settings, turn on “Allow from this source”, then come back and tap Update now.</string>
+    <string name="feature_update_permission_open">Open settings</string>
+    <string name="feature_update_failed_title">Couldn&#8217;t update</string>
+    <string name="feature_update_error_network">The update couldn&#8217;t be downloaded. Check your connection and try again.</string>
+    <string name="feature_update_error_checksum">The download was damaged or doesn&#8217;t match the published checksum. Nothing was installed.</string>
+    <string name="feature_update_error_signature">The download isn&#8217;t signed by the same key as this app, so it was refused. Nothing was installed.</string>
+    <string name="feature_update_error_package">The download isn&#8217;t a SameSame notes update. Nothing was installed.</string>
+    <string name="feature_update_error_storage">The update couldn&#8217;t be saved on this device. Free some space and try again.</string>
+    <string name="feature_update_error_install">Android couldn&#8217;t install the update.</string>
+    <string name="feature_update_error_unknown">The update couldn&#8217;t be installed.</string>
+
+    <string name="feature_update_check">Check for updates</string>
+    <string name="feature_update_checking">Checking&#8230;</string>
+    <string name="feature_update_downloading">Downloading&#8230;</string>
+    <string name="feature_update_installing">Installing&#8230;</string>
+    <string name="feature_update_latest">You have the latest version.</string>
+    <string name="feature_update_available">Version %1$s is available.</string>
+    <string name="feature_update_download_progress">Downloading version %1$s&#8230; %2$d%%</string>
+    <string name="feature_update_installed_short">Update installed.</string>
+    <string name="feature_update_permission_short">Allow installs from SameSame notes to update the app.</string>
+    <string name="feature_update_rate_limited">Couldn&#8217;t check for updates right now. Try again later.</string>
+</resources>

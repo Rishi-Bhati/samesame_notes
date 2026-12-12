@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- Explicit target of the PackageInstaller result PendingIntent: never exported, never in an intent filter. -->
+        <receiver
+            android:name=".UpdateInstallResultReceiver"
+            android:exported="false" />
+    </application>
+</manifest>

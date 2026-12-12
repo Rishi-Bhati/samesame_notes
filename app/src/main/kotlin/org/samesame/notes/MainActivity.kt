@@ -2,6 +2,9 @@ package org.samesame.notes
 
 import android.content.Intent
 import android.os.Bundle
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -15,6 +18,7 @@ import org.samesame.notes.core.data.repository.ThemeModeCache
 import org.samesame.notes.core.designsystem.theme.SameSameTheme
 import org.samesame.notes.core.model.AppSettings
 import org.samesame.notes.navigation.SameSameNavDisplay
+import org.samesame.notes.feature.update.UpdateBannerHost
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -47,10 +51,14 @@ class MainActivity : FragmentActivity() {
             SystemBarAppearance(dark)
 
             SameSameTheme(darkTheme = dark, font = settings.font) {
-                SameSameNavDisplay(
-                    pendingPairingUri = pendingPairingUri,
-                    onPairingUriConsumed = { pendingPairingUri = null },
-                )
+                Box(Modifier.fillMaxSize()) {
+                    SameSameNavDisplay(
+                        pendingPairingUri = pendingPairingUri,
+                        onPairingUriConsumed = { pendingPairingUri = null },
+                    )
+                    // Checks GitHub at most every 12 hours on start and offers the release with Update now / Later.
+                    UpdateBannerHost()
+                }
             }
         }
     }
