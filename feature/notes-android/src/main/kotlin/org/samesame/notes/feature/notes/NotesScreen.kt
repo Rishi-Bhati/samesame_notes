@@ -119,6 +119,9 @@ typealias FilesPageContent = @Composable (close: () -> Unit, onAtRootChange: (Bo
 
 private val ScrollBarExclusion = 24.dp
 
+/** Width of the sidebar swipe strip after the system Back inset; the Files swipe starts beyond it. */
+private val DrawerEdgeZone = 32.dp
+
 private enum class Page { Notes, ManageFolders, Search, SearchSettings, Move }
 
 @Composable
@@ -423,8 +426,9 @@ internal fun NotesScreen(
                 !confirmEmpty && !importingPdf && pickedPdfs.size <= 1 && transfer == null &&
                 menu == MenuState.None && !sortMenu,
             closeEnabled = filesAtRoot,
-            // Both swipes stay out of the system Back zones; the end edge also keeps the scroll bar's strip.
-            startExclusion = with(density) { systemGestures.getLeft(this, layoutDirection).toDp() },
+            // The Files swipe starts in the content zone: beyond the sidebar's edge strip and the system Back inset,
+            // and before the scroll bar's strip. The sidebar owns the strip itself.
+            startExclusion = with(density) { systemGestures.getLeft(this, layoutDirection).toDp() } + DrawerEdgeZone,
             endExclusion = with(density) { systemGestures.getRight(this, layoutDirection).toDp() }.coerceAtLeast(ScrollBarExclusion),
             page = { close -> filesPage?.invoke(close) { filesAtRoot = it } },
         ) {
@@ -432,8 +436,11 @@ internal fun NotesScreen(
                 state = drawerState,
                 drawerWidth = DrawerWidth,
                 gesturesEnabled = !state.selecting,
-                // The scroll bar's 24 dp touch strip keeps its own vertical drags.
+                // The scroll bar's 24 dp touch strip keeps its own vertical drags. The sidebar only opens from the
+                // strip just inside the system Back inset, so a rightward scroll never opens it by accident.
                 openSwipeEndExclusion = ScrollBarExclusion,
+                openSwipeStartExclusion = with(density) { systemGestures.getLeft(this, layoutDirection).toDp() },
+                openSwipeEdgeZone = DrawerEdgeZone,
                 drawerContent = {
                     fun close(action: () -> Unit) { action(); scope.launch { drawerState.close() } }
                     FontSectionScope(FontSection.Drawer) {

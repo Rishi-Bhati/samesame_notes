@@ -4,16 +4,12 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
@@ -23,15 +19,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -69,8 +61,8 @@ fun rememberPushDrawerState(): PushDrawerState =
 
 /** Settle rule shared by the edge drag and the whole-content swipe: a fling wins, otherwise the halfway point. */
 internal object DrawerSwipe {
-    const val FLING_VELOCITY = 700f
-    const val COMMIT_FRACTION = 0.5f
+    const val FLING_VELOCITY = SwipeRules.FLING_VELOCITY
+    const val COMMIT_FRACTION = SwipeRules.COMMIT_FRACTION
 
     fun shouldOpen(fraction: Float, velocityX: Float): Boolean = when {
         velocityX > FLING_VELOCITY -> true
@@ -85,9 +77,10 @@ internal object DrawerSwipe {
  * `(remaining + 1) * 256` ms with a quintic ease-out; a drag from the start edge opens it and a drag or tap closes it.
  * Everything animates on graphics layers (no recomposition per frame).
  *
- * While closed, a horizontal swipe to the end anywhere over [content] also opens it: the list keeps vertical scrolling
- * and taps because the gesture only takes over after horizontal touch slop. [openSwipeEndExclusion] keeps that swipe
- * away from the end edge, where screens put edge controls such as a scroll bar.
+ * While closed, a rightward swipe that begins in the start-edge strip also opens it: the list keeps vertical scrolling
+ * and taps because the gesture only takes over after horizontal touch slop and horizontal dominance. The strip starts
+ * after [openSwipeStartExclusion] (the system Back inset) and is [openSwipeEdgeZone] wide, so it never competes with
+ * the end-page swipe; [openSwipeEndExclusion] keeps it away from edge controls such as a scroll bar.
  */
 @Composable
 fun AppPushDrawer(
@@ -96,6 +89,10 @@ fun AppPushDrawer(
     modifier: Modifier = Modifier,
     gesturesEnabled: Boolean = true,
     openSwipeEndExclusion: Dp = 0.dp,
+    /** System Back inset on the start edge; the drawer never competes with the system gesture. */
+    openSwipeStartExclusion: Dp = 0.dp,
+    /** When set, the open swipe must begin in this strip just inside [openSwipeStartExclusion]. */
+    openSwipeEdgeZone: Dp? = null,
     drawerContent: @Composable () -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -114,15 +111,27 @@ fun AppPushDrawer(
             scope.launch { state.settle(if (DrawerSwipe.shouldOpen(state.fraction.value, velocity)) 1f else 0f) }
         },
     )
-    val endExclusionPx = rememberUpdatedState(with(LocalDensity.current) { openSwipeEndExclusion.toPx() })
+    val density = LocalDensity.current
+    val endExclusionPx = rememberUpdatedState(with(density) { openSwipeEndExclusion.toPx() })
+    val startExclusionPx = rememberUpdatedState(with(density) { openSwipeStartExclusion.toPx() })
+    val edgeZonePx = rememberUpdatedState(openSwipeEdgeZone?.let { with(density) { it.toPx() } })
     val gesturesAllowed = rememberUpdatedState(gesturesEnabled)
-    // Only claim rightward drags while closed so leftward drags pass through to an outer end-page swipe.
+    // Only claim rightward drags while closed so leftward drags pass through to an outer end-page swipe. The handler
+    // sits on the stationary container, not the sliding content, so its pointer coordinates stay stable.
     val contentSwipe = Modifier.pointerInput(state, widthPx) {
         var fraction = 0f
         detectDirectionalSwipe(
             towardsRight = true,
             allowed = { gesturesAllowed.value },
-            canStart = { x -> gesturesAllowed.value && state.fraction.value == 0f && x <= size.width - endExclusionPx.value },
+            canStart = { x ->
+                val edge = edgeZonePx.value
+                val allowedStart = if (edge == null) {
+                    x >= startExclusionPx.value && x <= size.width - endExclusionPx.value
+                } else {
+                    SwipeZones.inStartEdge(x, startExclusionPx.value, edge)
+                }
+                gesturesAllowed.value && state.fraction.value == 0f && allowedStart
+            },
             onStart = {
                 fraction = state.fraction.value
                 scope.launch { state.fraction.snapTo(fraction) }
@@ -132,15 +141,17 @@ fun AppPushDrawer(
                 val target = fraction
                 scope.launch { state.fraction.snapTo(target) }
             },
-            onSettle = { velocityX, cancelled ->
-                val targetOpen = !cancelled && DrawerSwipe.shouldOpen(fraction, velocityX)
+            onSettle = { velocityX, cancelled, travelX ->
+                val targetOpen = !cancelled &&
+                    SwipeRules.hasEnoughTravel(travelX, widthPx) &&
+                    DrawerSwipe.shouldOpen(fraction, velocityX)
                 scope.launch { state.settle(if (targetOpen) 1f else 0f) }
             },
         )
     }
     PlatformBackHandler(enabled = open) { scope.launch { state.close() } }
-    Box(modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().then(contentSwipe).graphicsLayer { translationX = state.fraction.value * widthPx }) { content() }
+    Box(modifier.fillMaxSize().then(contentSwipe)) {
+        Box(Modifier.fillMaxSize().graphicsLayer { translationX = state.fraction.value * widthPx }) { content() }
         if (shown) {
             Box(
                 Modifier.fillMaxSize()
@@ -150,12 +161,14 @@ fun AppPushDrawer(
                         scope.launch { state.close() }
                     },
             )
-        } else if (gesturesEnabled) {
-            // Closed: a thin strip at the start edge picks up the open drag.
-            Box(Modifier.align(Alignment.CenterStart).fillMaxHeight().width(20.dp).then(dragModifier))
         }
-        // Always composed (off screen while closed) so opening doesn't pay for composing the drawer.
-        Box(Modifier.fillMaxHeight().graphicsLayer { translationX = (state.fraction.value - 1f) * widthPx }.then(dragModifier)) {
+        // Always composed (off screen while closed) so opening doesn't pay for composing the drawer. The close drag
+        // only exists while shown: the closed drawer must not intercept the edge swipe (or a pen stroke) itself.
+        Box(
+            Modifier.fillMaxHeight()
+                .graphicsLayer { translationX = (state.fraction.value - 1f) * widthPx }
+                .then(if (shown) dragModifier else Modifier),
+        ) {
             drawerContent()
         }
     }

@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -27,36 +28,34 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.samesame.notes.core.designsystem.motion.SameSameMotion
-import kotlin.math.abs
 
 /** The pure decisions of the [AppEndPage] swipes. The settle rule is [DrawerSwipe], so both directions feel the same. */
 internal object EndPageSwipe {
-    enum class Claim { Wait, Take, Reject }
-
     /** A press inside either edge zone (system back gesture, scroll bar strip) is never a swipe. */
     fun mayStartAt(x: Float, width: Float, startExclusion: Float, endExclusion: Float): Boolean =
-        x >= startExclusion && x <= width - endExclusion
-
-    /**
-     * Once the finger is [slop] away horizontally the gesture is decided for good: ours if it went the wanted way,
-     * otherwise someone else's (the drawer), even if the finger comes back later.
-     */
-    fun claim(totalX: Float, slop: Float, opening: Boolean): Claim = when {
-        abs(totalX) <= slop -> Claim.Wait
-        (totalX < 0f) == opening -> Claim.Take
-        else -> Claim.Reject
-    }
+        SwipeZones.inContent(x, width, startExclusion, endExclusion)
 
     /** The page fraction after the finger moves by [deltaX]: moving left brings the page in. */
     fun drag(fraction: Float, deltaX: Float, width: Float): Float =
         if (width <= 0f) fraction else (fraction - deltaX / width).coerceIn(0f, 1f)
 
-    /** Where the page settles on release. A [cancelled] drag goes back to where it started. */
-    fun settleOpen(fraction: Float, velocityX: Float, cancelled: Boolean, opening: Boolean): Boolean =
-        if (cancelled) !opening else DrawerSwipe.shouldOpen(fraction, -velocityX)
+    /**
+     * Where the page settles on release. A [cancelled] drag goes back to where it started; a twitch shorter than
+     * [SwipeRules.MIN_TRAVEL_FRACTION] never opens, however fast it was released.
+     */
+    fun settleOpen(
+        fraction: Float,
+        velocityX: Float,
+        cancelled: Boolean,
+        opening: Boolean,
+        travelFraction: Float = 1f,
+    ): Boolean = when {
+        cancelled -> !opening
+        travelFraction < SwipeRules.MIN_TRAVEL_FRACTION -> !opening
+        else -> DrawerSwipe.shouldOpen(fraction, -velocityX)
+    }
 }
 
 /**
@@ -65,8 +64,9 @@ internal object EndPageSwipe {
  * settle motion. Back and a swipe towards the end close it. [page] is composed only while visible, so its own Back
  * handlers take priority over closing.
  *
- * The open swipe sits on the outer stationary container so [content]'s translation never shifts pointer coordinates;
- * edge exclusions keep both swipes out of the system gesture zones and edge controls.
+ * The open swipe sits on the outer stationary container so [content]'s translation never shifts pointer coordinates.
+ * It starts only in the content zone (outside the start-edge system Back/sidebar strip and the end control strip), so
+ * a scroll, tap, pen stroke or diagonal never opens it by accident.
  */
 @Composable
 fun AppEndPage(
@@ -109,8 +109,9 @@ fun AppEndPage(
                 val target = fraction
                 scope.launch { state.fraction.snapTo(target) }
             },
-            onSettle = { velocityX, cancelled ->
-                val targetOpen = EndPageSwipe.settleOpen(fraction, velocityX, cancelled, opening)
+            onSettle = { velocityX, cancelled, travelX ->
+                val travelFraction = SwipeRules.travelFraction(travelX, width.intValue.toFloat())
+                val targetOpen = EndPageSwipe.settleOpen(fraction, velocityX, cancelled, opening, travelFraction)
                 scope.launch { state.settle(if (targetOpen) 1f else 0f) }
             },
         )
@@ -153,31 +154,33 @@ internal suspend fun PointerInputScope.detectDirectionalSwipe(
     canStart: PointerInputScope.(Float) -> Boolean,
     onStart: () -> Unit,
     onDrag: (deltaX: Float) -> Unit,
-    onSettle: (velocityX: Float, cancelled: Boolean) -> Unit,
+    onSettle: (velocityX: Float, cancelled: Boolean, travelX: Float) -> Unit,
 ) {
     val input = this
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
+        // A pen/pencil stroke is never a navigation swipe (it belongs to the canvas or a scroll).
+        if (down.type == PointerType.Stylus || down.type == PointerType.Eraser) return@awaitEachGesture
         if (!input.canStart(down.position.x)) return@awaitEachGesture
+        val track = SwipeTrack(down.position.x, down.position.y, viewConfiguration.touchSlop, towardsRight)
         val velocity = VelocityTracker()
-        var travelled = 0f
         velocity.addPosition(down.uptimeMillis, Offset.Zero)
-        fun track(change: PointerInputChange, deltaX: Float) {
-            travelled += deltaX
-            velocity.addPosition(change.uptimeMillis, Offset(travelled, 0f))
+        fun remember(change: PointerInputChange) {
+            velocity.addPosition(change.uptimeMillis, Offset(track.totalX, 0f))
         }
 
         while (true) {
             val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+            // A scrolling child (vertical list) gets the Main pass first and claims a vertical drag itself.
             if (!change.pressed || change.isConsumed || !allowed()) return@awaitEachGesture
-            track(change, change.positionChange().x)
-            when (EndPageSwipe.claim(travelled, viewConfiguration.touchSlop, opening = !towardsRight)) {
-                EndPageSwipe.Claim.Take -> {
+            when (track.moveTo(change.position.x, change.position.y)) {
+                SwipeClaim.Take -> {
+                    remember(change)
                     change.consume()
                     break
                 }
-                EndPageSwipe.Claim.Reject -> return@awaitEachGesture
-                EndPageSwipe.Claim.Wait -> Unit
+                SwipeClaim.Reject -> return@awaitEachGesture
+                SwipeClaim.Wait -> remember(change)
             }
         }
 
@@ -193,12 +196,13 @@ internal suspend fun PointerInputScope.detectDirectionalSwipe(
                     break
                 }
                 val deltaX = change.positionChange().x
-                track(change, deltaX)
+                track.moveTo(change.position.x, change.position.y)
+                remember(change)
                 change.consume()
                 onDrag(deltaX)
             }
         } finally {
-            onSettle(velocity.calculateVelocity().x, cancelled)
+            onSettle(velocity.calculateVelocity().x, cancelled, track.totalX)
         }
     }
 }
