@@ -34,6 +34,15 @@ The recovery words are shown until you tap **I've saved them**. They unlock your
 Notes that are only on this phone are not affected by losing the cloud vault. **Settings** > **Backup** also keeps a
 separate copy of your notes in a folder you choose.
 
+## Sign in with Google (hosted cloud)
+
+On the hosted SameSame Cloud, **Settings** > **Sync** can connect this phone to your cloud account with Google. This
+is only available when that cloud has Google sign-in configured. A new hosted account has to be approved by the cloud
+owner first; until then the app shows that the account is waiting for approval and no vault is created.
+
+After signing in, you can create a vault (and save its recovery kit) or enter your 24 recovery words to open the vault
+that is already on the account.
+
 ## Add a phone
 
 1. On your already-paired phone, open **Settings** > **Sync**.
