@@ -6,16 +6,22 @@ import androidx.ink.geometry.AffineTransform
 import androidx.ink.strokes.Stroke
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.samesame.notes.core.data.repository.EditorPreferencesRepository
+import org.samesame.notes.core.data.sync.OpenNoteApplyResult
+import org.samesame.notes.core.data.sync.OpenNoteLiveBridge
+import org.samesame.notes.core.data.sync.OpenNoteSnapshot
 import org.samesame.notes.core.document.NoteSnapshot
 import org.samesame.notes.core.ink.page.ElementId
 import org.samesame.notes.core.ink.page.InkElement
@@ -182,9 +188,15 @@ class EditorSession(
     /** Save failures for a snackbar; the dirty flags are kept and the save retries with backoff. */
     val saveErrors: SharedFlow<Throwable> get() = autosaver.errors
 
+    private val _remoteUpdates = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    /** Emits when a remote change from another device was applied in place. */
+    val remoteUpdates: SharedFlow<Unit> = _remoteUpdates.asSharedFlow()
+
     private val fallbackBody = InMemoryBodyText(initialDocument.body)
     private var boundBody: BodyTextTarget = fallbackBody
     private var applyingHistory = false
+    private var closed = false
     private val historyMutex = Mutex()
     private var lastViewState: ViewState? = initialViewState
     private val viewStateMutex = Mutex()
@@ -1147,8 +1159,84 @@ class EditorSession(
     /** `ON_STOP`: save and pack now. */
     suspend fun flush() = autosaver.flush(close = false)
 
+    /** Monotonic counter of all local edits (document + pages) for optimistic live-sync merging. */
+    val editRevision: Long get() = holder.revision + pages.editRevision
+
+    /** Captures the live in-memory state (must be called on the main thread). */
+    fun captureLiveSnapshot(): OpenNoteSnapshot {
+        val (doc, _) = holder.snapshot()
+        return OpenNoteSnapshot(
+            document = doc,
+            loadedPages = pages.loadedPagesSnapshot(),
+            isDirty = hasUnsavedChanges(),
+            editRevision = editRevision,
+        )
+    }
+
+    /**
+     * Applies a reloaded or merged remote update in place (must be called on the main thread).
+     * Keeps viewport (scroll/page/zoom) untouched, remaps body selection, refreshes ink selection,
+     * and emits on [remoteUpdates] when visible content changed.
+     */
+    fun applyRemoteUpdate(
+        expectedRevision: Long,
+        document: NoteDocument,
+        pageContents: List<PageContent>,
+        markDirty: Boolean,
+    ): OpenNoteApplyResult {
+        if (closed) return OpenNoteApplyResult.NotOpen
+        if (editRevision != expectedRevision) return OpenNoteApplyResult.StaleRevision
+
+        val previousDoc = holder.snapshot().first
+        val bodyChanged = RichTextOps.normalise(previousDoc.body) != RichTextOps.normalise(document.body)
+        val docChanged = previousDoc != document
+        if (bodyChanged) {
+            boundBody.applyExternalBody(document.body)
+        }
+        val keepPageIds = document.pages.mapTo(LinkedHashSet()) { it.id }
+        val pagesChanged = pages.applyExternal(pageContents, keepPageIds, markDirty)
+        if (docChanged || markDirty) {
+            holder.applyExternal(document, markDirty)
+            if (markDirty) autosaver.onEdit()
+        }
+        if (bodyChanged || pagesChanged) {
+            history.clear()
+        } else if (docChanged) {
+            history.breakBurst()
+        }
+        val selPageId = selection.current.pageId
+        if (selPageId != null) {
+            if (selPageId !in keepPageIds) {
+                selection.clear()
+            } else {
+                selection.refresh(pages.content(selPageId)?.elements)
+            }
+        }
+        if (docChanged || pagesChanged) {
+            _remoteUpdates.tryEmit(Unit)
+        }
+        return OpenNoteApplyResult.Applied
+    }
+
+    /** Creates an [OpenNoteLiveBridge] that hops onto [mainDispatcher] for main-thread session access. */
+    fun createLiveBridge(mainDispatcher: CoroutineDispatcher): OpenNoteLiveBridge = object : OpenNoteLiveBridge {
+        override suspend fun captureSnapshot(): OpenNoteSnapshot = withContext(mainDispatcher) {
+            captureLiveSnapshot()
+        }
+
+        override suspend fun applyMerged(
+            expectedRevision: Long,
+            document: NoteDocument,
+            pages: List<PageContent>,
+            markDirty: Boolean,
+        ): OpenNoteApplyResult = withContext(mainDispatcher) {
+            applyRemoteUpdate(expectedRevision, document, pages, markDirty)
+        }
+    }
+
     /** The editor closed: stop the loops, save, pack and drop the working copy. Run on an app-lifetime scope. */
     suspend fun finish() {
+        closed = true
         autosaver.stop()
         autosaver.flush(close = true)
     }
@@ -1158,6 +1246,7 @@ class EditorSession(
      * keep a locked note's key in memory; [finish] would drop it.
      */
     suspend fun finishForRestore() {
+        closed = true
         autosaver.stop()
         autosaver.flush(close = false, force = true)
     }

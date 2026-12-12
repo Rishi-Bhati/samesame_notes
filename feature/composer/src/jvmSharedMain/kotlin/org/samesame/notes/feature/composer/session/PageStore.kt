@@ -35,6 +35,10 @@ class PageStore(
 
     private val entries = LinkedHashMap<String, Entry>(16, 0.75f, true) // access order: eldest = least recently used
 
+    /** Monotonic counter bumped on every local page mutation (edit, create, attach, detach). */
+    var editRevision: Long = 0
+        private set
+
     private val _slots = MutableStateFlow<Map<String, PageSlot>>(emptyMap())
 
     /** Observable view for the canvas; a new [PageSlot.Loaded] instance per edit. */
@@ -89,6 +93,7 @@ class PageStore(
         val loaded = entry.slot as? PageSlot.Loaded ?: return false
         val c = loaded.content
         entry.slot = PageSlot.Loaded(PageContent(pageId, transform(c.elements), c.version + 1))
+        editRevision++
         publish()
         onDirty()
         return true
@@ -98,6 +103,7 @@ class PageStore(
     fun create(pageId: String) {
         if (entries.containsKey(pageId)) return
         entries[pageId] = Entry(PageSlot.Loaded(PageContent(pageId, emptyList(), 0)), NEVER_SAVED)
+        editRevision++
         publish()
         onDirty()
     }
@@ -105,6 +111,7 @@ class PageStore(
     /** Restores a detached layer (undo of a page delete); dirty so the file is rewritten. */
     fun attach(content: PageContent) {
         entries[content.pageId] = Entry(PageSlot.Loaded(content), NEVER_SAVED)
+        editRevision++
         publish()
         onDirty()
     }
@@ -112,8 +119,59 @@ class PageStore(
     fun detach(pageId: String): PageContent? {
         val e = entries.remove(pageId) ?: return null
         e.job?.cancel()
+        editRevision++
         publish()
         return (e.slot as? PageSlot.Loaded)?.content
+    }
+
+    /** Snapshot of all currently resident loaded page layers (without touching LRU order). */
+    fun loadedPagesSnapshot(): Map<String, PageContent> {
+        val out = LinkedHashMap<String, PageContent>()
+        for ((id, entry) in entries) {
+            val loaded = entry.slot as? PageSlot.Loaded ?: continue
+            out[id] = loaded.content
+        }
+        return out
+    }
+
+    /**
+     * Applies remote/merged [pages] in place. Drops resident pages not in [keepPageIds], updates resident
+     * pages whose elements changed (bumping version so the canvas redraws), and when [markDirty] is true
+     * keeps changed/dirty pages dirty so autosave persists them. Returns true if any page layer changed.
+     */
+    fun applyExternal(pages: List<PageContent>, keepPageIds: Set<String>, markDirty: Boolean): Boolean {
+        var changed = false
+        val removedIds = entries.keys.filter { it !in keepPageIds }
+        for (id in removedIds) {
+            entries.remove(id)?.job?.cancel()
+            changed = true
+        }
+        for (incoming in pages) {
+            if (incoming.pageId !in keepPageIds) continue
+            val entry = entries[incoming.pageId]
+            if (entry != null) {
+                entry.job?.cancel()
+                entry.job = null
+                val existing = (entry.slot as? PageSlot.Loaded)?.content
+                if (existing == null || existing.elements != incoming.elements) {
+                    val nextVersion = (existing?.version ?: 0L) + 1L
+                    entry.slot = PageSlot.Loaded(PageContent(incoming.pageId, incoming.elements, nextVersion))
+                    entry.savedVersion = if (markDirty) NEVER_SAVED else nextVersion
+                    changed = true
+                } else if (!markDirty) {
+                    entry.savedVersion = existing.version
+                }
+            } else if (markDirty && incoming.elements.isNotEmpty()) {
+                entries[incoming.pageId] = Entry(PageSlot.Loaded(PageContent(incoming.pageId, incoming.elements, 1L)), NEVER_SAVED)
+                changed = true
+            }
+        }
+        if (changed) {
+            if (markDirty) editRevision++
+            publish()
+            if (markDirty) onDirty()
+        }
+        return changed
     }
 
     fun hasDirty(): Boolean = entries.values.any { it.isDirty() }

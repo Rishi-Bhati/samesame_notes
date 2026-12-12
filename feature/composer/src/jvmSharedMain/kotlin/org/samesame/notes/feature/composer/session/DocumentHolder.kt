@@ -76,6 +76,23 @@ class DocumentHolder(initial: NoteDocument) {
         if (revision > savedRevision) savedRevision = revision
     }
 
+    /**
+     * Replaces the document from an external live-sync update. When [markDirty] is false (clean reload,
+     * disk already holds [document]), keeps [isDirty] false; when [markDirty] is true (merged with unsaved
+     * local edits), keeps [isDirty] true so autosave persists and sync pushes the combined state.
+     */
+    fun applyExternal(document: NoteDocument, markDirty: Boolean) {
+        doc = document
+        bodyDirty = false
+        if (markDirty) {
+            revision++
+        } else {
+            savedRevision = revision
+        }
+        _structure.value = doc
+        onChanged()
+    }
+
     /** Body as last snapshotted (use the bound target for the live one). */
     val bodyOrEmpty: RichText get() = doc.body
 

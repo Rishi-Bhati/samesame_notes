@@ -617,7 +617,7 @@ class BodyText(initial: RichText = RichText(), val env: TextRenderEnv = TextRend
     }
 
     /** Replaces the whole body (opening a note); no event. */
-    fun reset(rt: RichText) {
+    fun reset(rt: RichText, selection: TextSelection = TextSelection(0)) {
         val n = RichTextOps.normalise(rt)
         batch {
             BaseInputConnection.removeComposingSpans(editable)
@@ -633,7 +633,9 @@ class BodyText(initial: RichText = RichText(), val env: TextRenderEnv = TextRend
                 linePitch?.let { pitch ->
                     linePitchSpan = LinePitchSpan(pitch).also { editable.setSpan(it, 0, length, Spanned.SPAN_INCLUSIVE_INCLUSIVE) }
                 }
-                Selection.setSelection(editable, 0)
+                val s = selection.start.coerceIn(0, length)
+                val e = selection.end.coerceIn(0, length)
+                Selection.setSelection(editable, s, e)
             } finally {
                 suppressRecording--
             }

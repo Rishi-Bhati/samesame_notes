@@ -208,6 +208,7 @@ class ComposerViewModel @AssistedInject constructor(
      */
     fun lockNote(token: org.samesame.notes.core.security.LockToken, onDone: () -> Unit) {
         val closing = _session.value
+        detachCurrentBridge()
         // The session stays on screen while the editor closes (dropping it first flashed the empty loading page through
         // the close animation); it is retired instead: ON_STOP, re-lock and onCleared leave it to this job.
         retired = closing
@@ -249,6 +250,14 @@ class ComposerViewModel @AssistedInject constructor(
     /** A session [lockNote] is finishing: still shown until the editor is gone, but no longer saved by anyone else. */
     private var retired: EditorSession? = null
 
+    /** Live-sync bridge currently attached for [_session]; detached before retiring or closing the session. */
+    private var liveBridge: org.samesame.notes.core.data.sync.OpenNoteLiveBridge? = null
+
+    private fun detachCurrentBridge() {
+        liveBridge?.let { notes.detachLiveSyncBridge(id, it) }
+        liveBridge = null
+    }
+
     private val _lockedOut = MutableStateFlow(false)
 
     /** The note is locked and was not unlocked in this process (e.g. restored after process death): leave the editor. */
@@ -278,6 +287,7 @@ class ComposerViewModel @AssistedInject constructor(
     fun restoreVersion(versionId: Long, onResult: (Boolean) -> Unit) {
         viewModelScope.launch {
             val open = _session.value?.takeIf { it !== retired }
+            detachCurrentBridge()
             val restored = try {
                 if (open != null) {
                     if (isLocked.value) open.finishForRestore() else open.finish()
@@ -434,6 +444,10 @@ class ComposerViewModel @AssistedInject constructor(
         }.also { it.autoSave = autoSave }
         // Binds the prepared body before the session is published, so the editor adopts it instead of building one.
         prepared?.let { session.bindBody(BodyTextBinding(it.body, session, it.layout)) }
+        detachCurrentBridge()
+        val bridge = session.createLiveBridge(Dispatchers.Main.immediate)
+        liveBridge = bridge
+        notes.attachLiveSyncBridge(id, bridge)
         _session.value = session
         return true
     }
@@ -575,6 +589,7 @@ class ComposerViewModel @AssistedInject constructor(
      * packed and its working copy dropped.
      */
     private fun closeSession(s: EditorSession, endRecording: Boolean) {
+        detachCurrentBridge()
         // A locked note's copied ink / pages must not outlive the session (relock, leaving the editor).
         if (isLocked.value) clipboard.clearFrom(id.value)
         VoicePlaybackHub.peek()?.close()
