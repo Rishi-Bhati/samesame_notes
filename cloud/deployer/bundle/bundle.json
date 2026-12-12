@@ -1,6 +1,6 @@
 {
   "version": "0.2.0",
-  "build": "650cd5bc249b",
+  "build": "cf4f9acdadc7",
   "minClientVersion": "0.5.0",
   "compatibilityDate": "2025-09-01",
   "moduleName": "worker.mjs",
@@ -34,8 +34,8 @@
     }
   ],
   "esbuildVersion": "0.28.1",
-  "moduleSha256": "7975844745e2d9290681b3a09496cadc7f6861e049b81126259542caca62c879",
-  "sourceHash": "650cd5bc249b462e7bc15581b51eeaff027b9f4984aa5f43e078636e9bac4b4d",
+  "moduleSha256": "fdcb9d2c80a9b9adf84671ef588623d5fd14f752aa8d4eb83dc817057ae45952",
+  "sourceHash": "cf4f9acdadc767cee340dff9b559211eec071304d8fda3bd37b9e58a1098cb24",
   "sources": [
     "cloud/deployer/tools/bundle.mjs",
     "cloud/worker/src/auth/googleOidc.ts",

@@ -76,12 +76,12 @@ export function renderPrivacyPolicyPage(): string {
     <p>Exactly what the hosted server keeps for an approved account:</p>
     <ul>
       <li><strong>Google sign-in identity</strong> (scopes <code>openid email profile</code>): your Google subject identifier as a one-way SHA-256 hash, your verified email address, your Google display name if one is set, the account creation time and the last sign-in time. Google receives the sign-in request itself under Google's own privacy policy.</li>
-      <li><strong>Access requests</strong> for accounts that are waiting for approval: your email address, display name, the name of the device you signed in from, and request/decision times. Pending requests are capped and rate-limited.</li>
+      <li><strong>Access requests</strong> for accounts that are waiting for approval: an account identifier, your email address, display name, the name of the device you signed in from, the state of the request, and request/decision times. Pending requests are capped and rate-limited.</li>
       <li><strong>Encrypted vault data</strong>: encrypted catalog records and folder entries, encrypted note updates and snapshots, and encrypted media and attachment blobs. Alongside the ciphertext the server keeps the technical fields it needs to deliver it: record sequence numbers, hybrid-logical-clock values, byte lengths, blob chunk counts, note identifiers, and timestamps.</li>
       <li><strong>Devices</strong>: the device name and platform you give when you pair a device, a device identifier, a public key where the protocol uses one, and hashed one-time refresh tokens. The raw tokens are held only on your devices.</li>
-      <li><strong>Short-lived protocol state</strong>: OAuth state and nonce values, PKCE verifiers, redirect URIs, device names and one-time sign-in exchange codes (stored as hashes), each deleted after a few minutes or after first use.</li>
+      <li><strong>Short-lived protocol state</strong>: OAuth state and nonce values, PKCE verifiers, redirect URIs, device names and one-time sign-in exchange codes (stored as hashes); one-time pairing codes and pending browser pairing sessions (hashes, public keys and device details). Each is deleted after a few minutes or after first use.</li>
       <li><strong>Abuse protection</strong>: counters keyed by a hash of the client IP address and by rate-limit bucket (for example sign-in attempts), kept for the current rate-limit window and then discarded.</li>
-      <li><strong>Waitlist</strong>: if hosted sign-ups are closed or the account limit is reached, the email address you submit to the waitlist and the time you submitted it.</li>
+      <li><strong>Waitlist</strong>: if hosted sign-ups are closed or the account limit is reached, the email address you submit to the waitlist, the time you submitted it, and, if you were signed in, the hashed Google subject identifier.</li>
     </ul>
     <p>Infrastructure runs on Cloudflare (Workers, Durable Objects, and optionally R2 object storage) solely to operate the sync service. Cloudflare processes the data on our behalf.</p>
 
