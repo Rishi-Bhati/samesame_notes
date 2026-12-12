@@ -38,6 +38,8 @@ import org.samesame.notes.sync.cloud.SameSameCloudTransport
 import org.samesame.notes.sync.core.crypto.RecoveryCode
 import org.samesame.notes.sync.core.hosted.GoogleAuthCallbackResult
 import org.samesame.notes.sync.core.hosted.WebPkceHelpers
+import org.samesame.notes.sync.core.InMemoryKeyStore
+import org.samesame.notes.sync.core.setup.VaultKeyCheck
 import org.samesame.notes.sync.core.storage.BrowserIndexedDbKeyStore
 import org.samesame.notes.web.library.export.ExportedFile
 import org.samesame.notes.web.library.ui.PairingServerDefault
@@ -73,6 +75,22 @@ private fun jsLoadHostedPendingServer(): String = js(
     "(() => { try { return (globalThis.localStorage && globalThis.localStorage.getItem('samesame.hostedServer')) || ''; } catch (_) { return ''; } })()",
 )
 
+// Login-CSRF guard: a `#code=` is only exchanged when this tab started the sign-in itself, so a link carrying someone
+// else's exchange code can't sign this browser into their account.
+private fun jsMarkHostedSignInPending(): Unit = js(
+    """(() => { try { if (globalThis.sessionStorage) globalThis.sessionStorage.setItem('samesame.hostedSignInPending', '1'); } catch (_) {} })()""",
+)
+
+private fun jsTakeHostedSignInPending(): Boolean = js(
+    """(() => { try {
+      const s = globalThis.sessionStorage;
+      if (!s) return false;
+      const v = s.getItem('samesame.hostedSignInPending');
+      s.removeItem('samesame.hostedSignInPending');
+      return v === '1';
+    } catch (_) { return false; } })()""",
+)
+
 /**
  * Hosted SameSame Cloud account section on the web PairingScreen:
  * initiates the server's PKCE Google OAuth browser flow (`/api/auth/google/start` -> `/api/auth/google/callback`
@@ -88,7 +106,7 @@ internal fun HostedWebAuthSection(
     onDownloadFile: (ExportedFile) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val client = remember { HostedAccountClientImpl(clientVersion = "0.5.0") }
+    val client = remember { HostedAccountClientImpl(clientVersion = "0.5.0", sessionStore = keyStore) }
     val stateMachine = remember { HostedAccountStateMachine() }
     val accountState by stateMachine.state.collectAsState()
 
@@ -104,6 +122,10 @@ internal fun HostedWebAuthSection(
         val parsed = WebPkceHelpers.parseGoogleAuthCallbackFragment(hash)
         if (parsed !is GoogleAuthCallbackResult.None) {
             jsClearLocationHash()
+            if (!jsTakeHostedSignInPending()) {
+                stateMachine.onError("This sign-in link was not started from this tab. Sign in with Google again.")
+                return@LaunchedEffect
+            }
             when (parsed) {
                 is GoogleAuthCallbackResult.Waitlisted -> {
                     stateMachine.onWaitlisted(position = parsed.position, message = parsed.message)
@@ -126,10 +148,17 @@ internal fun HostedWebAuthSection(
                                     stateMachine.onSignInResult(res, vaultReady = false)
                                 }
                                 is HostedSignInResult.Success -> {
-                                    keyStore.saveSession(res.session)
+                                    // Ready only when this browser already holds the key of THIS account's vault;
+                                    // otherwise the new session stays in memory until the vault key is entered, so
+                                    // a key of another vault is never paired with it.
                                     val existingKey = keyStore.loadVaultKey()
                                     val existingSession = keyStore.loadSession()
-                                    val ready = existingKey != null && existingSession?.accountId == res.session.accountId
+                                    val ready = existingKey != null &&
+                                        existingSession?.accountId == res.session.accountId &&
+                                        PairingServerDefault.normalize(existingSession.serverUrl) ==
+                                        PairingServerDefault.normalize(res.session.serverUrl)
+                                    existingKey?.fill(0)
+                                    if (ready) keyStore.saveSession(res.session)
                                     stateMachine.onSignInResult(res, vaultReady = ready)
                                     if (ready) {
                                         onPaired(res.session)
@@ -208,6 +237,7 @@ internal fun HostedWebAuthSection(
                     onClick = {
                         val chosen = PairingServerDefault.normalize(serverUrl) ?: "https://notes.rishibhati.in"
                         jsSaveHostedPendingServer(chosen)
+                        jsMarkHostedSignInPending()
                         val startUrl = WebPkceHelpers.buildGoogleAuthStartUrl(
                             serverUrl = chosen,
                             redirectUri = jsCurrentRedirectBase().ifBlank { chosen },
@@ -260,18 +290,42 @@ internal fun HostedWebAuthSection(
                                 busy = true
                                 actionNotice = null
                                 runCatching {
-                                    val key = RecoveryCode.decode(recoveryWordsInput.trim())
-                                    keyStore.saveSession(st.session)
-                                    keyStore.saveVaultKey(key)
-                                    stateMachine.onVaultUnlocked(
-                                        accountId = st.session.accountId,
+                                    val key = try {
+                                        RecoveryCode.decode(recoveryWordsInput.trim())
+                                    } catch (e: IllegalArgumentException) {
+                                        throw IllegalArgumentException("These aren't valid recovery words: check each word.", e)
+                                    }
+                                    // The words must open this account's vault before anything is kept. The check
+                                    // runs on a throwaway key store, so a refresh it causes is carried over below.
+                                    val probeKeys = InMemoryKeyStore().apply { saveSession(st.session) }
+                                    val probe = SameSameCloudTransport(
                                         serverUrl = st.session.serverUrl,
+                                        keyStore = probeKeys,
+                                        defaultAccountId = st.session.accountId,
+                                    )
+                                    val opens = try {
+                                        VaultKeyCheck.opensVault(probe, key)
+                                    } finally {
+                                        probe.close()
+                                    }
+                                    if (!opens) {
+                                        key.fill(0)
+                                        throw IllegalStateException("These recovery words don't open this account's vault.")
+                                    }
+                                    val session = probeKeys.loadSession() ?: st.session
+                                    keyStore.saveSession(session)
+                                    keyStore.saveVaultKey(key)
+                                    key.fill(0)
+                                    recoveryWordsInput = ""
+                                    stateMachine.onVaultUnlocked(
+                                        accountId = session.accountId,
+                                        serverUrl = session.serverUrl,
                                         email = st.email,
                                         displayName = st.displayName,
                                     )
-                                    onPaired(st.session)
-                                    runCatching { client.getAccountInfo(st.session) }
-                                        .onSuccess { info -> stateMachine.onAccountInfoLoaded(info, st.session.serverUrl) }
+                                    onPaired(session)
+                                    runCatching { client.getAccountInfo(session) }
+                                        .onSuccess { info -> stateMachine.onAccountInfoLoaded(info, session.serverUrl) }
                                 }.onFailure { err ->
                                     actionNotice = err.message ?: "Invalid recovery words."
                                 }
@@ -287,9 +341,13 @@ internal fun HostedWebAuthSection(
                         enabled = !busy,
                         onClick = {
                             scope.launch {
-                                keyStore.clearSession()
+                                recoveryWordsInput = ""
+                                // The new session was never stored unless it came from storage; drop only that one.
+                                if (keyStore.loadSession()?.deviceId == st.session.deviceId) {
+                                    keyStore.clearSession()
+                                    onUnpaired()
+                                }
                                 stateMachine.onSignedOut()
-                                onUnpaired()
                             }
                         },
                     ) {
@@ -368,14 +426,19 @@ internal fun HostedWebAuthSection(
                                 if (session != null) {
                                     runCatching {
                                         val proof = RecoveryCode.decode(deleteWordsInput.trim())
+                                        deleteWordsInput = ""
                                         val proofHex = org.samesame.notes.sync.core.crypto.SyncCrypto.deriveRecoveryVerifier(proof)
                                         val transport = SameSameCloudTransport(
                                             serverUrl = session.serverUrl,
                                             keyStore = keyStore,
                                             defaultAccountId = session.accountId,
                                         )
-                                        transport.deleteAccount(proofHex)
-                                        transport.close()
+                                        proof.fill(0)
+                                        try {
+                                            transport.deleteAccount(proofHex)
+                                        } finally {
+                                            transport.close()
+                                        }
                                         keyStore.clearSession()
                                         keyStore.clearVaultKey()
                                         stateMachine.onSignedOut()
