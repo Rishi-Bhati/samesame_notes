@@ -249,4 +249,47 @@ class HostedAccountClientTest {
         assertThat(info.email).isEqualTo("alice@example.com")
         assertThat(info.usage.usedBytes).isEqualTo(2048L)
     }
+
+    private val accountJson = """{"accountId":"acc_1","mode":"hosted","email":"alice@example.com","usage":{}}"""
+
+    @Test
+    fun refreshedSessionIsSavedToTheSessionStore() = runBlocking {
+        val store = org.samesame.notes.sync.core.InMemoryKeyStore()
+        val session = AuthSession(baseUrl, "acc_1", "dev_1", "old_tok", "old_ref", 1000L, 1L)
+        store.saveSession(session)
+        val storeClient = HostedAccountClientImpl(clientVersion = "0.5.0", sessionStore = store)
+        accountHandler = { auth ->
+            if (auth == "Bearer fresh_tok") 200 to accountJson
+            else 401 to """{"code":"TOKEN_EXPIRED","message":"Device token expired"}"""
+        }
+        var refreshBody = ""
+        refreshHandler = { body ->
+            refreshBody = body
+            200 to """{"accountId":"acc_1","deviceId":"dev_1","deviceToken":"fresh_tok","refreshToken":"fresh_ref","expiresAt":999999,"vaultEpoch":1,"serverTime":1000}"""
+        }
+
+        storeClient.getAccountInfo(session)
+
+        assertThat(refreshBody).contains("old_ref")
+        // A dropped rotated refresh token would make the sync transport's next refresh look like a replay.
+        assertThat(store.loadSession()!!.refreshToken).isEqualTo("fresh_ref")
+    }
+
+    @Test
+    fun sessionAlreadyRefreshedBySyncIsUsedWithoutAnotherRefresh() = runBlocking {
+        val store = org.samesame.notes.sync.core.InMemoryKeyStore()
+        store.saveSession(AuthSession(baseUrl, "acc_1", "dev_1", "fresh_tok", "fresh_ref", 999999L, 1L))
+        val storeClient = HostedAccountClientImpl(clientVersion = "0.5.0", sessionStore = store)
+        accountHandler = { auth ->
+            if (auth == "Bearer fresh_tok") 200 to accountJson
+            else 401 to """{"code":"TOKEN_EXPIRED","message":"Device token expired"}"""
+        }
+        val refreshes = AtomicInteger(0)
+        refreshHandler = { refreshes.incrementAndGet(); 401 to """{"code":"REFRESH_TOKEN_REUSE","message":"reuse"}""" }
+
+        val info = storeClient.getAccountInfo(AuthSession(baseUrl, "acc_1", "dev_1", "old_tok", "old_ref", 1000L, 1L))
+
+        assertThat(info.email).isEqualTo("alice@example.com")
+        assertThat(refreshes.get()).isEqualTo(0)
+    }
 }

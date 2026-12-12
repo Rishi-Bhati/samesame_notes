@@ -23,6 +23,7 @@ import org.samesame.notes.sync.api.HostedAccountClient
 import org.samesame.notes.sync.api.HostedAccountInfo
 import org.samesame.notes.sync.api.HostedAccountUsage
 import org.samesame.notes.sync.api.HostedSignInResult
+import org.samesame.notes.sync.api.KeyStore
 import org.samesame.notes.sync.api.SyncPlatform
 import org.samesame.notes.sync.api.SyncTransportException
 import org.samesame.notes.sync.api.WaitlistJoinResult
@@ -107,6 +108,12 @@ private data class HostedAccountInfoWire(
 class HostedAccountClientImpl(
     private val clientVersion: String = "0.5.0",
     private val httpClient: HttpClient = createDefaultCloudHttpClient(),
+    /**
+     * Where the device's session is kept (the sync key store). The server rotates refresh tokens and revokes a device
+     * that replays an old one, so a refreshed session must be saved there, and a session the sync transport already
+     * refreshed must be picked up from there instead of refreshing again with stale tokens.
+     */
+    private val sessionStore: KeyStore? = null,
 ) : HostedAccountClient {
 
     private val json = Json {
@@ -239,10 +246,33 @@ class HostedAccountClientImpl(
         if (code != "TOKEN_EXPIRED" && code != "UNAUTHORIZED") {
             throw parseError(first.status.value, text)
         }
-        val refreshed = refreshSession(session)
+        // The sync transport may already have rotated this device's tokens: use the stored session first.
+        val stored = storedSessionOf(session)
+        if (stored != null && stored.deviceToken != session.deviceToken) {
+            val retry = call(stored)
+            if (retry.status.value != 401) {
+                onSessionRefreshed?.invoke(stored)
+                return retry
+            }
+        }
+        val refreshed = try {
+            refreshSession(stored ?: session)
+        } catch (e: SyncTransportException) {
+            // Another refresh of the same device won the race; its session is (about to be) saved.
+            val winner = if (e.errorCode == "REFRESH_TOKEN_RACE") storedSessionOf(session) else null
+            if (winner == null || winner.refreshToken == (stored ?: session).refreshToken) throw e
+            winner
+        }
+        // Save before using it: dropping a rotated refresh token makes the next refresh look like a replay.
+        if (stored != null) sessionStore?.saveSession(refreshed)
         onSessionRefreshed?.invoke(refreshed)
         return call(refreshed)
     }
+
+    /** The stored session of the same device as [session], or null (none stored, or another device/account). */
+    private suspend fun storedSessionOf(session: AuthSession): AuthSession? =
+        runCatching { sessionStore?.loadSession() }.getOrNull()
+            ?.takeIf { it.deviceId == session.deviceId && it.accountId == session.accountId }
 
     private suspend fun refreshSession(session: AuthSession): AuthSession {
         val baseUrl = session.serverUrl.trim().trimEnd('/')

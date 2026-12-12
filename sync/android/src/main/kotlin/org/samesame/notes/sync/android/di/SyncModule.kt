@@ -95,7 +95,8 @@ internal abstract class SyncModule {
         fun transportFactory(): SyncTransportFactory = SameSameCloudTransportFactory(SyncDefaults.CLIENT_VERSION)
 
         @Provides @Singleton
-        fun hostedAccountClient(): HostedAccountClient = HostedAccountClientImpl(SyncDefaults.CLIENT_VERSION)
+        fun hostedAccountClient(@SaveSyncKeyStore keyStore: KeyStore): HostedAccountClient =
+            HostedAccountClientImpl(SyncDefaults.CLIENT_VERSION, sessionStore = keyStore)
 
         @Provides @Singleton
         fun textCrdtFactory(): TextCrdtFactory = createTextCrdtFactoryOrFallback()
