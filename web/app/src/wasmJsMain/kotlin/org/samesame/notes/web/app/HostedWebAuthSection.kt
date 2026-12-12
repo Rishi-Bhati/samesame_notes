@@ -106,7 +106,7 @@ internal fun HostedWebAuthSection(
     onDownloadFile: (ExportedFile) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val client = remember { HostedAccountClientImpl(clientVersion = "0.5.0", sessionStore = keyStore) }
+    val client = remember { HostedAccountClientImpl(clientVersion = "0.5.0-alpha", sessionStore = keyStore) }
     val stateMachine = remember { HostedAccountStateMachine() }
     val accountState by stateMachine.state.collectAsState()
 

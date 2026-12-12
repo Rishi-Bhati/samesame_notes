@@ -133,7 +133,7 @@ class SameSameCloudTransport(
     serverUrl: String,
     private val keyStore: KeyStore,
     private val defaultAccountId: String? = "default",
-    private val clientVersion: String = "0.5.0",
+    private val clientVersion: String = "0.5.0-alpha",
     private val httpClient: HttpClient = createDefaultCloudHttpClient(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val wsRequestTimeoutMs: Long = 10_000L,

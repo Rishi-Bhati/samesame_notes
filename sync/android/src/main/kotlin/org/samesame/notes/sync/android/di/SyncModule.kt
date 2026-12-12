@@ -49,7 +49,7 @@ object SyncDefaults {
     const val SERVER_URL = "https://samesame-dev.rishibhati.in"
 
     /** Sync protocol client version sent to the server (not the app version; the server checks its minimum). */
-    const val CLIENT_VERSION = "0.5.0"
+    const val CLIENT_VERSION = "0.5.0-alpha"
 }
 
 @Qualifier

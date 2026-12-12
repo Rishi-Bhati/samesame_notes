@@ -106,7 +106,7 @@ private data class HostedAccountInfoWire(
  * Works on both JVM/Android (`CIO`) and `wasmJs` (`Js`).
  */
 class HostedAccountClientImpl(
-    private val clientVersion: String = "0.5.0",
+    private val clientVersion: String = "0.5.0-alpha",
     private val httpClient: HttpClient = createDefaultCloudHttpClient(),
     /**
      * Where the device's session is kept (the sync key store). The server rotates refresh tokens and revokes a device
