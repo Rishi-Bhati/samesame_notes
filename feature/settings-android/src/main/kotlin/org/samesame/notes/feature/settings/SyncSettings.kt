@@ -447,8 +447,8 @@ internal fun SyncPage(
     initialPairingUri: String? = null,
     openAddDevice: Boolean = false,
     onConsumedOpenAddDevice: () -> Unit = {},
-    // Slot at the top for the future "SameSame Cloud account (Sign in with Google)" row.
-    accountSection: @Composable () -> Unit = {},
+    // Slot at the top for the SameSame Cloud account section; null shows the hosted Google sign-in (ACCOUNT1).
+    accountSection: (@Composable () -> Unit)? = null,
     viewModel: SyncViewModel = hiltViewModel(),
     selfHostViewModel: SelfHostWizardViewModel = hiltViewModel(),
 ) {
@@ -602,8 +602,16 @@ internal fun SyncPage(
                     .verticalScroll(rememberScrollState())
                     .navigationBarsPadding(),
             ) {
-                // Slot at the top for the future "SameSame Cloud account (Sign in with Google)" section.
-                accountSection()
+                // SYNC-UI account slot: by default it holds the hosted "Sign in with Google" section (ACCOUNT1).
+                if (accountSection != null) {
+                    accountSection()
+                } else {
+                    HostedAccountSection(
+                        onPairFromOtherDevice = { launchScanner(ScanMode.JoinVault) },
+                        onRecoveryKitReady = { viewModel.openPendingRecoveryWords() },
+                        onAccountChanged = { viewModel.refreshDevices() },
+                    )
+                }
 
                 val deployedCloud = selfHostState.deployedCloud
                 if (!setup.enabled) {

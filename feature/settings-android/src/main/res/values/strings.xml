@@ -435,4 +435,25 @@
     <string name="feature_settings_backup_err_damaged">This backup could not be read.</string>
     <string name="feature_settings_backup_password_needed">Set a backup password to back up with encryption</string>
     <string name="feature_settings_backup_other_key">This folder holds backups made with another password. Choose another folder, or restore them first.</string>
+    <string name="feature_settings_hosted_section">SameSame Cloud account</string>
+    <string name="feature_settings_hosted_sign_in">Sign in with Google</string>
+    <string name="feature_settings_hosted_sign_in_summary">Sync with %1$s using your Google account. Your vault key stays end-to-end encrypted on your devices.</string>
+    <string name="feature_settings_hosted_signing_in">Signing in with Google…</string>
+    <string name="feature_settings_hosted_not_configured">Google Sign-In is not configured in this build.</string>
+    <string name="feature_settings_hosted_waitlist_title">Sign-ups are currently full</string>
+    <string name="feature_settings_hosted_waitlist_summary">Position #%1$d on the waitlist (%2$d / %3$d accounts active). %4$s</string>
+    <string name="feature_settings_hosted_needs_key_title">Unlock your encrypted vault</string>
+    <string name="feature_settings_hosted_needs_key_summary">Signed in as %1$s. Your notes are end-to-end encrypted — enter your 24 recovery words or scan a pairing QR from another device.</string>
+    <string name="feature_settings_hosted_unlock_words">Unlock with recovery words</string>
+    <string name="feature_settings_hosted_pair_other">Pair from another device (QR)</string>
+    <string name="feature_settings_hosted_signed_in_as">Signed in as %1$s</string>
+    <string name="feature_settings_hosted_storage_used">Storage used: %1$s of %2$s</string>
+    <string name="feature_settings_hosted_storage_loading">Checking storage used…</string>
+    <string name="feature_settings_hosted_export">Export my data</string>
+    <string name="feature_settings_hosted_export_summary">Download an encrypted archive of your synced vault.</string>
+    <string name="feature_settings_hosted_export_done">Account archive exported.</string>
+    <string name="feature_settings_hosted_sign_out">Sign out</string>
+    <string name="feature_settings_hosted_sign_out_summary">Disconnect this device from your SameSame Cloud account. Local notes stay.</string>
+    <string name="feature_settings_hosted_delete">Delete account</string>
+    <string name="feature_settings_hosted_delete_summary">Permanently erase your cloud account and encrypted vault.</string>
 </resources>

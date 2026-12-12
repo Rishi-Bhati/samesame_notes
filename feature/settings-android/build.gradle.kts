@@ -1,5 +1,6 @@
 import groovy.json.JsonSlurper
 import java.security.MessageDigest
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.samesame.android.feature)
@@ -93,8 +94,54 @@ val copyCloudWorkerBundle = tasks.register<Copy>("copyCloudWorkerBundle") {
     into(generatedCloudBundleAssetsDir.map { it.dir("cloud-deployer") })
 }
 
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.isFile) f.inputStream().use { load(it) }
+}
+
+fun readSamesameOAuthClientId(fileName: String, jsonKeyPath: List<String>): String {
+    val home = System.getProperty("user.home").orEmpty()
+    if (home.isEmpty()) return ""
+    val f = file("$home/.config/samesame/$fileName")
+    if (!f.isFile) return ""
+    var cur: Any? = runCatching { JsonSlurper().parse(f) }.getOrNull()
+    for (k in jsonKeyPath) {
+        cur = (cur as? Map<*, *>)?.get(k)
+    }
+    return (cur as? String)?.trim().orEmpty()
+}
+
+fun oauthConfigValue(propKey: String, defaultValue: String = "", fallbackFile: String? = null, jsonPath: List<String> = emptyList()): String {
+    val fromLocal = localProps.getProperty(propKey)?.trim()
+    if (!fromLocal.isNullOrEmpty()) return fromLocal
+    val fromGradle = providers.gradleProperty(propKey).orNull?.trim()
+    if (!fromGradle.isNullOrEmpty()) return fromGradle
+    if (fallbackFile != null && jsonPath.isNotEmpty()) {
+        val fromFile = readSamesameOAuthClientId(fallbackFile, jsonPath)
+        if (fromFile.isNotEmpty()) return fromFile
+    }
+    return defaultValue
+}
+
+fun escapeBuildConfigString(value: String): String =
+    value.replace("\\", "\\\\").replace("\"", "\\\"")
+
+val hostedServerUrl = oauthConfigValue("samesame.hostedServerUrl", "https://notes.rishibhati.in")
+val googleWebClientId = oauthConfigValue("samesame.google.webClientId", "", "google-oauth-web.json", listOf("client_id"))
+val googleAndroidDebugId = oauthConfigValue("samesame.google.androidClientIdDebug", "", "google-oauth-android.json", listOf("debug", "client_id"))
+val googleAndroidReleaseId = oauthConfigValue("samesame.google.androidClientIdRelease", "", "google-oauth-android.json", listOf("release", "client_id"))
+
 android {
     namespace = "org.samesame.notes.feature.settings"
+    buildFeatures {
+        buildConfig = true
+    }
+    defaultConfig {
+        buildConfigField("String", "HOSTED_SERVER_URL", "\"${escapeBuildConfigString(hostedServerUrl)}\"")
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${escapeBuildConfigString(googleWebClientId)}\"")
+        buildConfigField("String", "GOOGLE_ANDROID_CLIENT_ID_DEBUG", "\"${escapeBuildConfigString(googleAndroidDebugId)}\"")
+        buildConfigField("String", "GOOGLE_ANDROID_CLIENT_ID_RELEASE", "\"${escapeBuildConfigString(googleAndroidReleaseId)}\"")
+    }
 }
 
 androidComponents {
@@ -118,6 +165,9 @@ dependencies {
     // Settings > Sync: camera feature's QR scanner.
     implementation(projects.feature.camera)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services.auth)
+    implementation(libs.googleid)
     implementation(libs.androidx.work.runtime)
     implementation(libs.kotlinx.serialization.json)
 }

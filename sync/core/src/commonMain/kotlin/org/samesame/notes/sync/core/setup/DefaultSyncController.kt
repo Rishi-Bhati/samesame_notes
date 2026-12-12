@@ -276,6 +276,106 @@ class DefaultSyncController(
         }
     }
 
+    override suspend fun currentSession(): AuthSession? = mutex.withLock {
+        ensureLoaded()
+        keyStore.loadSession()
+    }
+
+    override suspend fun createHostedVault(session: AuthSession): List<String> {
+        val vaultKey = SyncCrypto.generateRandomKey()
+        joinWithSession(
+            session = session,
+            vaultKey = vaultKey,
+            verifyOpensVault = false,
+            recoveryKitConfirmed = false,
+        )
+        return RecoveryCode.encode(vaultKey)
+    }
+
+    override suspend fun joinHostedWithRecoveryWords(session: AuthSession, recoveryWords: String) {
+        val vaultKey = try {
+            RecoveryCode.decode(recoveryWords)
+        } catch (e: IllegalArgumentException) {
+            throw SyncSetupException(SyncSetupError.RecoveryWords, e.message ?: "Invalid recovery words", e)
+        }
+        joinWithSession(
+            session = session,
+            vaultKey = vaultKey,
+            verifyOpensVault = true,
+            recoveryKitConfirmed = true,
+        )
+    }
+
+    override suspend fun joinWithSession(
+        session: AuthSession,
+        vaultKey: ByteArray,
+        verifyOpensVault: Boolean,
+        recoveryKitConfirmed: Boolean,
+    ) = mutex.withLock {
+        ensureLoaded()
+        val url = normalizeUrl(session.serverUrl)
+        val accountId = session.accountId.trim()
+        if (accountId.isEmpty()) throw SyncSetupException(SyncSetupError.Other, "The session has no vault")
+        val oldSession = keyStore.loadSession()
+        val oldVaultKey = keyStore.loadVaultKey()
+        stopEngineLocked()
+        val normalizedSession = session.copy(serverUrl = url, accountId = accountId)
+        keyStore.saveSession(normalizedSession)
+        val t = transportFactory.create(url, accountId, keyStore)
+        _status.value = SyncStatus.Pairing
+        if (verifyOpensVault) {
+            val opens = try {
+                val page = t.pullCatalog(cursor = 0, limit = 1)
+                val rec = page.records.firstOrNull()
+                val candidates = if (rec == null) {
+                    emptyList()
+                } else {
+                    val chain = runCatching { t.listVaultKeyRotations(sinceEpoch = 0L) }.getOrDefault(emptyList())
+                    listOf(vaultKey) + VaultKeyChain.resolve(chain, listOf(vaultKey)).keysByEpoch.values
+                }
+                rec == null || candidates.any { key ->
+                    runCatching {
+                        SyncCrypto.decryptJsonStringWithFallback(
+                            SyncCrypto.deriveCatalogKey(key),
+                            rec.payload,
+                            primaryAad = SyncCrypto.aadCatalogV2(rec.recordId),
+                            legacyAad = rec.recordId,
+                        )
+                    }.isSuccess
+                }
+            } catch (_: Exception) {
+                true
+            }
+            if (!opens) {
+                withContext(NonCancellable) {
+                    if (oldSession != null) keyStore.saveSession(oldSession) else keyStore.clearSession()
+                    if (oldVaultKey != null) keyStore.saveVaultKey(oldVaultKey) else keyStore.clearVaultKey()
+                    if (_setup.value.enabled) launchEngineLocked()
+                    if (_engine.value == null) _status.value = SyncStatus.Off
+                }
+                throw SyncSetupException(SyncSetupError.WrongVault, "The recovery words don't open this vault")
+            }
+        }
+        withContext(NonCancellable) {
+            forgetLocked()
+            keyStore.saveSession(normalizedSession)
+            keyStore.saveVaultKey(vaultKey)
+            if (!recoveryKitConfirmed) {
+                runCatching { t.registerRecoveryVerifier(SyncCrypto.deriveRecoveryVerifier(vaultKey)) }
+            }
+            settingsStore.save(
+                settingsStore.load().copy(
+                    serverUrl = url,
+                    accountId = accountId,
+                    recoveryKitConfirmed = recoveryKitConfirmed,
+                ),
+            )
+            transport = t
+            refreshSetup()
+            launchEngineLocked()
+        }
+    }
+
     override suspend fun pendingRecoveryWords(): List<String>? = mutex.withLock {
         ensureLoaded()
         if (settingsStore.load().recoveryKitConfirmed) return null
