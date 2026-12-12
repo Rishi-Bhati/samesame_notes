@@ -67,7 +67,7 @@ internal fun PdfOutlinePanel(
     pages: List<PageSpec>,
     pageLayout: PageLayout,
     currentIndex: Int,
-    darkTheme: Boolean,
+    darkPages: Boolean,
     content: (String) -> PageContent?,
     outlines: Map<String, List<PdfOutlineNode>>,
     onOpenPage: (Int) -> Unit,
@@ -107,11 +107,11 @@ internal fun PdfOutlinePanel(
             }
             Box(Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp)) {
                 when (tab) {
-                    OutlineTab.Pages -> PageGrid(pages.indices.toList(), pages, pageLayout, currentIndex, darkTheme, content, onOpenPage)
+                    OutlineTab.Pages -> PageGrid(pages.indices.toList(), pages, pageLayout, currentIndex, darkPages, content, onOpenPage)
                     OutlineTab.Bookmarks -> {
                         val marked = PdfOutlineModel.bookmarked(pages)
                         if (marked.isEmpty()) Empty(stringResource(R.string.feature_composer_outline_no_bookmarks))
-                        else PageGrid(marked, pages, pageLayout, currentIndex, darkTheme, content, onOpenPage)
+                        else PageGrid(marked, pages, pageLayout, currentIndex, darkPages, content, onOpenPage)
                     }
                     OutlineTab.Contents -> {
                         val media = PdfOutlineModel.pdfMedia(pages)
@@ -151,7 +151,7 @@ private fun PageGrid(
     pages: List<PageSpec>,
     pageLayout: PageLayout,
     currentIndex: Int,
-    darkTheme: Boolean,
+    darkPages: Boolean,
     content: (String) -> PageContent?,
     onOpenPage: (Int) -> Unit,
 ) {
@@ -172,7 +172,7 @@ private fun PageGrid(
                 ) {
                     PageThumbContent(
                         spec, spec.heightOverWidth(pageLayout), spec.copy(rotation = 0).heightOverWidth(pageLayout),
-                        content(spec.id), darkTheme, renderer,
+                        content(spec.id), darkPages, renderer,
                     )
                     if (spec.isBookmarked) Icon(
                         AppIcons.BookmarkFilled, null,

@@ -74,6 +74,11 @@ data class TextDecorations(
     val mathGhostAnchor: Int = -1,
     /** Inclusive body ranges of the amounts counted by a visible total ghost. */
     val mathCountedRanges: List<IntRange> = emptyList(),
+    /**
+     * Caret width in this text's own units. The host widens it when the text is drawn small (a zoomed-out page, a text box
+     * on a large imported PDF page) so the caret never shrinks below a couple of screen pixels.
+     */
+    val caretWidth: Float = BodyTextMetrics.CARET_WIDTH,
 )
 
 /**
@@ -248,6 +253,29 @@ class BodyTextEngine(
         val ly = (slice.columnTop + (y - content.top - templateShift(page)))
             .coerceIn(slice.columnTop, maxOf(slice.columnTop, slice.columnBottom - 0.5f))
         return Triple(page, x - content.left, ly)
+    }
+
+    /**
+     * True when a document point lies on a line of text: inside the line's band and its glyphs' extent, give or take
+     * [slop]. False for empty space past a line's end, a blank line, below the text or on a page without text (a press
+     * there means "put the caret here", not "select this word").
+     */
+    fun isOnText(x: Float, y: Float, slop: Float = 0f): Boolean {
+        if (body.length == 0) return false
+        val page = pageIndexAt(x, y)
+        val slice = pagination().slices[page]
+        if (slice.isEmpty || slice.firstLine >= layout.lineCount) return false
+        val content = geometry.contentRect(page)
+        val ly = slice.columnTop + (y - content.top - templateShift(page))
+        val first = slice.firstLine
+        val last = minOf(slice.lastLine, layout.lineCount - 1)
+        if (ly < layout.getLineTop(first) - slop || ly > layout.getLineBottom(last) + slop) return false
+        val line = layout.getLineForVertical(ly.toInt()).coerceIn(first, last)
+        val left = layout.getLineLeft(line)
+        val right = layout.getLineRight(line)
+        if (right - left < 0.5f) return false
+        val lx = x - content.left
+        return lx >= left - slop && lx <= right + slop
     }
 
     /** Text offset at a document point. */
@@ -594,7 +622,7 @@ class BodyTextEngine(
             val line = layout.getLineForOffset(sel.min)
             if (pag.sliceForLine(line).pageIndex == pageIndex) {
                 val x = caretX(sel.min, line)
-                val w = BodyTextMetrics.CARET_WIDTH
+                val w = maxOf(BodyTextMetrics.CARET_WIDTH, decorations.caretWidth)
                 tmpPaint.color = drawColors.caret
                 tmpPaint.style = Paint.Style.FILL
                 val (top, bottom) = textCaretSpan(sel.min, line)

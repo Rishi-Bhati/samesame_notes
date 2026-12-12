@@ -215,6 +215,7 @@ import org.samesame.notes.feature.composer.session.CropFraction
 import org.samesame.notes.feature.composer.session.LassoCrop
 import org.samesame.notes.feature.composer.session.AnchorToText
 import org.samesame.notes.feature.composer.text.ExtendedTextToolbar
+import org.samesame.notes.feature.composer.text.NoteHostPaste
 import org.samesame.notes.feature.composer.text.TextActions
 import org.samesame.notes.feature.composer.canvas.LassoCropOverlay
 import org.samesame.notes.feature.composer.canvas.LiveSelection
@@ -1545,6 +1546,24 @@ internal fun ComposerEditor(
         }
     }
     fileLinkController?.placePicture = { bytes, ext, fileId, nth -> insertImageBytes(bytes, ext, fileId, nth) }
+    /** Body menu Paste of objects copied in the app: centred on the caret, on the caret's page. */
+    fun pasteObjectsAtCaret() {
+        val caret = textState.caretInView(textState.body.selection.min).first
+        val at = viewport.viewToDoc(caret)
+        val lay = latestLayout
+        val index = org.samesame.notes.feature.composer.canvas.StrokePlacement.pageFor(at, lay) ?: currentPage
+        val pageId = doc.pages.getOrNull(index)?.id ?: return
+        if (session.paste(pageId, originVisible = false, viewportCenterInPage = lay.docToPage(index, at))) textState.hideKeyboard()
+    }
+    // Paste in the body's floating menu also takes a picture from the system clipboard and objects copied in the app.
+    SideEffect {
+        textState.hostPaste = NoteHostPaste(
+            clipboard = session.clipboard,
+            allowed = { textState.enabled },
+            pastePicture = { uri -> insertImageFrom(uri) },
+            pasteObjects = { pasteObjectsAtCaret() },
+        )
+    }
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) insertImageFrom(uri)
     }
@@ -2953,7 +2972,8 @@ internal fun ComposerEditor(
                 pageLayout = doc.layout,
                 content = { session.content(it) },
                 currentIndex = currentPage,
-                darkTheme = dark,
+                // Thumbnails follow the editor: dark pages only where the note adjusts colours (PDF pages stay light).
+                darkPages = darkAdjust,
                 onReorder = { from, to -> reorder(from, to) },
                 onAddPage = { addBlankPage() },
                 onToggleBookmark = { id -> session.updatePageSpec(id) { it.copy(isBookmarked = !it.isBookmarked) } },
@@ -3010,7 +3030,7 @@ internal fun ComposerEditor(
                     pages = doc.pages,
                     pageLayout = doc.layout,
                     currentIndex = currentPage,
-                    darkTheme = dark,
+                    darkPages = darkAdjust,
                     content = { session.content(it) },
                     outlines = outlines,
                     onOpenPage = { i ->

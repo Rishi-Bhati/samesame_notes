@@ -1,5 +1,7 @@
 package org.samesame.notes.core.richtext.ui
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -7,9 +9,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.magnifier
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -31,8 +35,10 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -41,6 +47,9 @@ import org.samesame.notes.core.richtext.layout.PuRect
 import org.samesame.notes.core.richtext.layout.ViewTransform
 
 private const val CARET_BLINK_MS = 500L
+
+/** Narrowest caret on screen (dp): text drawn small (zoomed out, a box on a big PDF page) keeps a visible caret. */
+private const val CARET_MIN_WIDTH_DP = 2f
 
 /**
  * Text-mode touch handling (doc §3): tap places the caret (or toggles a checkbox), double tap and
@@ -150,6 +159,7 @@ fun Modifier.richTextReadingTaps(state: RichTextEditorState): Modifier = pointer
 fun Modifier.richTextSelectionDecorations(state: RichTextEditorState): Modifier = composed {
     val density = LocalDensity.current
     state.handleRadius = with(density) { 11.dp.toPx() }
+    state.caretMinWidthPx = with(density) { CARET_MIN_WIDTH_DP.dp.toPx() }
     this
         .magnifier(sourceCenter = { state.magnifierCenter ?: Offset.Unspecified })
         .drawWithHandles(state)
@@ -200,6 +210,10 @@ fun RichTextToolbarEffect(state: RichTextEditorState, coordinates: () -> LayoutC
     val show = state.toolbarVisible && state.handle == null &&
         ((state.isFocused && state.enabled) || (readOnly && state.hasSelection()))
     @Suppress("UNUSED_VARIABLE") val rev = state.revision
+    // Paste is decided when the menu is shown: re-decide it when the clipboard changes while the menu is up, and when
+    // the window gets focus back (Android only lets the focused app look at the clipboard).
+    @Suppress("UNUSED_VARIABLE") val clip = rememberClipboardRevision()
+    @Suppress("UNUSED_VARIABLE") val windowFocused = LocalWindowInfo.current.isWindowFocused
     SideEffect {
         if (!show) {
             if (toolbar.status == TextToolbarStatus.Shown) toolbar.hide()
@@ -224,6 +238,20 @@ fun RichTextToolbarEffect(state: RichTextEditorState, coordinates: () -> LayoutC
             onSelectAllRequested = if (state.body.length > 0) ({ state.selectAll() }) else null,
         )
     }
+}
+
+/** A counter bumped on every system clipboard change while this is composed. */
+@Composable
+private fun rememberClipboardRevision(): Int {
+    val context = LocalContext.current
+    var revision by remember { mutableIntStateOf(0) }
+    DisposableEffect(context) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val listener = ClipboardManager.OnPrimaryClipChangedListener { revision++ }
+        cm?.addPrimaryClipChangedListener(listener)
+        onDispose { cm?.removePrimaryClipChangedListener(listener) }
+    }
+    return revision
 }
 
 /** Caret blink: on for 500 ms, off for 500 ms, restarted by every change. */

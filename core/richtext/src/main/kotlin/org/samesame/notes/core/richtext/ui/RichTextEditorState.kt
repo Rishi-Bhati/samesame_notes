@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalContext
 import org.samesame.notes.core.model.richtext.RichText
 import org.samesame.notes.core.richtext.BodyText
 import org.samesame.notes.core.richtext.BodyTextEngine
+import org.samesame.notes.core.richtext.BodyTextMetrics
 import org.samesame.notes.core.richtext.TextLink
 import org.samesame.notes.core.richtext.CaretGeometry
 import org.samesame.notes.core.richtext.PageTextPainter
@@ -147,6 +148,9 @@ class RichTextEditorState(
     /** Handle radius in view px (set from density by the UI). */
     internal var handleRadius = 30f
 
+    /** Narrowest caret on screen, in view px (set from density by the UI): the caret keeps this width when zoomed out. */
+    internal var caretMinWidthPx = 5f
+
     val focusRequester = FocusRequester()
 
     private var inputView: View? = null
@@ -268,11 +272,17 @@ class RichTextEditorState(
     /** Index of the focused hit in [searchMatches], or -1. */
     var searchCurrent by mutableStateOf(-1)
 
-    fun decorations() = TextDecorations(
+    fun decorations(): TextDecorations {
+        val caret = enabled && isFocused && caretBlinkOn && handle == null
+        return decorations(caret, if (caret && body.selection.collapsed) caretWidthInText() else BodyTextMetrics.CARET_WIDTH)
+    }
+
+    private fun decorations(caretVisible: Boolean, caretWidth: Float) = TextDecorations(
         searchMatches = searchMatches,
         searchCurrent = searchCurrent,
         links = showLinks,
-        caretVisible = enabled && isFocused && caretBlinkOn && handle == null,
+        caretVisible = caretVisible,
+        caretWidth = caretWidth,
         selectionVisible = true,
         // #27: the hint goes away as soon as the body has focus.
         hint = if (isFocused) null else hint,
@@ -483,6 +493,22 @@ class RichTextEditorState(
         return geometry.displayToText(d.x, d.y)
     }
 
+    /**
+     * The caret width in text units that shows at least [caretMinWidthPx] on screen. The on-screen scale is measured
+     * along the caret itself, so the view zoom, a text box's placement and a turned page's fit all count.
+     */
+    internal fun caretWidthInText(): Float {
+        val base = BodyTextMetrics.CARET_WIDTH
+        val offset = body.selection.min
+        val c = engine.textCaret(offset)
+        val textLen = c.bottom - c.top
+        if (textLen <= 0f) return base
+        val (a, b) = caretInView(offset)
+        val viewLen = (b - a).getDistance()
+        if (viewLen <= 0f || viewLen.isNaN()) return base
+        return caretWidthFor(viewLen / textLen, caretMinWidthPx)
+    }
+
     fun caretInView(offset: Int): Pair<Offset, Offset> {
         val c: CaretGeometry = engine.textCaret(offset)
         val top = geometry.textToDisplay(c.pageIndex, c.x, c.top)
@@ -622,6 +648,17 @@ class RichTextEditorState(
     fun onLongPress(p: Offset) {
         if (!acceptsGestures) return
         val d = toDoc(p)
+        if (enabled && !engine.isOnText(d.x, d.y, slop = longPressSlopInText(p))) {
+            // Empty space (past a line's end, a blank line, below the text, a page without text): the caret goes there
+            // with the menu (Paste, Select all), like a long press in an empty field, instead of grabbing the nearest word.
+            // Below the text it lands where a tap would (the body grows by empty lines), so the menu is at the finger.
+            body.setSelection(engine.hitTestForTap(d.x, d.y))
+            handlesVisible = true
+            toolbarVisible = true
+            longPressAnchor = body.selection.let { it.min until it.max }
+            requestInput()
+            return
+        }
         val link = engine.linkAt(d.x, d.y, detected = false)?.takeIf { it.explicit }
         if (link != null) {
             // A long press on a stored link selects the whole link (its menu rows come from the host).
@@ -653,6 +690,13 @@ class RichTextEditorState(
         longPressAnchor = null
         magnifierCenter = null
         toolbarVisible = true
+    }
+
+    /** About a third of a handle, from view px into text units at [p]. */
+    private fun longPressSlopInText(p: Offset): Float {
+        val a = toDoc(p)
+        val b = toDoc(p + Offset(handleRadius * 0.7f, 0f))
+        return kotlin.math.hypot(b.x - a.x, b.y - a.y)
     }
 
     private fun selectWordAt(p: Offset) {
@@ -750,6 +794,13 @@ class RichTextEditorState(
 
     fun paste() {
         val clip = clipboard.primaryClip
+        val host = hostPaste
+        if (host != null && host.canPaste(clip?.description)) {
+            toolbarVisible = false
+            handlesVisible = false
+            host.paste(clip)
+            return
+        }
         val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString() ?: return
         val rich = RichClipboard.richFor(text)
         when {
@@ -790,7 +841,19 @@ class RichTextEditorState(
         toolbarVisible = true
     }
 
-    fun canPaste(): Boolean = clipboard.hasPrimaryClip()
+    /**
+     * Paste is offered when the system clipboard holds text (or anything that reads as text), or when [hostPaste] has
+     * something of its own (copied objects, a picture on the clipboard).
+     */
+    fun canPaste(): Boolean {
+        val host = hostPaste
+        // Only the description: reading the clip itself makes Android 12+ announce a paste.
+        if (host != null && host.canPaste(runCatching { clipboard.primaryClipDescription }.getOrNull())) return true
+        return clipboard.hasPrimaryClip()
+    }
+
+    /** What the host pastes instead of text; see [HostPaste]. Null pastes text only. */
+    var hostPaste: HostPaste? = null
 
     internal fun hasSelection(): Boolean = !body.selection.collapsed
 

@@ -50,8 +50,15 @@ internal class ExtendedTextToolbar(private val view: View) : TextToolbar {
             mode = view.startActionMode(callback, ActionMode.TYPE_FLOATING)
             if (mode == null) status = TextToolbarStatus.Hidden
         } else if (key != menuKey) {
+            // The platform floating toolbar keeps its laid-out rows on invalidate() while its anchor stays put, so a menu
+            // whose rows changed in place (Paste after a copy, Copy after a selection) kept showing the old rows: a long
+            // press offered only "Select all" until a tap closed the menu (QA-8). Start the menu again instead.
             menuKey = key
-            m.invalidate()
+            mode = null
+            m.finish()
+            status = TextToolbarStatus.Shown
+            mode = view.startActionMode(callback, ActionMode.TYPE_FLOATING)
+            if (mode == null) status = TextToolbarStatus.Hidden
         } else {
             m.invalidateContentRect()
         }

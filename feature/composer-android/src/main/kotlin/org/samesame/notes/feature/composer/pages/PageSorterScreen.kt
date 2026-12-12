@@ -77,6 +77,9 @@ import org.samesame.notes.core.model.document.PageSpec
 import org.samesame.notes.core.model.document.TemplateRef
 import org.samesame.notes.feature.composer.R
 import org.samesame.notes.feature.composer.canvas.TemplatePainter
+import org.samesame.notes.feature.composer.canvas.adjustsForDark
+import org.samesame.notes.feature.composer.canvas.pageColor
+import org.samesame.notes.core.ink.DarkModeInk
 import kotlin.math.roundToInt
 
 /**
@@ -92,7 +95,7 @@ internal fun PageSorterScreen(
     /** The note's layout: the shape of pages without their own size (v6). */
     pageLayout: PageLayout = PageLayout(),
     currentIndex: Int,
-    darkTheme: Boolean,
+    darkPages: Boolean,
     onReorder: (from: Int, to: Int) -> Unit,
     onAddPage: () -> Unit,
     onToggleBookmark: (String) -> Unit,
@@ -219,7 +222,7 @@ internal fun PageSorterScreen(
                                             heightOverWidth = spec.heightOverWidth(pageLayout),
                                             contentHeightOverWidth = spec.copy(rotation = 0).heightOverWidth(pageLayout),
                                             content = content(spec.id),
-                                            darkTheme = darkTheme,
+                                            darkPages = darkPages,
                                             current = index == currentIndex && mode != SorterMode.Edit,
                                             elevated = dragging,
                                             renderer = renderer,
@@ -426,7 +429,7 @@ private fun PageThumb(
     /** Height over width of the page before its virtual rotation (= [heightOverWidth] for an upright page). */
     contentHeightOverWidth: Float,
     content: PageContent?,
-    darkTheme: Boolean,
+    darkPages: Boolean,
     current: Boolean,
     elevated: Boolean,
     renderer: CanvasStrokeRenderer,
@@ -455,7 +458,7 @@ private fun PageThumb(
                     .clickable(onClick = onOpen)
                     .onSizeChanged { onSize(it) },
             ) {
-                PageThumbContent(spec, heightOverWidth, contentHeightOverWidth, content, darkTheme, renderer)
+                PageThumbContent(spec, heightOverWidth, contentHeightOverWidth, content, darkPages, renderer)
             }
             if (checked == null) {
                 // The flag in the top-right corner is the bookmark toggle (outline when off).
@@ -501,10 +504,15 @@ internal fun PageThumbContent(
     heightOverWidth: Float,
     contentHeightOverWidth: Float,
     content: PageContent?,
-    darkTheme: Boolean,
+    darkPages: Boolean,
     renderer: CanvasStrokeRenderer,
 ) {
     val template = (spec.template as? TemplateRef.Builtin)?.template ?: PageTemplate.Blank
+    val look = thumbLook(spec, darkPages)
+    // The editor's rule: ink keeps its stored colours on a light page (a PDF page in a dark note), inverted on a dark one.
+    val strokes = remember(content, look.invertInk) {
+        content?.elements.orEmpty().filterIsInstance<InkElement>().map { if (look.invertInk) DarkModeInk.invert(it.stroke) else it.stroke }
+    }
     Canvas(Modifier.fillMaxSize()) {
         val pageW = Limits.PAGE_WIDTH_PU
         val pageH = pageW * heightOverWidth
@@ -516,9 +524,7 @@ internal fun PageThumbContent(
         val f = minOf(size.width / pageW, size.height / pageH)
         val dx = (size.width - pageW * f) / 2f
         val dy = (size.height - pageH * f) / 2f
-        val bg = if (darkTheme) Color(0xFF030303) else Color.White
-        val line = if (darkTheme) Color(0x55FFFFFF) else Color(0x33000000)
-        drawRect(bg, Offset(dx, dy), Size(pageW * f, pageH * f))
+        drawRect(look.background, Offset(dx, dy), Size(pageW * f, pageH * f))
         withTransform({ translate(dx, dy); scale(f, f, Offset.Zero) }) {
             clipRect(0f, 0f, pageW, pageH) {
                 withTransform({
@@ -529,12 +535,29 @@ internal fun PageThumbContent(
                         translate(-contentSize.width / 2f, -contentSize.height / 2f)
                     }
                 }) {
-                    TemplatePainter.draw(this, template, if (turn != null) contentSize else Size(pageW, pageH), line)
-                    content?.elements?.forEach { if (it is InkElement) drawThumbStroke(renderer, it.stroke) }
+                    TemplatePainter.draw(this, template, if (turn != null) contentSize else Size(pageW, pageH), look.line)
+                    strokes.forEach { drawThumbStroke(renderer, it) }
                 }
             }
         }
     }
+}
+
+/** Colours of a page thumbnail: [background], template [line]s and whether ink is shown inverted. */
+internal data class ThumbLook(val background: Color, val line: Color, val invertInk: Boolean)
+
+/**
+ * A thumbnail looks like the page in the editor: dark (inverted ink) only on a page the note adjusts for dark mode
+ * ([darkPages] = dark theme with colour adjust on); a picture page (an imported PDF page) and every page of a note that
+ * does not adjust stay light with the stored ink colours, so black ink and PDF pages stay readable.
+ */
+internal fun thumbLook(spec: PageSpec, darkPages: Boolean): ThumbLook {
+    val adjusted = adjustsForDark(spec, darkPages)
+    return ThumbLook(
+        background = pageColor(spec, null, darkPages, adjusted),
+        line = if (adjusted) Color(0x55FFFFFF) else Color(0x33000000),
+        invertInk = adjusted,
+    )
 }
 
 private fun DrawScope.drawThumbStroke(renderer: CanvasStrokeRenderer, stroke: Stroke) {

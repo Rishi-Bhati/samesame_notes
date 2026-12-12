@@ -39,7 +39,14 @@ class PageClipTooLargeException(val limit: Long) : Exception("Copied pages hold 
  */
 @Singleton
 class EditorClipboard @Inject constructor() {
+    /** Wall clock (ms) for [copiedAtMillis]; replaceable in tests. */
+    var clock: () -> Long = { System.currentTimeMillis() }
+
     var content: ClipboardContent? = null
+        private set
+
+    /** When [content] was copied (wall clock ms), 0 when nothing is held: Paste picks the newer of this and the system clip. */
+    var copiedAtMillis: Long = 0L
         private set
     var pages: PageClip? = null
         private set
@@ -50,6 +57,7 @@ class EditorClipboard @Inject constructor() {
 
     fun set(content: ClipboardContent) {
         this.content = content
+        copiedAtMillis = clock()
         this.pages = null
         pasteCount = 0
     }
@@ -57,11 +65,13 @@ class EditorClipboard @Inject constructor() {
     fun setPages(clip: PageClip) {
         pages = clip
         content = null
+        copiedAtMillis = 0L
         pasteCount = 0
     }
 
     fun clear() {
         content = null
+        copiedAtMillis = 0L
         pages = null
         pasteCount = 0
     }
