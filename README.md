@@ -9,19 +9,23 @@
 
 **Same same. But open source.**
 
-> **Alpha.** SameSame notes 0.4.2-alpha is an early release for testing. Expect bugs and rough edges, and expect
+> **Alpha.** SameSame notes 0.5.0-alpha is an early release for testing. Expect bugs and rough edges, and expect
 > file formats and behaviour to change before a stable release.
 > Please [report issues](https://reportary.onrender.com/p/KpEraP6diT5xj5xzvnJzZ23Zob2lSvfm8LKBM1RhEyJkCIplAZx_Dqc3uCeuJw9V/) when you find them.
 
 ## Overview
 
-SameSame notes is an open-source notes app for Android with handwriting. It aims for familiar screens, toolbar
-layout, menus and gestures, so people who already use a stylus notes app should find their way around quickly.
-It is more open in one respect: each note is a single ZIP file made of JSON and binary ink layers, and all of
-it stays on the device. The only network request is the optional Check for updates in Settings, and only when you tap it.
+SameSame notes is an open-source notes app for Android with handwriting, plus a read-only web app for your computer.
+It aims for familiar screens, toolbar layout, menus and gestures, so people who already use a stylus notes app should
+find their way around quickly. It is more open in one respect: each note is a single ZIP file made of JSON and binary
+ink layers, and every format is documented in this repository.
 
-Notes can be exported to PDF, images, plain text, Markdown, HTML, Word and PowerPoint. Samsung Notes `.sdocx`
-files can be imported and exported.
+Notes stay on your device unless you turn on sync. Optional SameSame Cloud sync is end-to-end encrypted and can run on
+a cloud the project hosts, or on your own Cloudflare account for free. The web app can also view notes without any
+account. The app has no ads, no analytics and no tracking.
+
+Notes can be exported to PDF, images, plain text, Markdown, HTML, Word and PowerPoint. PDFs can be read, searched and
+annotated. Samsung Notes `.sdocx` files can be imported and exported.
 
 SameSame notes is not affiliated with, endorsed by or sponsored by Samsung Electronics. See
 [Acknowledgements and legal](#acknowledgements-and-legal).
@@ -30,14 +34,15 @@ SameSame notes is not affiliated with, endorsed by or sponsored by Samsung Elect
 
 | Item | Status |
 |---|---|
-| Version | 0.4.2-alpha |
+| Version | 0.5.0-alpha |
 | Stage | Alpha. Expect bugs. Formats and behaviour may change. |
-| Platform | Android 8.0 (API 26) and newer. Designed phone first; tablet and large-screen layouts are not yet polished. |
+| Platform | Android 8.0 (API 26) and newer; a read-only web app (installable PWA) for desktop and mobile browsers. |
 | Language | English only |
-| Data | Stored on the device only. Folder backups are written to a folder you choose. The INTERNET permission is used only for the manual Check for updates. |
+| Data | Notes stay on the device unless you turn on sync. Folder backups and Android backup are optional. |
 | Note format | `.ssnote`, versioned. Older notes are migrated when opened. |
 | Samsung Notes files | `.sdocx` import and export |
-| Cloud sync | Not built yet (see the roadmap). Backup is to a folder you choose. |
+| Cloud sync | Optional, end-to-end encrypted, with the hosted SameSame Cloud or your own Cloudflare deployment. Off until you set it up. |
+| Web app | Read-only viewer: import `.ssnote`/PDF files locally, or pair with your phone to view synced notes |
 | Licence | MIT OR Apache-2.0, at your option |
 | Downloads | Released alpha builds are on the [GitHub Releases](https://github.com/Rishi-Bhati/samesame_notes/releases) page. |
 
@@ -108,6 +113,46 @@ Features are grouped by area. Anything not listed here is not built yet.
 - A page sorter for reordering pages. Pull up past the last page to add a new one.
 - Reading mode for reviewing a note without editing it. Tap text to start editing at that point.
 - Search inside a note, with results you can step through.
+
+### PDF
+
+- Tiled, sharp PDF rendering while you zoom into a page, including rotated pages.
+- Select words on a PDF page with drag handles and a magnifier, then copy them or highlight, underline or strike
+  them through. Tap an existing markup to select and remove it.
+- Tap links inside a PDF page to open web links or jump to the target page in the note.
+- Search inside a note and from the notes list finds text inside PDF pages (locked notes stay out of the index).
+- `⋮` > Outline opens Pages, Bookmarks and the PDF's table of contents.
+- Rotate, delete, insert and extract PDF pages in the page sorter and editor tools.
+- Export a note as PDF with its original PDF text, vectors and markups; native note text stays selectable.
+- Password-protected PDFs ask for their password on import, open, share and bulk import.
+- Open a PDF from another app read-only, then choose `Annotate as note` to make an editable copy and save back when
+  the file allows it.
+
+### Cloud sync (optional)
+
+- End-to-end encrypted sync: notes, folders, attachments and locked notes are encrypted on the device before they
+  are uploaded. The server stores ciphertext and cannot read your notes.
+- Live sync: changes arrive on the other devices while the app is open, and an open note updates in place without
+  interrupting typing.
+- A sync status indicator in the notes toolbar, `Sync now`, and a device list where you can remove any device.
+- Save a 24-word recovery kit when you create the vault. It unlocks a new device; the hosted cloud restores with the
+  same Google account, and your own cloud also needs a pairing code from a connected device.
+- Pair a phone by QR code or pairing code, and a browser by scanning its QR code (or pasting its link on the phone).
+- Hosted SameSame Cloud with Google sign-in (new hosted accounts need the owner's approval), or your own cloud through
+  a 3-step wizard that deploys the open-source server to your Cloudflare account for free.
+- Turn sync off without touching local notes, and delete the cloud account after confirming with the recovery words.
+
+### Web app
+
+- A read-only viewer that runs in a browser and installs as an app (PWA), with offline caching of the app and the
+  notes already in the browser.
+- Import `.ssnote` files or drag them in, open the sample note, or pair with your phone to view synced notes. No
+  account is needed to view local files.
+- Handwriting, typed text, Markdown, images, PDF pages, attachments, folders, search, sort, grid or list, light and
+  dark mode, and PDF text search.
+- Locked notes open in the browser with the note's lock password.
+- `Save as file` from a note: PDF, PNG, Markdown or `.ssnote`.
+- About and licences in the sidebar explains what the browser stores and lists the components in the web build.
 
 ### Voice recordings
 
@@ -192,10 +237,14 @@ Features are grouped by area. Anything not listed here is not built yet.
 
 - Light, dark and system themes.
 
-### Updates
+### Updates and privacy
 
 - Check for updates in Settings, About. It checks only when you tap it, with one HTTPS request to the GitHub releases
   API. Nothing about your notes is sent.
+- No ads, no analytics and no tracking. Without sync, the only network requests are ones you start: the update check,
+  Google sign-in when you choose it, and the self-host wizard's calls to Cloudflare.
+- The in-app notice under Settings > About > Privacy explains local-only use, sync and the self-host wizard. The
+  hosted cloud's Privacy Policy and Terms are at `https://notes.rishibhati.in/privacy` and `/terms`.
 
 ### Performance
 
@@ -211,12 +260,20 @@ Features are grouped by area. Anything not listed here is not built yet.
   not written back; in notes made here, floating pictures lose their position, floating text boxes become paragraphs,
   and templates, PDF backgrounds, pressure and tilt are not written. Legacy `.sdoc` files are not supported.
 - Word (`.docx`) and PowerPoint (`.pptx`) exports are new and may not look right in every viewer.
-- PDF pages are imported as images, so their text cannot be selected or searched. PDF export writes original
-  pages as images, and the text layout of native notes in PDF export can differ slightly from the editor.
+- PDF text selection on rotated pages and very large PDFs are still being validated. Dark-mode PDF notes are partial.
+  PDF export keeps original PDF pages as vectors, but the text layout of native notes can differ slightly from the
+  editor.
 - Ink is not searchable. There is no handwriting recognition yet. Home search matches whole words and word starts
   in titles and in typed body text; text-box content and default titles are not searchable yet.
-- There is no cloud sync. Unencrypted folder backups hold unlocked notes and Files in clear, in the folder you choose. Locked notes
-  restored from an Android backup cannot be opened, because their keys are not backed up.
+- Cloud sync is new. The hosted cloud needs Google sign-in configured before anyone can use it, and new hosted
+  accounts need the owner's approval. The web app is read-only: edits, folder moves and deletes do not travel back to
+  your phone, and web notes that are not synced live only in that browser. A note deleted in the web app is gone
+  after its Undo window (the web app has no Trash yet).
+- The 24 recovery words need a way back into the vault: on the hosted cloud, sign in with the same Google account;
+  on your own cloud, a pairing code from a device that is still connected. If every device is lost and you use your
+  own cloud, the words alone cannot restore the synced notes.
+- Unencrypted folder backups hold unlocked notes and Files in clear, in the folder you choose. Locked notes restored
+  from an Android backup cannot be opened, because their keys are not backed up.
 - Folder backups keep unlocked copies of a note made before the note was locked, until those backups are deleted.
 - Live view shows Markdown tables as plain text with pipes. Preview draws them as a table.
 - Markdown PDF export loses table and code styling.
@@ -231,10 +288,9 @@ Features are grouped by area. Anything not listed here is not built yet.
 
 Everything in this section is planned, not built. The items are in rough order.
 
-- Sync with Google Drive, with conflict handling. Other cloud services later, if feasible. (Planned, not built.)
+- Web editor and note sharing in the browser (planned for 0.6.0). The web app is a read-only viewer today.
 - Backup to Google Drive, in addition to the folder backup. (Planned, not built.)
 - Handwriting recognition: convert ink to text, and make ink searchable. (Planned, not built.)
-- A PDF reader and annotation mode, with selectable text. (Planned, not built.)
 - Voice playback that replays ink in sync with the recording. (Planned, not built.)
 - Complete `.sdocx` export: page changes, floating objects, templates, pressure and tilt. (Planned, not built.)
 - Finish device validation of voice recording and playback. (Planned, not built.)
@@ -246,11 +302,13 @@ Everything in this section is planned, not built. The items are in rough order.
 ## Download and install
 
 Alpha builds are published on the
-[GitHub Releases](https://github.com/Rishi-Bhati/samesame_notes/releases) page. 0.1.0-alpha, 0.1.1-alpha, 0.2.0-alpha, 0.2.1-alpha, 0.3.0-alpha, 0.3.1-alpha, 0.4.0-alpha, 0.4.1-alpha and 0.4.2-alpha
-are available there. Only install alpha builds from this repository's Releases page. Android asks you to allow
-installing from an unknown source the first time.
+[GitHub Releases](https://github.com/Rishi-Bhati/samesame_notes/releases) page. 0.1.0-alpha to 0.4.2-alpha and the
+0.5.0 alpha are available there. Only install alpha builds from this repository's Releases page. Android asks you to
+allow installing from an unknown source the first time.
 
-Installing a new build over an old one keeps your notes and settings. To build the app from source, see below.
+Installing a new build over an old one keeps your notes and settings. The web app is served by your SameSame Cloud
+address (or the project's hosted address) and installs from the browser's install button. To build the app from
+source, see below.
 
 ## Getting started
 
@@ -259,6 +317,8 @@ Installing a new build over an old one keeps your notes and settings. To build t
 - JDK 21. Newer JDKs are not supported by the Android Gradle Plugin used here.
 - Android SDK with platform 37.
 - An Android device or emulator running Android 8.0 (API 26) or newer.
+- For the web build: Node.js 22 (the Gradle tasks use the system `node`/`npm`); for the cloud server: Node.js 22
+  and npm for `cd cloud && npm ci`.
 
 ### Build and run
 
@@ -292,49 +352,40 @@ androidx.ink bundles the library for Linux x86-64 and Apple silicon macOS, and t
 SQLite driver (`./gradlew :core:ink:desktopTest :core:document:desktopTest :core:database:desktopTest
 :core:data:desktopTest`; `testDebugUnitTest` includes them, plus the Robolectric database and repository tests). Tests that need Android itself stay instrumented.
 
+### Web app and cloud server
+
+```bash
+./gradlew :web:app:wasmJsBrowserDistribution        # production PWA in web/app/build/dist/wasmJs/productionExecutable
+./gradlew :web:app:wasmJsBrowserDevelopmentWebpack  # faster development build
+```
+
+The output directory is a static site: serve it from any web server, or deploy it with the cloud worker
+(see `cloud/README.md`). The `precacheList` task writes `precache.json` and stamps `sw.js`, so an offline reload works
+from the served production build.
+
+The sync server lives in `cloud/`. Its checks run on Node.js:
+
+```bash
+cd cloud && npm ci && npm run typecheck && npm test
+```
+
+`cloud/README.md` documents self-hosting, the `MODE=hosted` setup, Google sign-in, and the access gate.
+
 `core:designsystem` is Compose Multiplatform too (theme, tokens, type, components; `./gradlew
 :core:designsystem:desktopTest` renders components headlessly). The One UI icons it uses are listed in
 `core/designsystem/oui-icons.txt`: Android loads them from the icon library as before, and the build converts the
-same vector drawables to Compose `ImageVector` code for the desktop. To use another library icon, add its drawable
-name to that file and use `OuiIcon.<Name>`.
+same vector drawables to Compose `ImageVector` code for the web (and paused desktop) builds. To use another library
+icon, add its drawable name to that file and use `OuiIcon.<Name>`.
 
-### Desktop (preview, Linux first)
+### Desktop (paused)
 
-```bash
-./gradlew :desktop:app:run                                       # open the app (main window; a second launch hands over and exits)
-./gradlew :desktop:app:run --args="--new-note"                   # also --quick-note, or file paths: handed to the running app
-./gradlew :desktop:app:run --args="--smoke-window"               # main-window shell headless: layouts, menus, F6, window state
-./gradlew :desktop:app:run --args="--smoke /abs/path/page.ink"   # decode an ink page with the shared core and exit
-./gradlew :desktop:app:run --args="--smoke-note /abs/path/note.ssnote"   # note + catalog DB + repositories (temp dir)
-./gradlew :desktop:app:run --args="--smoke-render /abs/path/note.ssnote /abs/out"   # ink renderer: pen families + note pages, light/dark PNGs
-./gradlew :core:render-skia:test -PrecordGoldens=true             # re-record the ink golden images after an intended change
-./gradlew :desktop:app:run --args="--gallery"                    # design-system gallery window (theme, density, reduce motion, live playground)
-./gradlew :desktop:app:run --args="--gallery-png /abs/out/dir"   # gallery pages + window shells as PNGs, light/dark, 100/150 %, no window
-./gradlew :desktop:app:createDistributable                       # self-contained app image with bundled JBR 21
-./gradlew :desktop:app:packageDeb :desktop:app:packageRpm        # needs dpkg-deb / rpmbuild (built in CI)
-./gradlew :desktop:app:packageAppImage                           # Linux x86_64 AppImage (downloads pinned appimagetool)
-./gradlew :desktop:app:run --args="--smoke-native"               # Rust (JNI) and Kotlin BLAKE3 agree; prints which one the app bound
-./gradlew :desktop:app:packageMacZip :desktop:app:packageMacDmg  # on a Mac: ad-hoc signed .zip and .dmg for that Mac's CPU (arm64 or Intel)
-```
-
-macOS packages (Apple silicon and Intel, macOS 11 or later) are built on a Mac of the same CPU (CI does both) and are
-**unsigned alpha builds, only ad-hoc signed**. On first launch macOS says it can't verify the app: right-click (or
-Control-click) the app in Applications and choose **Open**, then **Open** again; if the menu has no such button, allow
-it under System Settings > Privacy & Security > **Open Anyway**. Intel Macs open and read notes but cannot draw
-yet (the ink library has no Intel Mac build); Apple silicon has full handwriting.
-
-Window positions, pane widths and desktop-only settings live in the config dir (`$XDG_CONFIG_HOME/samesame/`:
-`window-state.properties`, `desktop-settings.properties`; set `useSystemTitleBar=true` there for native decorations
-on tiling window managers). On Linux the app follows the desktop's dark mode, reduce-motion setting and window-button
-layout live through xdg-desktop-portal, and a second launch hands its arguments to the running app over a socket in
-`$XDG_RUNTIME_DIR/samesame/`.
+The Compose Desktop app is paused (owner decision, 2026-12-09). Its modules still compile and their tests still run,
+but desktop packaging and desktop-only features are not developed, and the web app is the computer app. Do not start
+new work there.
 
 Native (Rust) pieces live in the Cargo workspace `native/` (toolchain pinned in `native/rust-toolchain.toml`, needs
-`cargo` and a C compiler). Each sits behind an `*-api` Kotlin interface with a pure-Kotlin fallback, wired only in
-`DesktopGraph`; a missing or failing library falls back and never crashes the app (`-Dsamesame.native.disable=true`
-forces the fallback). The `samesame.rust.library` convention builds a crate with cargo and bundles the `.so` into the
-module's jar, and `NativeLibraryLoader` extracts and loads it. Linux x86-64, Windows x64 and macOS (arm64, Intel; `.dylib`) for now. `cargo test` in `native/`
-runs the Rust tests.
+`cargo` and a C compiler). `native/ss_text_crdt` builds the Loro-based text CRDT that sync uses on Android; its Kotlin
+interface is in `sync/text-crdt-api` with a pure-Kotlin fallback. `cargo test` in `native/` runs the Rust tests.
 
 ### Dependencies
 
@@ -350,11 +401,13 @@ file.
 | Language and UI | Kotlin 2.4.21, Jetpack Compose with Material 3, Navigation 3 |
 | Ink | AndroidX Ink 1.1.0-alpha09: front-buffered strokes, motion prediction, custom brushes |
 | Storage | Room 2.8.5 on bundled SQLite (catalog and FTS4 search index); one `.ssnote` file per note |
-| Camera | CameraX 1.6.2 for the in-app camera |
-| Locking | PBKDF2-HMAC-SHA256 key wrapping and AES-GCM, with optional biometrics backed by an Android Keystore key |
+| Camera | CameraX 1.6.2 for the in-app camera and QR pairing |
+| Locking | PBKDF2-HMAC-SHA256 key wrapping and AES-GCM, with optional biometrics backed by an Android Keystore key; Argon2id for encrypted backup passwords |
+| Sync | End-to-end encryption with per-vault keys, Loro CRDT for text merge, Ktor HTTP/WebSocket; the server is TypeScript on Cloudflare Workers and Durable Objects |
+| Web app | Compose Multiplatform 1.12.2 on WebAssembly (wasmJs), installable PWA, pdf.js for PDF pages |
 | Dependency injection | Hilt (KSP) |
 | Build | Gradle 9.8.1 wrapper, Android Gradle Plugin 9.4.1 with built-in Kotlin, convention plugins in `build-logic/` |
-| Desktop | Compose Multiplatform 1.12.2 (Compose Desktop, jpackage), shared modules via Kotlin Multiplatform |
+| Desktop | Paused; the shared Kotlin Multiplatform modules and their tests still build |
 | Platform | minSdk 26 (Android 8.0), compile and target SDK 37 |
 
 ## Project structure
@@ -362,39 +415,56 @@ file.
 ```
 app                  Application, activities, navigation graph
 core/model           Domain types and product limits (pure Kotlin, JVM tests)
-core/designsystem    Theme, colours, icons and shared components (Android + desktop); desktop density, motion,
-                     hover/focus, context menus, tooltips, centred dialogs, adaptive panes
+core/designsystem    Theme, colours, icons and shared components (Android + web); About/licence catalogue
 core/commands        Commands, contexts, per-OS default keymap and chord labels (menus, palette, tooltips read it)
 core/database        Room catalog: notes, nested folders, tags, FTS search index
-core/document        Note bundle format (.ssnote) and the atomic file store
+core/document        Note bundle format (.ssnote) and the atomic file store; locked-note container
 core/ink             Pen catalog, brushes, stroke codec, erasers, lasso and transforms
 core/richtext        Rich text editor on Android: spans, text drawing, selection, IME (re-exports core/richtext-common)
-core/richtext-common Rich text logic shared with the desktop: page geometry, pagination, Markdown, math, link detection
+core/richtext-common Rich text logic shared with the web app: page geometry, pagination, Markdown, math, link detection
 core/export          Export to PDF, images, text, Markdown, HTML, DOCX and PPTX
-core/export-api      Export formats, options and the engine/preview interfaces (shared with the desktop)
+core/export-api      Export formats, options and the engine/preview interfaces (shared)
 core/render-api      Ink renderer interface, page style, raster diff and the contract every renderer passes
 core/render-skia     Desktop ink renderer (Skia) with golden-image tests
 core/render-android  Android ink renderer adapter (androidx.ink canvas renderer)
 core/sdocx           Samsung Notes .sdocx reader, writer and mapper
 core/security        Lock vault and cryptography
+core/backup-crypto   Backup key wrapping and 24-word recovery codes (Argon2id in core/backup-crypto-bc)
 core/data            Repositories, import and export services, preferences (shared; Android-only parts in androidMain)
 core/data-android    Android composition root of the data layer: Hilt modules and entry points
-feature/notes        Home screens: notes list and grid, drawer, folders, trash, search
-feature/composer     Note editor logic shared with the desktop: session, pages, tools, undo and redo, input routing, zoom, find, autosave
-feature/composer-android  Note editor on Android: canvas, toolbars, panels, menus, text and voice, PDF, print
-feature/settings     Settings screens, including bulk import and export
-feature/lock         Lock and unlock screens and biometric flows
-feature/share        Share sheet, save-as-file dialog and transfer progress
-feature/textdoc      Text and Markdown editor for files from other apps, with its Save dialog
+core/files           Files library logic shared with the web app
+feature/notes, feature/notes-android  Home screens: notes list and grid, drawer, folders, trash, search
+feature/composer, feature/composer-android  Note editor: shared session/pages/tools/undo/zoom/find, Android canvas and PDF UI
+feature/settings, feature/settings-android  Settings: sync, backup, self-host wizard, About, import/export
+feature/files, feature/files-android  Files library screens and viewers
+feature/lock, feature/lock-android  Lock and unlock screens and biometric flows
+feature/share, feature/share-android  Share sheet, save-as-file dialog and transfer progress
+feature/textdoc, feature/textdoc-android  Text and Markdown editor for files from other apps
 feature/camera       In-app camera sheet for inserting photos
 feature/widgets      Home screen widgets: note creator, note, notes, and quick capture
+feature/onboarding   First-run screens
 platform/api         Platform service interfaces (app dirs, file access, FileRef, KeyVault, DeviceClock, ReduceMotionSource)
 platform/android     Android implementations of platform/api (Keystore, content Uris, app dirs)
-platform/desktop     Desktop implementations of platform/api
-native/probe-api     ContentHasher interface (+ contract tests) for the Rust foundation probe
-native/probe-rust    Rust (JNI) ContentHasher over native/ss_probe, library loader; native/probe-kotlin is the fallback
-desktop/app          Desktop app (Compose Multiplatform): windows, title bars, menus, F6 regions, composition root, smoke checks
-desktop/gallery      Design-system gallery window and headless PNG export (opened by desktop/app --gallery)
+platform/desktop     Desktop implementations of platform/api (paused with the desktop app)
+sync/api             Sync controller and model interfaces shared by app and web
+sync/core            Vault setup, pairing, key chain, live sync engine, crypto
+sync/records         Sync record types and hybrid logical clock
+sync/cloud           Ktor client for the SameSame Cloud protocol
+sync/android         Android sync wiring and the note-store bridge
+sync/text-crdt-api   Text CRDT interface (Loro via JNI on Android; fallback merge)
+sync/text-crdt-loro  Loro-backed text CRDT binding
+web/app              Compose Web (Wasm) app: composition root, PWA, service worker precache list
+web/viewer           Notes list, folders, search, viewer, PDF rendering, About/licences dialog
+web/library          Browser note library, importers, exporters and sync storage
+web/pdf-unlock       Password-protected PDF handling for the browser
+web/storage-api, web/storage-opfs  Browser blob storage (OPFS with an in-memory fallback)
+cloud/worker         TypeScript sync server (Cloudflare Worker + Durable Objects), privacy/terms pages
+cloud/protocol       Wire protocol and generated types
+cloud/deployer       In-app deployer that builds and deploys a self-hosted worker
+cloud/client         Small protocol client used by the deployer checks
+native/ss_text_crdt  Rust text CRDT (Loro) built into the Android library
+native/probe-api, native/probe-rust  ContentHasher interface and Rust implementation (+ Kotlin fallback)
+desktop/app, desktop/gallery  Paused desktop app and gallery; still compile, no new work
 ```
 
 ## Architecture notes
@@ -407,6 +477,11 @@ desktop/gallery      Design-system gallery window and headless PNG export (opene
   A Room schema change needs a migration, and the exported schema JSON is committed under `core/database/schemas/`.
 - Product limits (trash retention, folder depth, toolbar size and others) are defined in `core/model/Limits.kt`.
 - Pen families are stored on disk by the key in `BrushFamily.developerComment`. Keep that key when retuning a brush.
+- Sync is end-to-end encrypted: `sync/core` owns the key chain and the live-sync engine, `sync/records` the record
+  format, and `sync:android` / `sync:cloud` the transport. Platform-neutral interfaces live in `*-api` modules and are
+  wired only in the app's composition root and the web app's `Main.kt`.
+- The web app shares `core`, `sync` and `web/library` with Android; browser-only pieces live in `web/*` behind
+  interfaces (`BlobStore`, `KeyStore`, `PdfPageRenderer`).
 
 ## File formats
 
@@ -461,6 +536,7 @@ compatibility.
 
 The app's code and artwork are written for this project, and the project does not include Samsung source code.
 Its UI icons come from the [OneUI icon library](https://github.com/OneUIProject/oneui-icons), whose icons were
-taken from Samsung's apps. Open-source components are listed in Settings, About, Licences.
+taken from Samsung's apps. Open-source components, with their licences, are listed in the app under
+Settings > About > Open source licences and in the web app under About and licences.
 
-Built with AndroidX (including AndroidX Ink), Jetpack Compose, Room and Hilt.
+Built with AndroidX (including AndroidX Ink), Jetpack Compose, Room, Hilt, Loro and Compose Multiplatform.

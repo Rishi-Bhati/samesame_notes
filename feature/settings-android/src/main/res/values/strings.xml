@@ -95,6 +95,7 @@
     <string name="feature_settings_app_name">SameSame notes</string>
     <string name="feature_settings_version">Version %1$s</string>
     <string name="feature_settings_licences">Open source licences</string>
+    <string name="feature_settings_licences_intro">SameSame notes is open source under the MIT or Apache 2.0 licence, at your option. It ships with these third-party components, each under its own licence.</string>
     <string name="feature_settings_update_check">Check for updates</string>
     <string name="feature_settings_update_checking">Checking&#8230;</string>
     <string name="feature_settings_update_download">Download</string>
@@ -104,8 +105,8 @@
     <string name="feature_settings_update_rate_limited">Couldn&#8217;t check for updates right now. Try again later.</string>
     <string name="feature_settings_update_no_browser">No browser found to open the download page.</string>
     <string name="feature_settings_about_info">About</string>
-    <string name="feature_settings_privacy_heading">Your notes stay on your device</string>
-    <string name="feature_settings_privacy_body">SameSame notes keeps your notes on this device. It has no account, no analytics and no advertising, and the app itself never sends what you write anywhere. The app goes online only when you tap Check for updates in About, to ask GitHub for the latest version number. If Android backup is on, your notes are included in your device backup; locked notes stay encrypted. Notes you lock are protected by the method you choose, and you can export or delete your notes at any time.</string>
+    <string name="feature_settings_privacy_heading">Your notes stay yours</string>
+    <string name="feature_settings_privacy_body">SameSame notes keeps your notes on this device unless you turn on sync. There are no ads, no analytics and no tracking. Without sync, the app goes online only when you tap Check for updates in About (it asks GitHub for the latest version number), and features you start use only what they need: the camera for photos and QR codes, and the browser or another app when you open a link or share a file.\n\nIf you turn on sync, your notes, folders, attachments and locked notes are encrypted on this device before they are sent to the cloud server you choose: the hosted SameSame Cloud or your own. The server keeps the encrypted data and the technical details needed to sync it. On the hosted cloud it also keeps your Google sign-in email and display name. The hosted Privacy Policy is at https://notes.rishibhati.in/privacy. The self-host wizard sends your Cloudflare API token to Cloudflare to create your server; the token is kept in the Android keystore on this device.\n\nIf Android backup is on, your notes are included in your device backup. Locked notes stay encrypted there, and the keys for them are not backed up. You can export or delete your notes at any time.</string>
     <!-- Bulk import / export -->
     <string name="feature_settings_import_notes">Import notes</string>
     <string name="feature_settings_export_notes">Export notes</string>
@@ -212,9 +213,9 @@
     <string name="feature_settings_sync_join_manual_summary">Enter a pairing code and your 24 recovery words</string>
     <string name="feature_settings_sync_recovery_section">Recovery kit</string>
     <string name="feature_settings_sync_save_recovery_kit">Save your recovery kit</string>
-    <string name="feature_settings_sync_save_recovery_kit_summary">View your 24 recovery words — shown once</string>
+    <string name="feature_settings_sync_save_recovery_kit_summary">View your 24 words and save them somewhere safe</string>
     <string name="feature_settings_sync_recovery_title">Recovery kit</string>
-    <string name="feature_settings_sync_recovery_explain">Write down these 24 words in order and keep them safe. They are the only way to recover your encrypted notes if you lose all your devices, and they won\'t be shown again after you confirm.</string>
+    <string name="feature_settings_sync_recovery_explain">Write down these 24 words in order and keep them safe. They unlock your encrypted notes on a new device. If you use the hosted SameSame Cloud, sign in with the same Google account and enter the words. If you use your own cloud, you also need a pairing code from a device that is still connected: the words alone can\'t bring your notes back when every device is lost. The words aren\'t stored on this device and won\'t be shown again after you confirm.</string>
     <string name="feature_settings_sync_recovery_copy">Copy</string>
     <string name="feature_settings_sync_recovery_copied">Recovery words copied</string>
     <string name="feature_settings_sync_recovery_confirm">I\'ve saved them</string>
@@ -226,7 +227,7 @@
     <string name="feature_settings_sync_recovery_show_again">Show words again</string>
     <string name="feature_settings_sync_recovery_skip">Skip for now</string>
     <string name="feature_settings_sync_recovery_skip_title">Skip recovery check?</string>
-    <string name="feature_settings_sync_recovery_skip_message">If you haven\'t saved your 24 recovery words and you lose this device, your notes can never be recovered. You can verify them anytime from Settings &gt; Sync.</string>
+    <string name="feature_settings_sync_recovery_skip_message">Without your 24 recovery words, you may not be able to open your synced notes on a new device. On the hosted SameSame Cloud you can still sign in with Google; on your own cloud you also need a device that is still connected. You can show the words again anytime from Settings &gt; Sync.</string>
     <string name="feature_settings_sync_recovery_skip_confirm">Skip anyway</string>
     <string name="feature_settings_sync_recovery_go_back">Go back</string>
     <string name="feature_settings_sync_status_section">Status</string>
@@ -280,7 +281,7 @@
     <string name="feature_settings_sync_turn_off">Turn off sync</string>
     <string name="feature_settings_sync_turn_off_summary">Stop syncing and remove keys from this device</string>
     <string name="feature_settings_sync_turn_off_title">Turn off sync?</string>
-    <string name="feature_settings_sync_turn_off_message">Your local notes will stay on this device. You\'ll need a pairing code or your recovery words to reconnect later.</string>
+    <string name="feature_settings_sync_turn_off_message">Your local notes will stay on this device. To connect this device again later, sign in with Google (hosted cloud) or use a pairing code from a connected device, and then your 24 recovery words.</string>
     <string name="feature_settings_sync_turn_off_confirm">Turn off</string>
     <string name="feature_settings_sync_delete_account">Delete cloud account</string>
     <string name="feature_settings_sync_delete_account_summary">Permanently erase your cloud vault and disconnect all devices</string>
@@ -366,7 +367,7 @@
     <string name="feature_settings_sync_info_join_manual_body">Connects this device to an existing vault without using the camera. Use this if you cannot scan a QR code and have a pairing code from another device along with your 24 recovery words. Once verified, this device downloads and syncs your notes.</string>
     <string name="feature_settings_sync_info_pair_browser_body">Connects the SameSame web app on a computer to your synced notes. Use this when you want to view or edit notes in a desktop browser. You will scan a QR code or paste a pairing link from the browser and confirm before it gets access.</string>
     <string name="feature_settings_sync_info_add_device_body">Generates a temporary QR code and pairing code so another phone or tablet can join your vault. Use this on a device that is already syncing when setting up a second device. The code expires after a few minutes for security.</string>
-    <string name="feature_settings_sync_info_recovery_kit_body">Your recovery kit is a list of 24 words that acts as the master backup key for your encrypted notes. You need it if you lose all your synced devices or join manually without a QR code. Once you confirm you saved them, they are cleared from this device so nobody else can read them here.</string>
+    <string name="feature_settings_sync_info_recovery_kit_body">Your recovery kit is 24 words that unlock your encrypted notes on a new device. On the hosted SameSame Cloud, sign in with the same Google account and enter the words. On your own cloud you also need a pairing code from a device that is still connected, so the words alone can\'t bring your notes back when every device is lost. Once you confirm you saved the words, they are cleared from this device.</string>
     <string name="feature_settings_sync_info_your_cloud_body">Shows the web address and server version of the personal SameSame Cloud running in your Cloudflare account. Use this to check which version your cloud is running or open it in a browser. Your notes stay encrypted on your own Cloudflare account.</string>
     <string name="feature_settings_sync_info_connect_device_body">Pairs this device with the SameSame Cloud already deployed in your Cloudflare account. Use this if you deployed your cloud earlier or turned off sync on this device and want to reconnect. It will restore your session or ask for your setup or pairing code.</string>
     <string name="feature_settings_sync_info_update_cloud_body">Uploads the latest SameSame Cloud server code to your Cloudflare account. Use this when a newer app version includes server fixes or new sync features. Your existing notes, devices, and secrets are kept intact.</string>

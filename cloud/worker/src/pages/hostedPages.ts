@@ -5,7 +5,6 @@ const BASE_CSS = `
   h2 { font-size: 1.2rem; margin-top: 1.75rem; }
   p, li { color: #3b3e47; }
   code { background: #e8ecf4; padding: 0.15rem 0.35rem; border-radius: 4px; font-size: 0.92em; }
-  .draft-banner { background: #fff4d6; border: 1px solid #e0b84c; color: #5c4200; padding: 0.85rem 1rem; border-radius: 8px; margin-bottom: 1.5rem; font-weight: 500; }
   .card { background: #ffffff; border: 1px solid #dfe3ec; border-radius: 10px; padding: 1rem 1.25rem; margin: 1rem 0; }
   .badge { display: inline-block; padding: 0.2rem 0.55rem; border-radius: 999px; font-size: 0.85rem; font-weight: 600; }
   .badge-ok { background: #dff5e6; color: #165e2d; }
@@ -63,61 +62,75 @@ export function renderHostedHomePage(origin: string): string {
 
 export function renderPrivacyPolicyPage(): string {
   return pageShell(
-    "Privacy Policy (DRAFT)",
-    `<div class="draft-banner">
-      DRAFT — For owner review before public launch. Replace contact details and effective date before publishing.
-    </div>
-    <p>This Privacy Policy explains what data SameSame Cloud collects when you use the hosted sync service (<code>notes.rishibhati.in</code>), how it is protected, and your rights under India's Digital Personal Data Protection Act, 2023 (DPDP Act) and the EU/UK General Data Protection Regulation (GDPR).</p>
+    "Privacy Policy",
+    `<p>This Privacy Policy explains what data the hosted SameSame Cloud (<code>notes.rishibhati.in</code>) stores when you use it, how it is protected, and the choices you have. It applies to the hosted service; a SameSame Cloud server that you run yourself is controlled by you.</p>
+    <p>The service is run by <strong>the SameSame project maintainers</strong> ("we", "the operator"). The contact point for any privacy question or request is the project's GitHub issue tracker: <a href="https://github.com/Rishi-Bhati/samesame_notes/issues">github.com/Rishi-Bhati/samesame_notes/issues</a>. Last updated: 12 December 2026.</p>
 
-    <h2>1. End-to-End Encryption (What We Cannot See)</h2>
-    <p>SameSame is designed so the server stores <strong>only your Google account email (and optional display name) plus end-to-end encrypted ciphertext</strong>. Your vault key is generated on your device and is never sent to or stored by this server. We cannot read, search, or recover your notes, drawings, PDFs, audio, or titles.</p>
+    <h2>1. Who may use it</h2>
+    <p>Hosted SameSame Cloud is in alpha and is not open to everyone. A new hosted account has to be <strong>approved by the operator</strong> before it can create a vault. Signing in with an unapproved Google account leaves an access request that is waiting for review; until it is approved, no vault, notes or quota are created for that account. Requests, approvals and blocks are recorded by the server so the operator can manage them.</p>
 
-    <h2>2. Data We Collect and Why</h2>
+    <h2>2. End-to-end encryption: what we cannot see</h2>
+    <p>Note content is encrypted on your device before it is uploaded. Note titles, text, drawings, PDFs, audio, images, folder names and file names are all inside encrypted records. Vault keys are generated on your devices and are never sent to or stored by this server. We cannot read, search, or recover the contents of your notes.</p>
+
+    <h2>3. What the server stores</h2>
+    <p>Exactly what the hosted server keeps for an approved account:</p>
     <ul>
-      <li><strong>Google Sign-In identity</strong> (OpenID scopes <code>openid email profile</code>): your Google subject identifier (stored as a one-way SHA-256 hash), verified email address, and display name. Used solely to authenticate your account, enforce per-account quotas, and manage waitlist/sign-up limits.</li>
-      <li><strong>Encrypted vault data</strong>: encrypted catalog records, encrypted note updates/snapshots, and encrypted media blobs, along with technical metadata (record sequence numbers, byte sizes, timestamps, and device names you register).</li>
-      <li><strong>Waitlist email</strong>: if you join the waitlist when sign-ups are capped, we store your email address to manage waitlist order and notify you when a slot opens.</li>
-      <li><strong>Operational security</strong>: transient IP-based rate-limit counters to prevent abuse.</li>
+      <li><strong>Google sign-in identity</strong> (scopes <code>openid email profile</code>): your Google subject identifier as a one-way SHA-256 hash, your verified email address, your Google display name if one is set, the account creation time and the last sign-in time. Google receives the sign-in request itself under Google's own privacy policy.</li>
+      <li><strong>Access requests</strong> for accounts that are waiting for approval: an account identifier, your email address, display name, the name of the device you signed in from, the state of the request, and request/decision times. Pending requests are capped and rate-limited.</li>
+      <li><strong>Encrypted vault data</strong>: encrypted catalog records and folder entries, encrypted note updates and snapshots, and encrypted media and attachment blobs. Alongside the ciphertext the server keeps the technical fields it needs to deliver it: record sequence numbers, hybrid-logical-clock values, byte lengths, blob chunk counts, note identifiers, and timestamps.</li>
+      <li><strong>Devices</strong>: the device name and platform you give when you pair a device, a device identifier, a public key where the protocol uses one, and hashed one-time refresh tokens. The raw tokens are held only on your devices.</li>
+      <li><strong>Short-lived protocol state</strong>: OAuth state and nonce values, PKCE verifiers, redirect URIs, device names and one-time sign-in exchange codes (stored as hashes); one-time pairing codes and pending browser pairing sessions (hashes, public keys and device details). Each is deleted after a few minutes or after first use.</li>
+      <li><strong>Abuse protection</strong>: counters keyed by a hash of the client IP address and by rate-limit bucket (for example sign-in attempts), kept for the current rate-limit window and then discarded.</li>
+      <li><strong>Waitlist</strong>: if hosted sign-ups are closed or the account limit is reached, the email address you submit to the waitlist, the time you submitted it, and, if you were signed in, the hashed Google subject identifier.</li>
+    </ul>
+    <p>Infrastructure runs on Cloudflare (Workers, Durable Objects, and optionally R2 object storage) solely to operate the sync service. Cloudflare processes the data on our behalf.</p>
+
+    <h2>4. What we do not do</h2>
+    <p>There are no ads, no analytics, no tracking pixels and no data brokers. We do not sell personal data, and we do not share your email or encrypted data with third parties except the infrastructure processor above, or where the law requires it. The service is not directed at children.</p>
+
+    <h2>5. Your choices and rights</h2>
+    <p>If you are in India, India's Digital Personal Data Protection Act, 2023 (DPDP Act) applies. If you are in the EU or the UK, the General Data Protection Regulation (GDPR) applies. Either way, you can:</p>
+    <ul>
+      <li><strong>Access and portability</strong>: <code>GET /api/account</code> shows the account metadata and quota the server holds. <code>GET /api/account/export</code> downloads a ZIP with everything stored for your account, including the encrypted vault content.</li>
+      <li><strong>Deletion</strong>: <code>DELETE /api/account</code>, or Delete cloud account in the app, erases the vault, its note rooms, stored blobs and the account record (including any pending or waitlist entry linked to it). Local notes on your devices are not touched.</li>
+      <li><strong>Correction and withdrawal</strong>: your email and display name are refreshed from Google at sign-in. You can withdraw consent at any time by deleting the account and, if you want, running your own SameSame Cloud server instead.</li>
+      <li><strong>Complaints</strong>: write to us through the GitHub issue tracker first. If you are in India, you may also complain to the Data Protection Board of India; in the EU or UK, to your local supervisory authority.</li>
     </ul>
 
-    <h2>3. No Ads, No Tracking, No Third-Party Selling</h2>
-    <p>We do not sell personal data, serve ads, or share your email or ciphertext with data brokers. Infrastructure runs on Cloudflare Workers and Durable Objects solely to deliver the sync service.</p>
+    <h2>6. Retention</h2>
+    <p>Account records, devices, encrypted records and blobs are kept while your account exists. Deleting the account removes them immediately. Pending access requests and waitlist entries are kept until they are decided or removed; you can ask for removal through the issue tracker. OAuth state and sign-in exchange codes expire within minutes. Rate-limit counters are discarded when their window passes.</p>
 
-    <h2>4. Your Rights (India DPDP Act &amp; GDPR)</h2>
-    <ul>
-      <li><strong>Access &amp; Portability</strong>: View your stored account metadata and quota usage at <code>GET /api/account</code>, and download a complete copy of your encrypted vault at <code>GET /api/account/export</code> (ZIP archive).</li>
-      <li><strong>Erasure (Right to be Forgotten)</strong>: Permanently delete your account at any time via <code>DELETE /api/account</code> (or in app settings). Deletion immediately erases your Vault Durable Object, all Note Room Durable Objects, all stored blobs, and your Google sign-in mapping.</li>
-      <li><strong>Correction &amp; Consent Withdrawal</strong>: Your email/name updates automatically from Google on sign-in. You may withdraw consent at any time by deleting your account or moving to a self-hosted SameSame Cloud server.</li>
-    </ul>
+    <h2>7. Self-hosted servers</h2>
+    <p>If you run SameSame Cloud on your own Cloudflare account, you are the operator of that server. This policy does not cover it; the server stores the same kinds of records described above, on your account, under your control.</p>
 
-    <h2>5. Data Retention &amp; Contact</h2>
-    <p>Account records and encrypted sync data are retained only while your account is active and are deleted immediately upon account deletion. Waitlist entries are removed when you create an account or request removal.</p>
-    <p>Data Fiduciary / Controller contact (DRAFT placeholder): <code>privacy@rishibhati.in</code>.</p>`
+    <h2>8. Changes</h2>
+    <p>If this policy changes in a way that matters, the new version is posted at this address with a new date before it takes effect.</p>`
   );
 }
 
 export function renderTermsPage(): string {
   return pageShell(
-    "Terms of Service (DRAFT)",
-    `<div class="draft-banner">
-      DRAFT — For owner review before public launch. Confirm governing law, quota limits, and contact email before publishing.
-    </div>
-    <p>By signing in to hosted SameSame Cloud (<code>notes.rishibhati.in</code>), you agree to these terms.</p>
+    "Terms of Service",
+    `<p>These terms cover the hosted SameSame Cloud at <code>notes.rishibhati.in</code>, run by <strong>the SameSame project maintainers</strong>. By signing in to it you agree to them. The contact point for anything in these terms is the project's GitHub issue tracker: <a href="https://github.com/Rishi-Bhati/samesame_notes/issues">github.com/Rishi-Bhati/samesame_notes/issues</a>. Last updated: 12 December 2026.</p>
 
-    <h2>1. Alpha Service &amp; Availability</h2>
-    <p>Hosted SameSame Cloud is provided on an "as is" and "as available" basis during alpha. We may enforce a sign-up cap, waitlist, rate limits, and per-account storage quotas to keep the service reliable. You can export your encrypted vault or self-host the open-source SameSame Cloud server at any time.</p>
+    <h2>1. Alpha service</h2>
+    <p>Hosted SameSame Cloud is a free alpha service provided "as is" and "as available", with no service-level guarantee. Features, quotas and limits may change, and the service may be interrupted, suspended or discontinued. You can export your encrypted vault or move to a self-hosted SameSame Cloud server at any time.</p>
 
-    <h2>2. End-to-End Encryption &amp; Key Responsibility</h2>
-    <p>Your notes are end-to-end encrypted with a key held only on your devices. <strong>If you lose all paired devices and your recovery code/backup password, SameSame cannot recover your notes.</strong> Please keep a recovery kit or local backup.</p>
+    <h2>2. Approval and acceptable use</h2>
+    <p>New hosted accounts need the operator's approval, and the operator may decline, suspend or remove an account to protect the service or other people. Do not abuse the service: no bypassing quotas, rate limits or the approval process, no interfering with other accounts, no unlawful content, and no using the service to attack or overload infrastructure. Sharing accounts or automating sign-ups is not allowed.</p>
 
-    <h2>3. Acceptable Use</h2>
-    <p>You agree not to abuse the service, bypass quotas or rate limits, interfere with other users, or use share links to distribute unlawful content. We may suspend or remove accounts that abuse infrastructure limits or violate applicable law.</p>
+    <h2>3. Your content and your keys</h2>
+    <p>You keep all rights to your notes. You give the operator only the limited permission needed to store and transmit the encrypted bytes that make up your vault. Note content is end-to-end encrypted and the operator cannot read it.</p>
+    <p><strong>Keep your recovery kit.</strong> A hosted vault can be opened on a new device by signing in with the same Google account and entering your 24 recovery words, or by pairing from a device that is still connected. If you lose every paired device, the Google account and the recovery words, the notes in that vault cannot be recovered. Notes that exist only on a device are not affected by losing the vault.</p>
 
-    <h2>4. Quotas &amp; Account Deletion</h2>
-    <p>Each hosted account is subject to the storage quota shown at <code>GET /api/account</code> (and <code>GET /api/vault/quota</code>). You may delete your account and all server-side data at any time via <code>DELETE /api/account</code>.</p>
+    <h2>4. Quotas, export and deletion</h2>
+    <p>Each hosted account has a storage quota, shown by <code>GET /api/account</code> and <code>GET /api/vault/quota</code> (currently 1 GiB unless the server says otherwise). You can export the account at any time with <code>GET /api/account/export</code> and delete it with <code>DELETE /api/account</code> or Delete cloud account in the app. Deleting the account erases the server-side data described in the Privacy Policy; it does not delete notes stored on your devices.</p>
 
-    <h2>5. Limitation of Liability &amp; Governing Law</h2>
-    <p>To the maximum extent permitted by law, SameSame and its operator are not liable for indirect, incidental, or consequential damages, or for data loss resulting from lost encryption keys. Governing law (DRAFT placeholder): laws of India. Contact: <code>support@rishibhati.in</code>.</p>`
+    <h2>5. No warranty and limitation of liability</h2>
+    <p>The service is provided without warranties of any kind, to the extent the law allows. The operator is not liable for indirect, incidental or consequential damages, for lost profits, or for data loss caused by lost encryption keys, lost devices, or a failure to keep a recovery kit or backup. Nothing in these terms limits rights that applicable law does not allow to be limited.</p>
+
+    <h2>6. Governing law and changes</h2>
+    <p>These terms are governed by the laws of India. If a term changes in a way that matters, the new version is posted at this address with a new date before it takes effect. Continuing to use the service after that means you accept the new terms.</p>`
   );
 }
 

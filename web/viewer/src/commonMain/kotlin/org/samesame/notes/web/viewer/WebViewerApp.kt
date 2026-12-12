@@ -678,6 +678,7 @@ private fun WebSidebar(
 ) {
     val colors = SameSameTheme.colors
     var addingFolder by remember { mutableStateOf(false) }
+    var showAbout by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
     var selectedColorIndex by remember { mutableIntStateOf(0) }
     var pendingFolderDelete by remember { mutableStateOf<CatalogFolder?>(null) }
@@ -925,6 +926,19 @@ private fun WebSidebar(
                 color = colors.textSecondary,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             )
+            Text(
+                text = "About and licences",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.accent,
+                modifier = Modifier
+                    .padding(horizontal = 6.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { showAbout = true }
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+            )
+
+            if (showAbout) WebAboutDialog(onDismiss = { showAbout = false })
         }
     }
 }

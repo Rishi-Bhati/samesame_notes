@@ -16,9 +16,18 @@ maintain fixes for older releases.
 
 ## Security model
 
-- SameSame notes keeps notes on the device. The app declares the `INTERNET` permission only for the manual
-  Check for updates in Settings, which sends one HTTPS request to the GitHub releases API when the user taps it;
-  notes are never sent anywhere. 0.4.2-alpha adds no new permissions: it declares the same set as 0.4.1-alpha, 0.4.0-alpha and 0.3.1-alpha.
+- SameSame notes keeps notes on the device unless sync is turned on. The app declares the `INTERNET` permission for the
+  manual Check for updates in Settings, for optional SameSame Cloud sync, for Google sign-in on the hosted cloud, and for
+  the self-host wizard's calls to the Cloudflare API. Nothing is uploaded without an action you take.
+- Sync is end-to-end encrypted. Note content, titles, folders and attachments are encrypted on the device before upload;
+  vault keys never leave the devices. The server stores ciphertext, sync metadata, and (hosted only) the Google account
+  email, display name and a hashed Google subject identifier. See the hosted Privacy Policy at `/privacy`.
+- The self-host wizard keeps the Cloudflare API token in the Android Keystore and sends it only to Cloudflare's API to
+  create or update your own server. Removing the key deletes it from the device.
+- The cloud worker's public API answers with `Access-Control-Allow-Origin: *`. That is deliberate: the API authenticates
+  every call with a bearer token, not with cookies, so a wildcard origin does not grant access to another account's data.
+  The owner admin page (access gate) must not depend on CORS for its security; it authenticates with `ADMIN_TOKEN` and
+  its own session handling.
 - Note content is stored as files in the app's private storage; the database is a catalog and
   search index, not the note content itself.
 - A locked note is encrypted with AES-GCM, using a key derived from the user's password with

@@ -35,7 +35,7 @@ class SyncStatusViewModel @Inject constructor(
 
 /**
  * Small status icon shown in the notes list toolbar ONLY while syncing or on a sync error; hidden when idle/off so
- * the toolbar matches Samsung Notes parity. Tapping opens Settings > Sync.
+ * the toolbar stays uncluttered. Tapping opens Settings > Sync.
  */
 @Composable
 internal fun SyncStatusAction(

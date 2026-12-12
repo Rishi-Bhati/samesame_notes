@@ -26,10 +26,14 @@ Hyperlegible (Braille Institute of America) and IBM Plex Serif (IBM Corp.).
 ## Recovery code word list
 
 The 24-word backup recovery code uses the BIP-39 English word list (MIT licence, the Bitcoin Improvement Proposals
-repository), embedded in `core/backup-crypto`. Argon2id for backup passwords comes from Bouncy Castle (MIT-style
-licence).
+repository), embedded in `core/backup-crypto` for folder backups and in `sync/core` for the cloud vault. Argon2id for
+backup passwords comes from Bouncy Castle (Bouncy Castle Licence, MIT-style).
 
 ## Other components
 
-Open-source dependencies (AndroidX, Jetpack Compose, Room, Hilt, AndroidX Ink, CameraX, PdfBox-Android and others)
-keep their own licences, listed in the app under Settings > About > Licences.
+The app and the web app ship open-source dependencies, each under its own licence: AndroidX (core libraries, Compose,
+Ink, Room and SQLite, Biometric, CameraX, Credential Manager and Google Identity), Dagger and Hilt, Kotlin and
+kotlinx, Ktor, Coil, PDFBox-Android, ZXing, commonmark-java, Bouncy Castle, oneui-icons, Loro, Compose Multiplatform
+and Skiko, and pdf.js. The complete, current list with the licence of each component is in the app under
+Settings > About > Open source licences and in the web app under About and licences; that list is generated from
+`core/designsystem/.../about/LicenceCatalog.kt` and is the canonical one for redistribution.

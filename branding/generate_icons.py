@@ -6,6 +6,8 @@ transparent corners) is ignored. Produces adaptive-icon layers in app/src/main/r
   mipmap-*/ic_launcher_foreground.png  full-bleed card colour with the artwork centred in the safe zone
   mipmap-*/ic_launcher_monochrome.png  the dark outlines only, for themed icons
   values/ic_launcher_background.xml    the card colour
+and the web app's maskable PWA icon:
+  web/app/src/wasmJsMain/resources/icons/icon-512-maskable.png
 
 Usage: python3 branding/generate_icons.py   (needs Pillow)
 """
@@ -16,6 +18,7 @@ from PIL import Image, ImageDraw
 ROOT = Path(__file__).resolve().parent.parent
 LOGO = ROOT / "branding" / "logo.png"
 RES = ROOT / "app" / "src" / "main" / "res"
+WEB_ICONS = ROOT / "web" / "app" / "src" / "wasmJsMain" / "resources" / "icons"
 
 # Artwork width as a fraction of the 108dp layer. The launcher mask keeps the central 72dp and the
 # guaranteed-visible circle is 66dp; the art is roughly square, so ~0.54 keeps it inside the circle.
@@ -85,6 +88,11 @@ def main() -> None:
         out.mkdir(parents=True, exist_ok=True)
         canvas.resize((px, px), Image.LANCZOS).save(out / "ic_launcher_foreground.png", optimize=True)
         mono.resize((px, px), Image.LANCZOS).save(out / "ic_launcher_monochrome.png", optimize=True)
+
+    # PWA maskable icon: full-bleed card colour with the art centred inside the safe zone. The art fills
+    # ART_FRACTION (54%) of the canvas, well inside the 80% diameter circle browsers may crop to.
+    WEB_ICONS.mkdir(parents=True, exist_ok=True)
+    canvas.resize((512, 512), Image.LANCZOS).save(WEB_ICONS / "icon-512-maskable.png", optimize=True)
 
     (RES / "values" / "ic_launcher_background.xml").write_text(
         '<?xml version="1.0" encoding="utf-8"?>\n'

@@ -228,7 +228,8 @@ internal fun HostedWebAuthSection(
                 Text(
                     "Sign in with Google to connect this browser to your SameSame Cloud account. " +
                         "Your notes stay end-to-end encrypted — after signing in, you'll still unlock the vault " +
-                        "using a paired device (QR code) or your 24 recovery words.",
+                        "using a paired device (QR code) or your 24 recovery words. On a self-hosted cloud the words " +
+                        "also need a pairing code from a connected device.",
                     fontSize = 12.sp,
                     color = Color(0xFF5A5A5A),
                 )
@@ -271,7 +272,8 @@ internal fun HostedWebAuthSection(
             is HostedAccountState.NeedsVaultKey -> {
                 Text(
                     "Signed in as ${st.email}. Your notes are end-to-end encrypted, so this browser still needs " +
-                        "the vault key from a paired device (scan the QR code below) or your 24 recovery words.",
+                        "the vault key from a paired device (scan the QR code below) or your 24 recovery words. On a " +
+                        "self-hosted cloud, the words also need a pairing code from a connected device.",
                     fontSize = 12.sp,
                     color = Color(0xFF1B1B1B),
                 )

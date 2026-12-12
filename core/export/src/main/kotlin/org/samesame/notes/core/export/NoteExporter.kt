@@ -33,9 +33,8 @@ class NoteExporter(private val context: Context? = null) : NoteExportEngine {
     private val external = HashMap<ExportFormat, FormatExporter>()
 
     /**
-     * Hook for formats implemented elsewhere.
-     * TODO(sdocx): the SDOCX exporter (full round-trip, from research/sdocx-format-spec*.md) is written by
-     * another work package and registers itself here with `register(ExportFormat.SDOCX, ...)`.
+     * Registers an exporter for a format that is not built in. The `.sdocx` exporter (`SdocxFormatExporter` in
+     * `core:data`, backed by `core:sdocx`) is registered in the Android data module, so it is not in this list.
      */
     fun register(format: ExportFormat, exporter: FormatExporter) { external[format] = exporter }
 
