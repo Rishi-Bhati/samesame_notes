@@ -179,11 +179,16 @@ internal object Skip10Glyph {
         }
 }
 
-private val PillShape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)
+/** The minimized sliver stays flush with the right edge (rounded on the left only). */
+private val SliverShape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)
+
+/** The open pill floats a little in from the right edge, so all of it (rounded on both sides) is visible. */
+private val PillShape = RoundedCornerShape(12.dp)
+private val PillEdgeGap = 8.dp
 
 /**
- * The floating recorder pill: flush with the right edge at the top of the canvas,
- * rounded on the left, overlaying the canvas. Recording: stop, the red elapsed `mm:ss`, minimize. Otherwise
+ * The floating recorder pill: at the top right of the canvas, a few dp in from the edge so it is never clipped,
+ * overlaying the canvas. Recording: stop, the red elapsed `mm:ss`, minimize. Otherwise
  * (the collapsed VOICEINIT state): a chevron that opens the docked menu, record (play in a read-only note), the total
  * `mm:ss` and minimize. Minimized it shrinks to an 18 dp sliver; a tap brings it back. Our extra Pause button is gone:
  * the captured pill shows none (pause stays on the notification).
@@ -205,7 +210,7 @@ internal fun VoiceRecordPill(
     if (minimized) {
         val expand = stringResource(R.string.feature_composer_voice_expand)
         Box(
-            modifier.width(18.dp).height(44.dp).shadow(2.dp, PillShape).background(c.surface, PillShape)
+            modifier.width(18.dp).height(44.dp).shadow(2.dp, SliverShape).background(c.surface, SliverShape)
                 .clickable(role = Role.Button) { onMinimizeChange(false) }.semantics { contentDescription = expand },
             contentAlignment = Alignment.Center,
         ) {
@@ -224,7 +229,7 @@ internal fun VoiceRecordPill(
             }
         }
         Row(
-            modifier.width(168.dp).height(44.dp).shadow(2.dp, PillShape).background(c.surface, PillShape),
+            modifier.padding(end = PillEdgeGap).width(168.dp).height(44.dp).shadow(2.dp, PillShape).background(c.surface, PillShape),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
@@ -238,7 +243,7 @@ internal fun VoiceRecordPill(
         return
     }
     Row(
-        modifier.width(204.dp).height(44.dp).shadow(2.dp, PillShape).background(c.surface, PillShape),
+        modifier.padding(end = PillEdgeGap).width(204.dp).height(44.dp).shadow(2.dp, PillShape).background(c.surface, PillShape),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceEvenly,
     ) {
