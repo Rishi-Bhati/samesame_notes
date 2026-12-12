@@ -3041,6 +3041,8 @@ var SqliteBlobStore = class {
 
 // src/do/VaultDO.ts
 var REFRESH_RACE_GRACE_MS = 6e4;
+var HEARTBEAT_REQUEST = '{"type":"hb"}';
+var HEARTBEAT_RESPONSE = '{"type":"hb_ack"}';
 var VALID_PLATFORMS2 = /* @__PURE__ */ new Set(["android", "desktop", "web", "jvm-test", "ts-test"]);
 var MAX_CATALOG_RECORD_ID_CHARS = 256;
 var MAX_CATALOG_NONCE_CHARS = 64;
@@ -3081,6 +3083,10 @@ var VaultDO = class extends DurableObject3 {
     this.ctx.blockConcurrencyWhile(async () => {
       this.initSchema();
     });
+    try {
+      this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(HEARTBEAT_REQUEST, HEARTBEAT_RESPONSE));
+    } catch {
+    }
   }
   initSchema() {
     this.sql.exec(`
@@ -3200,6 +3206,15 @@ var VaultDO = class extends DurableObject3 {
       this.sql.exec("ALTER TABLE devices ADD COLUMN refresh_rotated_at INTEGER");
     } catch {
     }
+    try {
+      this.sql.exec("ALTER TABLE known_notes ADD COLUMN latest_seq INTEGER");
+    } catch {
+    }
+    try {
+      this.sql.exec("ALTER TABLE known_notes ADD COLUMN change_seq INTEGER");
+    } catch {
+    }
+    this.sql.exec("CREATE INDEX IF NOT EXISTS known_notes_change_seq ON known_notes(change_seq)");
   }
   getMeta(key) {
     const rows = this.sql.exec("SELECT value FROM meta WHERE key = ?", key).toArray();
@@ -3238,6 +3253,50 @@ var VaultDO = class extends DurableObject3 {
   getNoteBytes() {
     const row = this.sql.exec("SELECT COALESCE(SUM(byte_size), 0) AS total FROM known_notes").toArray()[0];
     return Number(row?.total ?? 0);
+  }
+  getNoteChangeSeq() {
+    return Number(this.getMeta("note_change_seq") ?? "0");
+  }
+  /**
+   * Records that [noteId] now has updates up to [latestSeq] in the note change feed (only when it moved forward), so a
+   * device that missed `note_changed` events pulls just the notes that changed instead of every note.
+   */
+  trackNoteHead(noteId, latestSeq) {
+    if (!Number.isFinite(latestSeq) || latestSeq <= 0) return;
+    const row = this.sql.exec("SELECT latest_seq FROM known_notes WHERE note_id = ?", noteId).toArray()[0];
+    if (row && row.latest_seq !== null && row.latest_seq >= latestSeq) return;
+    const next = this.getNoteChangeSeq() + 1;
+    this.setMeta("note_change_seq", String(next));
+    this.sql.exec(
+      `INSERT INTO known_notes (note_id, byte_size, updated_at, latest_seq, change_seq) VALUES (?, 0, ?, ?, ?)
+       ON CONFLICT(note_id) DO UPDATE SET latest_seq = excluded.latest_seq, change_seq = excluded.change_seq`,
+      noteId,
+      Date.now(),
+      latestSeq,
+      next
+    );
+  }
+  queryNoteHeads(cursor, limit) {
+    const safeCursor = Math.max(0, Math.floor(cursor) || 0);
+    const safeLimit = Math.min(Math.max(1, Math.floor(limit) || 500), 1e3);
+    const rows = this.sql.exec(
+      `SELECT note_id, latest_seq, change_seq FROM known_notes
+         WHERE change_seq IS NOT NULL AND change_seq > ?
+         ORDER BY change_seq ASC
+         LIMIT ?`,
+      safeCursor,
+      safeLimit + 1
+    ).toArray();
+    const hasMore = rows.length > safeLimit;
+    const page = hasMore ? rows.slice(0, safeLimit) : rows;
+    return {
+      cursor: safeCursor,
+      // Nothing newer than the cursor: no row has a change_seq in (cursor, counter], so jumping to the counter is safe.
+      nextCursor: page.length > 0 ? page[page.length - 1].change_seq : Math.max(safeCursor, this.getNoteChangeSeq()),
+      hasMore,
+      noteChangeSeq: this.getNoteChangeSeq(),
+      heads: page.map((r) => ({ noteId: r.note_id, latestSeq: r.latest_seq }))
+    };
   }
   trackKnownNote(noteId, byteSize) {
     const now = Date.now();
@@ -3470,6 +3529,11 @@ var VaultDO = class extends DurableObject3 {
     }
     if (method === "POST" && path === "/internal/catalog/push") {
       return this.handleCatalogPushHttp(request, auth);
+    }
+    if (method === "GET" && path === "/internal/note-heads") {
+      const cursor = Math.max(0, Number(url.searchParams.get("cursor") ?? "0") || 0);
+      const limit = Math.min(Math.max(1, Number(url.searchParams.get("limit") ?? "500") || 500), 1e3);
+      return jsonResponse(this.queryNoteHeads(cursor, limit));
     }
     if (method === "GET" && path === "/internal/catalog/pull") {
       const cursor = Math.max(0, Number(url.searchParams.get("cursor") ?? "0") || 0);
@@ -4635,6 +4699,7 @@ var VaultDO = class extends DurableObject3 {
       return errorResponse(400, "BAD_JSON", "Invalid JSON body");
     }
     this.trackKnownNote(body.noteId, body.noteBytes);
+    this.trackNoteHead(body.noteId, body.latestSeq);
     const event = {
       type: "note_changed",
       noteId: body.noteId,
@@ -5002,6 +5067,7 @@ var VaultDO = class extends DurableObject3 {
     const catalogBytes = this.getCatalogBytes();
     const { deletedBlobs, deletedBytes: deletedBlobBytes } = await this.blobStore.deleteAllForAccount(auth.accountId);
     const nextEpochAfterDelete = this.getVaultEpoch() + 1;
+    const noteChangeSeqAfterDelete = this.getNoteChangeSeq();
     const deletedAt = Date.now();
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM devices");
@@ -5016,6 +5082,7 @@ var VaultDO = class extends DurableObject3 {
       this.sql.exec("DELETE FROM meta");
       this.setMeta("vault_epoch", String(nextEpochAfterDelete));
       this.setMeta("deleted_at", String(deletedAt));
+      this.setMeta("note_change_seq", String(noteChangeSeqAfterDelete));
     });
     const resp = {
       deleted: true,
@@ -5247,6 +5314,7 @@ var VaultDO = class extends DurableObject3 {
       const pushed = await doRes.json();
       const noteBytesHeader = doRes.headers.get("X-Note-Bytes");
       this.trackKnownNote(parsed.noteId, noteBytesHeader ? Number(noteBytesHeader) : void 0);
+      this.trackNoteHead(pushed.noteId, pushed.seq);
       const ack = {
         type: "note_push_ack",
         reqId: parsed.reqId,
@@ -5266,6 +5334,16 @@ var VaultDO = class extends DurableObject3 {
         };
         this.fanOutToOthers(att.deviceId, event);
       }
+      return;
+    }
+    if (parsed.type === "note_heads") {
+      const heads = this.queryNoteHeads(parsed.cursor ?? 0, parsed.limit ?? 500);
+      const res = {
+        type: "note_heads_res",
+        reqId: parsed.reqId,
+        ...heads
+      };
+      ws.send(JSON.stringify(res));
       return;
     }
     if (parsed.type === "note_pull") {
@@ -5812,6 +5890,16 @@ var index_default = {
       const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
       return withVersionHeaders(
         await forwardToDO(getVaultStub2(env, resolvedAccountId), request, "/internal/quota", {
+          "X-Account-Id": resolvedAccountId
+        }),
+        serverVersion,
+        minClientVersion
+      );
+    }
+    if (method === "GET" && path === "/api/vault/note-heads") {
+      const resolvedAccountId = await resolveAuthenticatedVaultAccountId(env, request, accountId);
+      return withVersionHeaders(
+        await forwardToDO(getVaultStub2(env, resolvedAccountId), request, "/internal/note-heads", {
           "X-Account-Id": resolvedAccountId
         }),
         serverVersion,
