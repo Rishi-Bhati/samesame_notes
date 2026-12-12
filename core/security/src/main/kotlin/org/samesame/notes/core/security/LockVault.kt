@@ -151,6 +151,9 @@ class LockVault(
     fun importShared(config: ByteArray, updatedAtMs: Long): Boolean {
         val remote = runCatching { parse(config, allowDeviceBound = false) }.getOrNull() ?: return false
         if (remote.passwordWrapped.isEmpty() || remote.salt.isEmpty()) return false
+        // A weaker wrap than this app ever wrote would make the shared password cheaper to guess offline; it can only
+        // come from a tampered config, so refuse it (the floor follows [iterations] so tests can use small counts).
+        if (remote.iterations < minOf(iterations, LockCrypto.LEGACY_ITERATIONS)) return false
         val local = load()
         val remoteAt = maxOf(updatedAtMs, remote.updatedAtMs)
         if (local == null) {

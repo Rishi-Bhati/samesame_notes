@@ -199,4 +199,14 @@ class LockVaultTest {
         assertThat(plain.importShared(shared.config, shared.updatedAtMs)).isTrue()
         assertThat(plain.verifyPassword("secret1".toCharArray()).use { it.masterKey() }).isEqualTo(master)
     }
+
+    @Test
+    fun sharedConfigWeakerThanTheAppEverWroteIsRefused() {
+        val weak = LockVault(MemoryStorage(), iterations = 10)
+        weak.createPassword("hunter2".toCharArray()).close()
+        val shared = weak.exportShared()!!
+        val vaultB = vault()
+        assertThat(vaultB.importShared(shared.config, shared.updatedAtMs)).isFalse()
+        assertThat(vaultB.hasPassword()).isFalse()
+    }
 }

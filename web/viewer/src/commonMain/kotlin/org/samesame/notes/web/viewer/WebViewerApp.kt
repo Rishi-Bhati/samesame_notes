@@ -115,6 +115,7 @@ import org.samesame.notes.web.library.export.WebExportFormat
 import org.samesame.notes.web.library.import.FileImportResult
 import org.samesame.notes.web.library.import.FileImporter
 import org.samesame.notes.web.library.import.PdfPasswordPrompt
+import org.samesame.notes.web.library.sync.LockAttemptsExceededException
 import org.samesame.notes.web.library.sync.WrongLockPasswordException
 import org.samesame.notes.web.library.ui.FolderDeletePrompt
 import org.samesame.notes.web.library.ui.NoteDeletePrompt
@@ -261,6 +262,8 @@ fun WebViewerApp(
             onNoteOpened(entry.sourceFileName ?: entry.title, nowMs() - started)
         } catch (e: WrongLockPasswordException) {
             unlockAndOpen(entry, wrongPassword = true)
+        } catch (e: LockAttemptsExceededException) {
+            statusBanner = "${entry.title}: ${e.message}"
         } catch (e: NoteBundleException) {
             statusBanner = "${entry.title}: ${e.message}"
         } catch (e: Exception) {

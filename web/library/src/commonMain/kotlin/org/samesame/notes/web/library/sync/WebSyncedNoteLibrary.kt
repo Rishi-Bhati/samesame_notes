@@ -25,6 +25,8 @@ class WebSyncedNoteLibrary(
     private val local: BlobNoteLibrary,
     private val syncStore: WebSyncLocalStore,
     scope: CoroutineScope,
+    /** Wrong lock passwords slow down like on the phone (LOCK-SYNC security review). */
+    private val lockThrottle: LockAttemptThrottle = LockAttemptThrottle(),
 ) : NoteLibrary {
     private val _catalog = MutableStateFlow(LibraryCatalog())
     override val catalog: StateFlow<LibraryCatalog> = _catalog.asStateFlow()
@@ -79,9 +81,17 @@ class WebSyncedNoteLibrary(
     override fun requiresUnlock(id: String): Boolean =
         syncStore.hasSyncedNote(id) && _catalog.value.notes.firstOrNull { it.id == id }?.locked == true
 
-    override suspend fun openLockedNote(id: String, password: CharArray): NoteBundle =
-        syncStore.openLockedBundle(id, password)
-            ?: throw org.samesame.notes.core.document.bundle.NoteBundleException("The locked note is not on this browser yet")
+    override suspend fun openLockedNote(id: String, password: CharArray): NoteBundle {
+        lockThrottle.checkAllowed()
+        val bundle = try {
+            syncStore.openLockedBundle(id, password)
+        } catch (e: WrongLockPasswordException) {
+            lockThrottle.recordFailure()
+            throw e
+        } ?: throw org.samesame.notes.core.document.bundle.NoteBundleException("The locked note is not on this browser yet")
+        lockThrottle.recordSuccess()
+        return bundle
+    }
 
     override suspend fun readRawBundle(id: String): ByteArray? =
         if (syncStore.hasSyncedNote(id)) null else local.readRawBundle(id)
