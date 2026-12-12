@@ -145,6 +145,9 @@ class WebOverlayState internal constructor() {
     }
 }
 
+/** Widest an in-window dialog card gets (INT-8): phone-like on desktop, full width minus padding on a phone. */
+internal val WebDialogMaxWidth = 560.dp
+
 /** Nearest [WebOverlayState], or null when rendered without [WebOverlayHost] (falls back to Popup / Dialog). */
 val LocalWebOverlay = staticCompositionLocalOf<WebOverlayState?> { null }
 
@@ -213,6 +216,8 @@ fun WebOverlayHost(modifier: Modifier = Modifier, content: @Composable () -> Uni
             ) {
                 Box(
                     Modifier
+                        // Dialog cards ask for fillMaxWidth: without a cap they stretch across a desktop window.
+                        .widthIn(max = WebDialogMaxWidth)
                         .focusRequester(dialogFocus)
                         .focusable()
                         .onPreviewKeyEvent { ev ->
