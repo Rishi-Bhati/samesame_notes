@@ -1496,27 +1496,37 @@ internal fun ComposerEditor(
     /** Puts [bytes] on the current page as a normal picture; [libraryFileId] is set for "Show in note" pictures from Files. */
     suspend fun insertImageBytes(bytes: ByteArray, ext: String, libraryFileId: String? = null, nth: Int = 0): Boolean {
         val pageIndex = currentPage
-        val pageId = doc.pages.getOrNull(pageIndex)?.id ?: return false
+        if (doc.pages.getOrNull(pageIndex) == null) return false
         val (w, h) = withContext(Dispatchers.IO) {
             val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
             o.outWidth to o.outHeight
         }
         val aspect = if (w > 0 && h > 0) w.toFloat() / h.toFloat() else 1f
-        // Several pictures at once are staggered so none hides another.
-        val wanted = latestLayout.docToPage(pageIndex, viewport.visibleDoc.center) + Offset(nth * 48f, nth * 48f)
-        val rect = ImagePlacement.place(latestLayout.contentSize(pageIndex), aspect, wanted)
+        val rect = ImagePlacement.place(latestLayout.contentSize(pageIndex), aspect, Offset.Zero)
         endTextBoxEdit()
-        if (!session.insertImage(pageId, bytes, ext, rect.width, rect.height, rect.center, libraryFileId)) return false
-        // The new picture stays selected: in pen mode the selection tool takes over so it can be moved and resized, in
-        // text mode the keyboard gives way to the handles.
-        val selected = session.selection.current.ids
-        val t = session.chrome.value.toolbar
-        if (t.mode == EditorMode.Pen && t.tool != PenModeTool.Selection) {
-            session.dispatch(ToolbarIntent.TapTool(PenModeTool.Selection))
-            session.content(pageId)?.elements?.filter { it.id in selected }?.let { session.select(pageId, it) }
+        // The picture is its own block of the body text (an inline object): a paragraph it lands in is split around it,
+        // so the text before and after flows past it instead of being drawn over (several pictures simply follow
+        // each other). [nth] is no longer needed to stagger them.
+        val media = session.storeImageMedia(bytes, ext)
+        if (media.isEmpty()) return false
+        val obj = org.samesame.notes.core.model.document.ImageObject(
+            java.util.UUID.randomUUID().toString(), media, rect.width, rect.height, libraryFileId = libraryFileId,
+        )
+        val textMode = session.chrome.value.toolbar.mode == EditorMode.Text
+        val caret = (if (textMode) body.selection.max else body.length).coerceIn(0, body.length)
+        val prev = if (caret > 0) body.slice(caret - 1, caret).text.firstOrNull() else null
+        val next = if (caret < body.length) body.slice(caret, caret + 1).text.firstOrNull() else null
+        val (breakBefore, breakAfter) = AnchorToText.blockSplit(prev, next)
+        session.group {
+            session.changeInlineObject(obj.id, obj)
+            body.setSelection(caret)
+            if (breakAfter) { body.replace(caret, caret, "\n"); body.setSelection(caret) }
+            body.insertObject(obj.id)
+            if (breakBefore) body.replace(caret, caret, "\n")
+            // The caret goes below the picture, so typing carries on after it.
+            body.setSelection(caret + (if (breakBefore) 1 else 0) + 1 + (if (breakAfter) 1 else 0))
         }
-        if (t.mode == EditorMode.Text) textState.hideKeyboard()
         return true
     }
     val imageInsertFailed = stringResource(R.string.feature_composer_image_insert_failed)

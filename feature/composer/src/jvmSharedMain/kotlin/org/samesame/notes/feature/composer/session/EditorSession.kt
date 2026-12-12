@@ -353,6 +353,9 @@ class EditorSession(
         return true
     }
 
+    /** Writes picture [bytes] into the bundle and returns its media path ("" when it cannot be stored). */
+    suspend fun storeImageMedia(bytes: ByteArray, extension: String): String = mediaSink(bytes, extension)
+
     /** Bytes of a bundle file (a drawing's stroke payload); null when missing. */
     suspend fun loadDrawingInk(path: String): ByteArray? = mediaLoader(path)
 

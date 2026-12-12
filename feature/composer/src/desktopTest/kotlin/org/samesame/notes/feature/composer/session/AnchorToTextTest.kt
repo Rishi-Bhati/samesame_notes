@@ -101,4 +101,17 @@ class AnchorToTextTest {
         val stray = RichText("$o", listOf(TextRun(1, CharStyle())))
         assertThat(AnchorToText.selectionMenu(false, true, stray)).isEqualTo(AnchorToText.SelectionMenu.None)
     }
+
+    @Test fun insertedPictureIsItsOwnBlock() {
+        // Mid-paragraph: split before and after.
+        assertThat(AnchorToText.blockSplit('a', 'b')).isEqualTo(true to true)
+        // Start of a line: only the line after.
+        assertThat(AnchorToText.blockSplit('\n', 'b')).isEqualTo(false to true)
+        // End of a paragraph: break before, and one after so the caret has a line below the picture.
+        assertThat(AnchorToText.blockSplit('a', null)).isEqualTo(true to true)
+        assertThat(AnchorToText.blockSplit('a', '\n')).isEqualTo(true to false)
+        // Empty body / empty line between paragraphs.
+        assertThat(AnchorToText.blockSplit(null, null)).isEqualTo(false to true)
+        assertThat(AnchorToText.blockSplit('\n', '\n')).isEqualTo(false to false)
+    }
 }

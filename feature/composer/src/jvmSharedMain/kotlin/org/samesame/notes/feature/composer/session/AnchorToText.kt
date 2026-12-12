@@ -26,6 +26,15 @@ object AnchorToText {
     fun lineFeedsNeeded(textBottom: Float, targetTop: Float, lineHeight: Float): Int =
         if (targetTop <= textBottom || lineHeight <= 0f) 0 else ceil((targetTop - textBottom) / lineHeight).toInt()
 
+    /**
+     * Line breaks an inserted picture needs so it is a block of its own: (before, after). [prev] / [next] are the
+     * characters either side of the insertion point (null at the start / end of the body). A break before is only added
+     * when text precedes on the same line; one after is added unless a line break already follows (at the very end
+     * too, so the caret has a line below the picture).
+     */
+    fun blockSplit(prev: Char?, next: Char?): Pair<Boolean, Boolean> =
+        (prev != null && prev != '\n') to (next != '\n')
+
     /** The inline form of [f]: an image keeps the size it was shown at (inline objects have no frame). */
     fun inlineCopy(f: FloatingObject): NoteObject = when (val o = f.obj) {
         is ImageObject -> o.copy(widthPu = f.rect.width, heightPu = f.rect.height)
