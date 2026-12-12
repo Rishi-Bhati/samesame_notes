@@ -75,10 +75,19 @@ pre-release alpha versions.
 - Changing the backup password only rewrites `key.json` so older backups still open; restoring on another device asks
   for the backup password or recovery code, while older unencrypted backups continue to restore as before.
 
-### Notes
+## 0.4.2-alpha (2026-12-09)
 
-- `Settings > Notes > Hide locked notes` (shown once a lock password is set) hides locked notes from `All notes` and
-  excludes them from the `All notes` count while keeping them in `Locked notes`.
+One new setting that keeps locked notes out of All notes. It installs over 0.4.1-alpha with the same signing key and
+keeps your notes.
+
+### Added
+
+- Hide locked notes, in Settings > Note unlock methods under a new Notes section. The switch appears once a
+  note-lock password has been set, and it is off by default. When it is on, locked notes are left out of All notes,
+  and the All notes count in the drawer leaves them out too, so the count matches the list. Locked notes still
+  appear under "Locked notes" in the drawer and in their folders, and the setting is kept across restarts.
+  Contributed by Aakanksha K Poojari ([@aakankshakpoojari](https://github.com/aakankshakpoojari)) in
+  [pull request #1](https://github.com/Rishi-Bhati/samesame_notes/pull/1).
 
 ## 0.4.1-alpha (2026-11-29)
 
@@ -456,6 +465,7 @@ First public alpha release.
 
 - Partial-word search now matches word prefixes.
 
+[0.4.2-alpha]: https://github.com/Rishi-Bhati/samesame_notes/compare/v0.4.1-alpha...v0.4.2-alpha
 [0.2.0-alpha]: https://github.com/Rishi-Bhati/samesame_notes/compare/v0.1.1-alpha...v0.2.0-alpha
 [0.1.1-alpha]: https://github.com/Rishi-Bhati/samesame_notes/compare/v0.1.0-alpha...v0.1.1-alpha
 [0.1.0-alpha]: https://github.com/Rishi-Bhati/samesame_notes/releases/tag/v0.1.0-alpha

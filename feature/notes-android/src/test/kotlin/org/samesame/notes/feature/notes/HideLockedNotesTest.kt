@@ -128,7 +128,6 @@ class HideLockedNotesTest {
         assertThat(vm.uiState.value.notes.map { it.id.value }).containsExactly("secret")
         job.cancel()
     }
-
     @Test
     fun lockedNotesStillVisibleInFoldersWhenSettingIsOn() = runTest(dispatcher) {
         val folder = FolderId("work")
