@@ -23,7 +23,16 @@ After creating a vault, a **Recovery kit** row appears in **Settings** > **Sync*
 2. Write the 24 words down in order and keep them somewhere safe, or tap **Copy** to store them in a password manager.
 3. Tap **I've saved them**.
 
-The recovery words are shown once until you tap **I've saved them**. They are the only way to recover your encrypted notes if you lose all your devices.
+The recovery words are shown until you tap **I've saved them**. They unlock your encrypted notes on a new device:
+
+- **Hosted SameSame Cloud**: install the app on the new device, sign in with the same Google account, and enter
+  the 24 words.
+- **Your own cloud**: pair the new device from a device that is still connected (scan its QR code, or enter its
+  pairing code and then your 24 words). The words alone cannot bring a self-hosted vault back once every device is
+  lost, because the server only accepts a new device with a pairing code.
+
+Notes that are only on this phone are not affected by losing the cloud vault. **Settings** > **Backup** also keeps a
+separate copy of your notes in a folder you choose.
 
 ## Add a phone
 
@@ -43,7 +52,7 @@ The recovery words are shown once until you tap **I've saved them**. They are th
 ## Remove a device or turn off sync
 
 - **Remove another device**: In **Settings** > **Sync**, under **Devices**, tap the device you want to disconnect, then tap **Remove**. That device can no longer sync with your vault. Removing a paired browser wipes its synced notes and keys when it next checks in.
-- **Disconnect this phone**: Under **Manage**, tap **Turn off sync** > **Turn off**. Your local notes stay on this device, and sync keys are removed. To reconnect later, you will need a pairing code or your recovery words.
+- **Disconnect this phone**: Under **Manage**, tap **Turn off sync** > **Turn off**. Your local notes stay on this device, and sync keys are removed. To connect this device again later, sign in with Google (hosted cloud) or use a pairing code from a connected device, and then your 24 recovery words.
 
 ## Use your own cloud
 
