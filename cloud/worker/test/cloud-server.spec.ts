@@ -150,6 +150,18 @@ describe("SameSame Cloud Production Server", () => {
       headers: { "X-Client-Version": "0.5.0" },
     });
     expect(okClient.status).toBe(401);
+
+    // Pre-release 0.5.0-alpha also passes minClientVersion 0.5.0 (hits 401 auth, not 426)
+    const alphaClient = await SELF.fetch("https://samesame.test/api/catalog/pull", {
+      headers: { "X-Client-Version": "0.5.0-alpha" },
+    });
+    expect(alphaClient.status).toBe(401);
+
+    // Older pre-release is still rejected with 426
+    const oldAlphaClient = await SELF.fetch("https://samesame.test/api/catalog/pull", {
+      headers: { "X-Client-Version": "0.4.2-alpha" },
+    });
+    expect(oldAlphaClient.status).toBe(426);
   });
 
   it("refuses bootstrap when SETUP_CODE secret is unset and enforces one-time consumption", async () => {
