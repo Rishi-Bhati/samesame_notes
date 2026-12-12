@@ -362,4 +362,5 @@
     <string name="feature_composer_outline_contents">Contents</string>
     <string name="feature_composer_outline_no_contents">This PDF has no table of contents</string>
     <string name="feature_composer_outline_no_bookmarks">No bookmarked pages</string>
+    <string name="feature_composer_updated_from_another_device">Updated from another device</string>
 </resources>

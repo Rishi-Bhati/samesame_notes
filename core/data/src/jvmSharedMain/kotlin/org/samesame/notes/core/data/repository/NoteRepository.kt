@@ -79,6 +79,12 @@ interface NoteRepository {
      */
     suspend fun openContent(id: NoteId): NoteDocument
 
+    /** Registers a live-sync bridge for an open editor session so remote changes can apply in place. */
+    fun attachLiveSyncBridge(id: NoteId, bridge: org.samesame.notes.core.data.sync.OpenNoteLiveBridge) {}
+
+    /** Unregisters a previously attached live-sync bridge when the editor session ends or retires. */
+    fun detachLiveSyncBridge(id: NoteId, bridge: org.samesame.notes.core.data.sync.OpenNoteLiveBridge) {}
+
     /** Throws [org.samesame.notes.core.document.NoteLockedException] from the content calls until [openLockedNote] ran. */
     suspend fun loadPage(id: NoteId, pageId: String): PageContent
 

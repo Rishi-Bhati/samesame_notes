@@ -5,6 +5,7 @@ import org.samesame.notes.core.model.richtext.RichText
 import org.samesame.notes.core.model.richtext.RichTextOps
 import org.samesame.notes.feature.composer.history.BodyTextTarget
 import org.samesame.notes.feature.composer.history.TextSel
+import org.samesame.notes.feature.composer.history.remapSelection
 
 /** A [BodyTextTarget] over a plain [RichText] value: the stand-in until the text engine binds, and the test fake. */
 class InMemoryBodyText(initial: RichText = RichText()) : BodyTextTarget {
@@ -48,6 +49,13 @@ class InMemoryBodyText(initial: RichText = RichText()) : BodyTextTarget {
     }
 
     override fun toRichText(): RichText = text
+
+    override fun applyExternalBody(body: RichText) {
+        val normalized = RichTextOps.normalise(body)
+        val remapped = remapSelection(text.text, normalized.text, selection)
+        text = normalized
+        selection = remapped
+    }
 
     /** Test/legacy helper: applies a user edit and returns it as (start, removed, inserted) fragments. */
     fun edit(start: Int, end: Int, replacement: String): Triple<Int, RichText, RichText> {

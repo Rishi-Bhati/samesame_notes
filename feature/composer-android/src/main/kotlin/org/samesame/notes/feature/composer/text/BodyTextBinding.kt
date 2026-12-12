@@ -8,6 +8,7 @@ import org.samesame.notes.core.richtext.edit.TextEditEvent
 import org.samesame.notes.core.richtext.edit.TextSelection
 import org.samesame.notes.feature.composer.history.BodyTextTarget
 import org.samesame.notes.feature.composer.history.TextSel
+import org.samesame.notes.feature.composer.history.remapSelection
 import org.samesame.notes.feature.composer.session.EditorSession
 
 /**
@@ -68,6 +69,15 @@ class BodyTextBinding(
     }
 
     override fun toRichText(): RichText = body.toRichText()
+
+    override fun applyExternalBody(body: RichText) {
+        val oldText = this.body.editable.toString()
+        val oldSel = this.body.selection.toSel()
+        val remapped = remapSelection(oldText, body.text, oldSel)
+        this.body.reset(body, TextSelection(remapped.start, remapped.end))
+        lastLength = this.body.length
+        lastSelection = this.body.selection
+    }
 
     private fun TextSelection.toSel() = TextSel(start, end)
 }

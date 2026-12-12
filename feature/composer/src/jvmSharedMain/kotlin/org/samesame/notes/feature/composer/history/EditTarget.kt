@@ -34,6 +34,15 @@ interface BodyTextTarget {
 
     /** Current body as RichText (called by the autosaver only when the body is dirty). */
     fun toRichText(): RichText
+
+    /**
+     * Replaces the entire body from an external source (live sync) without recording a local edit
+     * or undo step, preserving/remapping the current selection where possible.
+     */
+    fun applyExternalBody(body: RichText) {
+        val cur = toRichText()
+        replaceSlice(0, cur.length, body, TextSel(body.length.coerceAtMost(cur.length)))
+    }
 }
 
 /** What a command can touch. Implemented by `EditorSession`; commands never see anything else. */

@@ -121,6 +121,7 @@ internal abstract class SyncModule {
             gateway: NoteSyncGateway,
             clock: HlcClock,
             lock: LockRepository,
+            textCrdtFactory: TextCrdtFactory,
         ): GatewayLocalNoteStore = GatewayLocalNoteStore(
             gateway = gateway,
             clock = clock,
@@ -131,6 +132,7 @@ internal abstract class SyncModule {
                 else context.getString(R.string.sync_android_conflict_copy_title, title)
             },
             lock = lock,
+            textCrdtFactory = textCrdtFactory,
         )
 
         @Provides @Singleton

@@ -1169,10 +1169,19 @@ internal fun ComposerEditor(
     val pdfFailed = stringResource(R.string.feature_composer_pdf_failed)
     val cameraFailed = stringResource(R.string.feature_composer_camera_failed)
     val copyPagesTooLarge = stringResource(R.string.feature_composer_copy_pages_too_large)
+    val updatedFromAnotherDevice = stringResource(R.string.feature_composer_updated_from_another_device)
     LaunchedEffect(session) {
         session.saveErrors.collect { e ->
             // A locked note that could not be sealed keeps its plaintext working copy; retrying silently is not enough.
             snackbar.showSnackbar(if (e is org.samesame.notes.core.document.LockedNoteSaveException) lockedSaveFailed else saveFailed)
+        }
+    }
+    LaunchedEffect(session) {
+        session.remoteUpdates.collectLatest {
+            snackbar.showSnackbar(
+                message = updatedFromAnotherDevice,
+                duration = androidx.compose.material3.SnackbarDuration.Short,
+            )
         }
     }
 

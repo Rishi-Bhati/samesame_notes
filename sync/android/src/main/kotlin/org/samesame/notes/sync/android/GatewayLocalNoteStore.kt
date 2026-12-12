@@ -10,7 +10,10 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.samesame.notes.core.data.repository.LockRepository
 import org.samesame.notes.core.data.sync.NoteSyncGateway
+import org.samesame.notes.core.data.sync.OpenNoteApplyResult
+import org.samesame.notes.core.data.sync.OpenNoteLiveBridge
 import org.samesame.notes.core.data.sync.SyncNoteMeta
+import org.samesame.notes.core.ink.page.PageContent
 import org.samesame.notes.core.model.document.NoteDocument
 import org.samesame.notes.core.model.document.NoteJson
 import org.samesame.notes.core.model.richtext.RichText
@@ -24,6 +27,7 @@ import org.samesame.notes.sync.records.RecordsJson
 import org.samesame.notes.sync.core.crypto.Encoding
 import org.samesame.notes.sync.records.fromDocument
 import org.samesame.notes.sync.records.toDocument
+import org.samesame.notes.sync.textcrdt.TextCrdtFactory
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -49,6 +53,9 @@ class GatewayLocalNoteStore(
     private val conflictTitle: (String) -> String,
     /** Adopts the lock-vault config carried by synced catalog entries (LOCK-SYNC); null in tests. */
     private val lock: LockRepository? = null,
+    /** Text CRDT factory for merging unsaved local edits with incoming remote text records. */
+    private val textCrdtFactory: TextCrdtFactory? = null,
+    private val nowMs: () -> Long = System::currentTimeMillis,
 ) : LocalNoteStore {
 
     @Serializable
@@ -265,26 +272,58 @@ class GatewayLocalNoteStore(
     }
 
     /**
-     * Writes the pending remote records of [noteId] into the note (unless an editor has it open or blobs are missing)
-     * and creates its conflict copies. Returns true when nothing is left waiting for this note.
+     * Writes the pending remote records of [noteId] into the note (or merges/reloads them in place when an open
+     * editor registered an [OpenNoteLiveBridge]) and creates any conflict copies. Defers when blobs are missing,
+     * when a locked note is open, or when an open editor has no live bridge. Returns true when nothing is left
+     * waiting for this note.
      */
     suspend fun applyPending(noteId: String): Boolean = mutex.withLock {
-        if (gateway.isOpenInEditor(noteId)) return@withLock false
+        val isOpen = gateway.isOpenInEditor(noteId)
+        val bridge = if (isOpen) gateway.liveBridge(noteId) else null
+        if (isOpen && bridge == null) return@withLock false
         var state = readState(noteId)
         val pending = state.pending
         if (pending != null) {
             val blobs = reservedBlobs(pending)
             if (blobs.values.any { blobFile(it)?.isFile != true }) return@withLock false
-            // Edits made here since the remote records arrived keep their newer clocks and win per field.
-            val local = readLocalLocked(noteId, state)
-            state = readState(noteId)
-            val merged = local?.mergeIncoming(pending) ?: pending
-            writeRecordsLocked(noteId, merged, reservedBlobs(merged))
-            state = state.copy(records = merged, pending = null, blobs = state.blobs + reservedBlobs(merged))
-            writeState(noteId, state)
-            // Read back so the base matches exactly what the bundle now holds (no echo push).
-            readLocalLocked(noteId, state)
-            state = readState(noteId)
+            if (isOpen && (blobs.containsKey(LOCKED_KEY) || gateway.meta(noteId)?.locked == true)) {
+                return@withLock false
+            }
+            if (bridge != null) {
+                val applied = applyPendingToOpenEditorLocked(noteId, state, pending, bridge)
+                if (!applied) return@withLock false
+                state = readState(noteId)
+            } else {
+                // Edits made here since the remote records arrived merge via CRDT/records so neither side is lost.
+                val base = state.records
+                val local = readLocalLocked(noteId, state)
+                state = readState(noteId)
+                val result = if (local != null) {
+                    LiveRecordMerge.merge(
+                        noteId = noteId,
+                        base = base,
+                        local = local,
+                        remote = pending,
+                        textCrdtFactory = textCrdtFactory,
+                        clock = clock,
+                        nowMs = nowMs(),
+                    )
+                } else {
+                    LiveMergeResult(pending, emptyList())
+                }
+                val merged = result.merged
+                writeRecordsLocked(noteId, merged, reservedBlobs(merged))
+                state = state.copy(
+                    records = merged,
+                    pending = null,
+                    blobs = state.blobs + reservedBlobs(merged),
+                    conflicts = state.conflicts + result.conflicts,
+                )
+                writeState(noteId, state)
+                // Read back so the base matches exactly what the bundle now holds (no echo push).
+                readLocalLocked(noteId, state)
+                state = readState(noteId)
+            }
         }
         if (state.conflicts.isNotEmpty()) {
             val current = state.records
@@ -298,6 +337,122 @@ class GatewayLocalNoteStore(
             writeState(noteId, readState(noteId).copy(conflicts = emptyList()))
         }
         true
+    }
+
+    private suspend fun applyPendingToOpenEditorLocked(
+        noteId: String,
+        initialState: NoteState,
+        pending: NoteRecords,
+        bridge: OpenNoteLiveBridge,
+    ): Boolean {
+        val base = initialState.records
+        for (attempt in 0 until MAX_LIVE_APPLY_RETRIES) {
+            val snapshot = bridge.captureSnapshot()
+            if (!snapshot.isDirty) {
+                val local = readLocalLocked(noteId, initialState)
+                val stateAfterRead = readState(noteId)
+                val result = if (local != null) {
+                    LiveRecordMerge.merge(
+                        noteId = noteId,
+                        base = base,
+                        local = local,
+                        remote = pending,
+                        textCrdtFactory = textCrdtFactory,
+                        clock = clock,
+                        nowMs = nowMs(),
+                    )
+                } else {
+                    LiveMergeResult(pending, emptyList())
+                }
+                val merged = result.merged
+                val mergedBlobs = reservedBlobs(merged)
+                writeRecordsLocked(noteId, merged, mergedBlobs)
+                val (rebuiltDoc, rebuiltPages) = rebuiltForEditor(noteId, merged, preferCatalogTitle = true)
+                when (bridge.applyMerged(snapshot.editRevision, rebuiltDoc, rebuiltPages, markDirty = false)) {
+                    OpenNoteApplyResult.Applied, OpenNoteApplyResult.NotOpen -> {
+                        val updatedState = stateAfterRead.copy(
+                            records = merged,
+                            pending = null,
+                            blobs = stateAfterRead.blobs + mergedBlobs,
+                            conflicts = stateAfterRead.conflicts + result.conflicts,
+                        )
+                        writeState(noteId, updatedState)
+                        readLocalLocked(noteId, updatedState)
+                        return true
+                    }
+                    OpenNoteApplyResult.StaleRevision -> continue
+                }
+            } else {
+                val diskContent = gateway.readContent(noteId)
+                val diskPagesById = diskContent?.pages?.associateBy { it.pageId }.orEmpty()
+                val livePages = snapshot.document.pages.map { spec ->
+                    snapshot.loadedPages[spec.id] ?: diskPagesById[spec.id] ?: PageContent(spec.id, emptyList(), 0L)
+                }
+                val liveExtras = diskContent?.extras.orEmpty()
+                val builtLocal = NoteRecords.fromDocument(
+                    snapshot.document,
+                    livePages,
+                    base?.withoutReserved(),
+                    clock,
+                    liveExtras,
+                )
+                val localRecords = withReserved(
+                    builtLocal,
+                    initialState.blobs.filterKeys { it.startsWith(MEDIA_PREFIX) },
+                    base,
+                )
+                val result = LiveRecordMerge.merge(
+                    noteId = noteId,
+                    base = base,
+                    local = localRecords,
+                    remote = pending,
+                    textCrdtFactory = textCrdtFactory,
+                    clock = clock,
+                    nowMs = nowMs(),
+                )
+                val merged = result.merged
+                val mergedBlobs = reservedBlobs(merged)
+                val mediaBytes = mergedBlobs.filterKeys { it.startsWith(MEDIA_PREFIX) }
+                    .mapKeys { it.key.removePrefix(MEDIA_PREFIX) }
+                    .mapNotNull { (path, blobId) -> blobFile(blobId)?.takeIf { it.isFile }?.let { path to it.readBytes() } }
+                    .toMap()
+                if (mediaBytes.isNotEmpty()) gateway.writeMedia(noteId, mediaBytes)
+
+                val (rebuiltDoc, rebuiltPages) = rebuiltForEditor(noteId, merged, preferCatalogTitle = false)
+                when (bridge.applyMerged(snapshot.editRevision, rebuiltDoc, rebuiltPages, markDirty = true)) {
+                    OpenNoteApplyResult.Applied -> {
+                        val updatedState = initialState.copy(
+                            records = merged,
+                            pending = null,
+                            blobs = initialState.blobs + mergedBlobs,
+                            conflicts = initialState.conflicts + result.conflicts,
+                        )
+                        writeState(noteId, updatedState)
+                        return true
+                    }
+                    OpenNoteApplyResult.StaleRevision -> continue
+                    OpenNoteApplyResult.NotOpen -> return false
+                }
+            }
+        }
+        // Exhausted retries against active typing: ask the coordinator's debounced collector to retry shortly.
+        _pendingChanged.tryEmit(noteId)
+        return false
+    }
+
+    private fun rebuiltForEditor(
+        noteId: String,
+        merged: NoteRecords,
+        preferCatalogTitle: Boolean,
+    ): Pair<NoteDocument, List<PageContent>> {
+        val rebuilt = merged.withoutReserved().toDocument()
+        val catalogTitle = catalogMap()[noteId]?.title
+        val title = if (preferCatalogTitle) {
+            catalogTitle ?: rebuilt.document.title
+        } else {
+            rebuilt.document.title.ifEmpty { catalogTitle.orEmpty() }
+        }
+        return rebuilt.document.copy(title = title) to rebuilt.pages
     }
 
     /** Deletes downloaded blobs no pending note needs any more. */
@@ -362,6 +517,7 @@ class GatewayLocalNoteStore(
         const val LOCKED_KEY = "ss.locked"
         const val MEDIA_PREFIX = "ss.media:"
         private const val RESERVED = "ss."
+        private const val MAX_LIVE_APPLY_RETRIES = 3
 
         private fun encodeOpaque(blobId: String): String = Base64.getEncoder().encodeToString(blobId.encodeToByteArray())
 
