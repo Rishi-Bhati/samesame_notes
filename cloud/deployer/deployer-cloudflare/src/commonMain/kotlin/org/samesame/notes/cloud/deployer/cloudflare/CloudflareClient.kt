@@ -42,9 +42,18 @@ internal class CloudflareClient(
     fun putMultipart(path: String, multipart: Multipart): CfResponse =
         send("PUT", path, multipart.bytes, "multipart/form-data; boundary=${multipart.boundary}")
 
-    private fun send(method: String, path: String, body: ByteArray?, contentType: String?): CfResponse {
+    fun postMultipartWithToken(path: String, multipart: Multipart, bearerToken: String): CfResponse =
+        send("POST", path, multipart.bytes, "multipart/form-data; boundary=${multipart.boundary}", bearerToken)
+
+    private fun send(
+        method: String,
+        path: String,
+        body: ByteArray?,
+        contentType: String?,
+        bearerToken: String = token,
+    ): CfResponse {
         val headers = buildMap {
-            put("Authorization", "Bearer $token")
+            put("Authorization", "Bearer $bearerToken")
             put("User-Agent", USER_AGENT)
             put("Accept", "application/json")
             if (contentType != null) put("Content-Type", contentType)
@@ -136,3 +145,39 @@ internal fun JsonElement?.obj(): JsonObject? = this as? JsonObject
 internal fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
 
 internal fun JsonElement?.objects(): List<JsonObject> = (this as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+
+private val BASE64_TABLE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".encodeToByteArray()
+
+/** Standard RFC 4648 base64 encoding as ASCII bytes (pure Kotlin, commonMain). */
+internal fun encodeBase64Bytes(input: ByteArray): ByteArray {
+    if (input.isEmpty()) return ByteArray(0)
+    val out = ByteArray(((input.size + 2) / 3) * 4)
+    var i = 0
+    var o = 0
+    while (i + 3 <= input.size) {
+        val v = ((input[i].toInt() and 0xFF) shl 16) or
+            ((input[i + 1].toInt() and 0xFF) shl 8) or
+            (input[i + 2].toInt() and 0xFF)
+        out[o] = BASE64_TABLE[(v ushr 18) and 0x3F]
+        out[o + 1] = BASE64_TABLE[(v ushr 12) and 0x3F]
+        out[o + 2] = BASE64_TABLE[(v ushr 6) and 0x3F]
+        out[o + 3] = BASE64_TABLE[v and 0x3F]
+        i += 3
+        o += 4
+    }
+    val rem = input.size - i
+    if (rem == 1) {
+        val v = (input[i].toInt() and 0xFF) shl 16
+        out[o] = BASE64_TABLE[(v ushr 18) and 0x3F]
+        out[o + 1] = BASE64_TABLE[(v ushr 12) and 0x3F]
+        out[o + 2] = '='.code.toByte()
+        out[o + 3] = '='.code.toByte()
+    } else if (rem == 2) {
+        val v = ((input[i].toInt() and 0xFF) shl 16) or ((input[i + 1].toInt() and 0xFF) shl 8)
+        out[o] = BASE64_TABLE[(v ushr 18) and 0x3F]
+        out[o + 1] = BASE64_TABLE[(v ushr 12) and 0x3F]
+        out[o + 2] = BASE64_TABLE[(v ushr 6) and 0x3F]
+        out[o + 3] = '='.code.toByte()
+    }
+    return out
+}

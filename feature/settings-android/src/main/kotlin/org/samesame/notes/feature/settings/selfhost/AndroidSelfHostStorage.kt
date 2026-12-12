@@ -193,7 +193,7 @@ class AndroidCloudOwnerPairer(
     }
 }
 
-/** Reads the bundled SameSame Cloud Worker (`cloud-deployer/bundle.json` + `worker.mjs`) from Android assets. */
+/** Reads the bundled SameSame Cloud Worker (`cloud-deployer/bundle.json`, `worker.mjs`, and `web/`) from Android assets. */
 class AndroidWorkerBundleProvider(
     private val context: Context,
 ) : WorkerBundleProvider {
@@ -201,6 +201,8 @@ class AndroidWorkerBundleProvider(
         val assets = context.assets
         val manifestJson = assets.open("cloud-deployer/bundle.json").bufferedReader().use { it.readText() }
         val moduleBytes = assets.open("cloud-deployer/worker.mjs").use { it.readBytes() }
-        return BundleParser.parse(manifestJson, moduleBytes)
+        return BundleParser.parse(manifestJson, moduleBytes) { relPath ->
+            assets.open("cloud-deployer/$relPath").use { it.readBytes() }
+        }
     }
 }

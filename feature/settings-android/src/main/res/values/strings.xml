@@ -317,6 +317,10 @@
     <string name="feature_settings_sync_use_own_cloud">Use my own free cloud</string>
     <string name="feature_settings_sync_use_own_cloud_summary">Keep your notes in your own Cloudflare account. About 5 minutes, no card.</string>
     <string name="feature_settings_sync_your_cloud_section">Your cloud</string>
+    <string name="feature_settings_sync_your_web_app">Your web app</string>
+    <string name="feature_settings_sync_web_app_copy">Copy</string>
+    <string name="feature_settings_sync_web_app_open">Open</string>
+    <string name="feature_settings_sync_web_app_copied_toast">Web app link copied</string>
     <string name="feature_settings_sync_update_cloud">Update my cloud</string>
     <string name="feature_settings_sync_checking_update">Checking for updates…</string>
     <string name="feature_settings_sync_update_available_summary">Update available (server %1$s)</string>

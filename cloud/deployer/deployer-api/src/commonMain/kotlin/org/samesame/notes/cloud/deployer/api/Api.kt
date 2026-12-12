@@ -66,6 +66,21 @@ fun interface Sleeper {
     fun sleep(millis: Long)
 }
 
+/** One static web app file uploaded to Cloudflare Workers Static Assets alongside the Worker script. */
+class StaticAsset(
+    /** Leading-slash URL path, for example `/index.html` or `/icons/icon-192.png`. */
+    val path: String,
+    /** 32-char lowercase hex hash for Cloudflare's `assets-upload-session` manifest. */
+    val hash: String,
+    /** Raw file size in bytes. */
+    val size: Int,
+    /** MIME Content-Type sent to Cloudflare when uploading this asset. */
+    val contentType: String,
+    private val bytesProvider: () -> ByteArray,
+) {
+    fun readBytes(): ByteArray = bytesProvider()
+}
+
 /** The server code that gets uploaded: shipped as an app asset (built from `cloud/worker` by esbuild). */
 class WorkerBundle(
     /** Module file name sent to Cloudflare, for example `worker.mjs`. */
@@ -86,6 +101,8 @@ class WorkerBundle(
      * did not change. Null for bundles built before it existed.
      */
     val build: String? = null,
+    /** Static web app files served by the Worker via Cloudflare Workers Static Assets (`ASSETS` binding). */
+    val assets: List<StaticAsset> = emptyList(),
 ) {
     init {
         require(migrations.map { it.tag }.toSet().size == migrations.size) { "duplicate migration tag" }

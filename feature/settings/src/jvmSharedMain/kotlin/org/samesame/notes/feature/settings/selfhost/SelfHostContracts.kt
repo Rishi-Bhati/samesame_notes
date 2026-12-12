@@ -15,6 +15,13 @@ interface CloudTokenStore {
     fun hasToken(): Boolean = !loadToken().isNullOrBlank()
 }
 
+/** Canonical web app URL served by a self-hosted cloud Worker (always ends with `/`). */
+fun formatWebAppUrl(cloudUrl: String): String {
+    val trimmed = cloudUrl.trim().trimEnd('/')
+    if (trimmed.isEmpty()) return ""
+    return "$trimmed/"
+}
+
 @Serializable
 data class DeployedCloudInfo(
     val url: String,
@@ -37,6 +44,9 @@ data class DeployedCloudInfo(
 ) {
     /** The cloud already has an owner vault as far as this device knows, so the setup code no longer works. */
     val cloudHasOwner: Boolean get() = pairedAsOwner || ownerClaimed
+
+    /** Browser URL where this self-hosted Worker serves the SameSame web app. */
+    val webAppUrl: String get() = formatWebAppUrl(url)
 }
 
 /** Persists metadata about the user's deployed self-hosted cloud (non-secret). */

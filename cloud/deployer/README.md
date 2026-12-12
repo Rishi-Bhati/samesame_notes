@@ -10,7 +10,7 @@ so it can be developed and tested without the Android build.
 | `deployer-cloudflare` | The Cloudflare implementation: account, workers.dev name, multipart Worker upload with Durable Object migrations and the setup-code secret, custom domain, health check. |
 | `deployer-fake` | An in-memory Cloudflare API used by the tests, `--dry-run` and `--fake`. Never contacts Cloudflare. |
 | `deployer-jvm` | JDK HTTP client, a socket server for the fake, and the `samesame-deploy` command line. |
-| `bundle/` | The built Worker (`worker.mjs` + `bundle.json`), committed so the app can ship it as an asset. Rebuild with `node tools/bundle.mjs` after **any** `cloud/worker` change (the build fails until you do, see below). |
+| `bundle/` | The built Worker (`worker.mjs` + `bundle.json`), committed so the app can ship it as an asset. Rebuild with `node tools/bundle.mjs` after **any** `cloud/worker` change (the build fails until you do, see below). The web app it also serves is **not** committed: the Android build adds it (see below). |
 
 ## Run it
 
@@ -45,10 +45,19 @@ node cloud/deployer/tools/bundle.mjs --check [--full]
 - `bundle.json` lists every file esbuild read plus `wrangler.jsonc` and `bundle.mjs` (`sources`), their SHA-256
   (`sourceHash`), the SHA-256 of `worker.mjs` (`moduleSha256`) and the esbuild version.
 - **Android CI**: `:feature:settings-android:verifyCloudWorkerBundle` recomputes both hashes in Kotlin and runs
-  before `copyCloudWorkerBundle` (wired into `preBuild`), so `testDebugUnitTest`, `assembleDebug`, `lint` and
+  before `assembleCloudWorkerBundle` (wired into `preBuild`), so `testDebugUnitTest`, `assembleDebug`, `lint` and
   `assembleRelease` all fail on a stale bundle.
+- **Web app (build output, never committed)**: `assembleCloudWorkerBundle` depends on
+  `:web:app:wasmJsBrowserDistribution` and runs `node tools/bundle.mjs --assets-only --out <build dir> --web-dist <dist>`
+  (node only, no esbuild): it copies the committed `worker.mjs`, adds the stripped web app (no `*.map`, no
+  `*.LICENSE.txt`, every file under Cloudflare's 25 MiB limit) as `web/`, and writes a `bundle.json` with `assets`
+  and a `build` that folds in the assets hash. The task re-checks every asset in Kotlin and the result is packaged
+  into the APK under `assets/cloud-deployer/`. For the CLI, build the same thing with
+  `node cloud/deployer/tools/bundle.mjs --out DIR --web-dist web/app/build/dist/wasmJs/productionExecutable` and pass
+  `--bundle DIR`. `bundle.mjs` refuses to write web assets into `cloud/deployer/bundle/`, and `--check` fails if the
+  committed `bundle.json` lists any.
 - **Cloud checks**: `npm test` in `cloud/` runs `bundle.mjs --check --full` before vitest.
-- `build` (first 12 hex of `sourceHash`) is uploaded as the `CLOUD_BUILD` var and reported by `GET /api/health` as
+- `build` (first 12 hex of `sourceHash`; with web assets, of SHA-256 of `sourceHash:assetsHash`) is uploaded as the `CLOUD_BUILD` var and reported by `GET /api/health` as
   `build`. The app's "Update my cloud" compares version **and** build (`WorkerBundle.differsFrom`), so an older cloud
   with the same version string (or no build at all) is offered the update.
 

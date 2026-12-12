@@ -1,8 +1,10 @@
 package org.samesame.notes.cloud.deployer.cloudflare
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -19,6 +21,7 @@ import org.samesame.notes.cloud.deployer.api.DeployStep
 import org.samesame.notes.cloud.deployer.api.HttpTransport
 import org.samesame.notes.cloud.deployer.api.InspectResult
 import org.samesame.notes.cloud.deployer.api.Sleeper
+import org.samesame.notes.cloud.deployer.api.StaticAsset
 import org.samesame.notes.cloud.deployer.api.WorkerBundle
 import org.samesame.notes.cloud.deployer.api.ZoneRef
 import org.samesame.notes.cloud.deployer.api.ZonesResult
@@ -134,8 +137,14 @@ class CloudflareDeployer(
             val newSetupCode = if (existing.hasSetupCode) null else random.newSetupCode()
             val newTokenSecret = if (existing.hasTokenSecret) null else random.newTokenSecret()
 
+            val assetsCompletionJwt = if (request.bundle.assets.isNotEmpty()) {
+                uploadAssets(cf, account.id, request.workerName, request.bundle.assets, progress)
+            } else {
+                null
+            }
+
             progress.onStep(DeployStep.Upload, request.bundle.version)
-            upload(cf, account.id, request, existing, newSetupCode, newTokenSecret)
+            upload(cf, account.id, request, existing, newSetupCode, newTokenSecret, assetsCompletionJwt)
 
             progress.onStep(DeployStep.TurnOnAddress, "")
             val url = when (val address = request.address) {
@@ -293,6 +302,68 @@ class CloudflareDeployer(
         )
     }
 
+    private fun uploadAssets(
+        cf: CloudflareClient,
+        account: String,
+        worker: String,
+        assets: List<StaticAsset>,
+        progress: DeployProgress,
+    ): String {
+        progress.onStep(DeployStep.Upload, "Preparing web app")
+        val manifestBody = buildJsonObject {
+            putJsonObject("manifest") {
+                for (asset in assets) {
+                    putJsonObject(asset.path) {
+                        put("hash", asset.hash)
+                        put("size", asset.size)
+                    }
+                }
+            }
+        }
+        val session = cf.postJson("/accounts/$account/workers/scripts/$worker/assets-upload-session", manifestBody)
+        if (!session.success) {
+            if (looksLikeAccountBlock(session)) throw Stop(DeployError.AccountBlocked(session.firstCode, session.firstMessage))
+            if (session.status == 403 || session.status == 401) throw errorFor(session, "Workers Scripts: Edit", DeployStep.Upload)
+            throw Stop(DeployError.UploadRejected(session.firstCode, session.firstMessage))
+        }
+        val resultObj = session.result.obj()
+            ?: throw Stop(DeployError.Unexpected(session.status, "Cloudflare returned an empty assets-upload-session result"))
+        val uploadJwt = resultObj.str("jwt")?.takeIf { it.isNotBlank() }
+            ?: throw Stop(DeployError.Unexpected(session.status, "Cloudflare did not return an asset upload token"))
+        val buckets = (resultObj["buckets"] as? JsonArray).orEmpty().map { bucket ->
+            (bucket as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+        }.filter { it.isNotEmpty() }
+
+        // When Cloudflare already has every file hash from an earlier deploy, buckets is empty and jwt is the completion token.
+        if (buckets.isEmpty()) return uploadJwt
+
+        val byHash = assets.associateBy { it.hash }
+        var completionJwt: String? = null
+        buckets.forEachIndexed { idx, hashes ->
+            progress.onStep(DeployStep.Upload, "Uploading web app (${idx + 1}/${buckets.size})")
+            // Base64 output uses only A-Za-z0-9+/=, so a boundary starting with "----" can never collide with content.
+            val builder = MultipartBuilder("----SameSameAssets${idx.toString().padStart(4, '0')}")
+            for (hash in hashes) {
+                val asset = byHash[hash]
+                    ?: throw Stop(DeployError.Unexpected(500, "Cloudflare requested unknown asset hash $hash"))
+                builder.part(hash, asset.contentType, encodeBase64Bytes(asset.readBytes()), filename = hash)
+            }
+            val r = cf.postMultipartWithToken(
+                "/accounts/$account/workers/assets/upload?base64=true",
+                builder.build(),
+                uploadJwt,
+            )
+            if (!r.success) {
+                if (looksLikeAccountBlock(r)) throw Stop(DeployError.AccountBlocked(r.firstCode, r.firstMessage))
+                if (r.status == 403 || r.status == 401) throw errorFor(r, "Workers Scripts: Edit", DeployStep.Upload)
+                throw Stop(DeployError.UploadRejected(r.firstCode, r.firstMessage))
+            }
+            r.result.obj()?.str("jwt")?.takeIf { it.isNotBlank() }?.let { completionJwt = it }
+        }
+        return completionJwt
+            ?: throw Stop(DeployError.Unexpected(200, "Cloudflare did not return an asset completion token"))
+    }
+
     private fun upload(
         cf: CloudflareClient,
         account: String,
@@ -300,10 +371,11 @@ class CloudflareDeployer(
         existing: Existing,
         newSetupCode: String?,
         newTokenSecret: String?,
+        assetsCompletionJwt: String? = null,
     ) {
         val bundle = request.bundle
         val boundary = pickBoundary(bundle)
-        val metadata = buildMetadata(bundle, existing, newSetupCode, newTokenSecret)
+        val metadata = buildMetadata(bundle, existing, newSetupCode, newTokenSecret, assetsCompletionJwt)
         val body = MultipartBuilder(boundary)
             .part("metadata", "application/json", metadata.toString().encodeToByteArray())
             .part(bundle.moduleName, "application/javascript+module", bundle.moduleBytes, filename = bundle.moduleName)
@@ -323,6 +395,7 @@ class CloudflareDeployer(
         existing: Existing,
         newSetupCode: String?,
         newTokenSecret: String? = null,
+        assetsCompletionJwt: String? = null,
     ): JsonObject = buildJsonObject {
         put("main_module", bundle.moduleName)
         put("compatibility_date", bundle.compatibilityDate)
@@ -331,6 +404,10 @@ class CloudflareDeployer(
                 put("type", "durable_object_namespace")
                 put("name", d.bindingName)
                 put("class_name", d.className)
+            })
+            if (assetsCompletionJwt != null) add(buildJsonObject {
+                put("type", "assets")
+                put("name", ASSETS_BINDING)
             })
             add(buildJsonObject {
                 put("type", "plain_text")
@@ -370,6 +447,16 @@ class CloudflareDeployer(
                 put("name", TOKEN_SECRET_BINDING)
                 put("text", newTokenSecret)
             })
+        }
+        if (assetsCompletionJwt != null) {
+            putJsonObject("assets") {
+                put("jwt", assetsCompletionJwt)
+                putJsonObject("config") {
+                    put("html_handling", "auto-trailing-slash")
+                    put("not_found_handling", "single-page-application")
+                    put("run_worker_first", true)
+                }
+            }
         }
         // Without this an update would wipe existing secrets (uploads replace bindings). Always sent for a Worker that
         // already exists: its secrets are never dropped, whatever we think it has.
@@ -460,6 +547,7 @@ class CloudflareDeployer(
     companion object {
         const val SETUP_CODE_BINDING = "SETUP_CODE"
         const val TOKEN_SECRET_BINDING = "TOKEN_SECRET"
+        const val ASSETS_BINDING = "ASSETS"
         const val SERVER_VERSION_BINDING = "SERVER_VERSION"
         const val MIN_CLIENT_VERSION_BINDING = "MIN_CLIENT_VERSION"
         const val VERSION_BINDING = "CLOUD_VERSION"

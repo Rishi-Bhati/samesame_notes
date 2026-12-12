@@ -5,6 +5,8 @@ export interface Env {
   NOTE_ROOM_DO: DurableObjectNamespace;
   HOSTED_REGISTRY_DO?: DurableObjectNamespace;
   BLOBS_R2?: R2Bucket;
+  /** Cloudflare Workers Static Assets binding serving the Compose Web PWA. */
+  ASSETS?: Fetcher;
   MODE?: string;
   SETUP_CODE?: string;
   TOKEN_SECRET?: string;

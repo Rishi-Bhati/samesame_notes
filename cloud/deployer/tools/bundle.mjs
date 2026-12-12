@@ -2,33 +2,53 @@
 /**
  * Builds the Worker bundle that the deployer uploads: `cloud/deployer/bundle/worker.mjs` (one ES module, no imports)
  * and `cloud/deployer/bundle/bundle.json` (the facts the deployer needs, taken from `cloud/worker/wrangler.jsonc` so
- * there is one source of truth).
+ * there is one source of truth). Only these two files are committed.
  *
- *   node cloud/deployer/tools/bundle.mjs           rebuild worker.mjs + bundle.json
- *   node cloud/deployer/tools/bundle.mjs --check   fail (exit 1) when the committed bundle is stale; needs no esbuild
- *   node cloud/deployer/tools/bundle.mjs --check --full   also rebuild into a temp folder and compare byte for byte
- *   node cloud/deployer/tools/bundle.mjs --out DIR  build into DIR instead (used by the fresh-build test)
+ * The web app (the stripped Compose Web PWA, ~20 MB of wasm/js) is a build output, never committed: it is added into
+ * a separate output folder with `--web-dist`, next to a copy of worker.mjs, and `bundle.json` there gains `assets`.
+ * The Android build does this through feature/settings-android `assembleCloudWorkerBundle` (after
+ * `:web:app:wasmJsBrowserDistribution`) and packages the result into the APK.
+ *
+ *   node cloud/deployer/tools/bundle.mjs                      rebuild the committed worker.mjs + bundle.json (no web)
+ *   node cloud/deployer/tools/bundle.mjs --check              fail (exit 1) when the committed bundle is stale; needs no esbuild
+ *   node cloud/deployer/tools/bundle.mjs --check --full       also rebuild into a temp folder and compare byte for byte
+ *   node cloud/deployer/tools/bundle.mjs --out DIR            build into DIR instead (used by the fresh-build test)
+ *   node cloud/deployer/tools/bundle.mjs --out DIR --web-dist WEB
+ *                                                             full build into DIR plus the web assets from WEB
+ *   node cloud/deployer/tools/bundle.mjs --assets-only --out DIR --web-dist WEB
+ *                                                             no esbuild: copy the committed worker into DIR, add WEB
  *
  * esbuild is found, in order, from: $ESBUILD, `cloud/node_modules/.bin/esbuild` (the version pinned by
  * cloud/package-lock.json through wrangler; use this one so the output is reproducible), other local
  * `node_modules/.bin/esbuild`, the PATH, and the copy that comes with a cached npx wrangler. Nothing is downloaded.
  *
- * The output is committed so the deployer CLI and the apps can ship it as an asset; re-run this script whenever
- * `cloud/worker` changes. `bundle.json` deliberately carries no name and no secrets: the account's own worker name
- * and the one-time SETUP_CODE are chosen by whoever deploys.
+ * worker.mjs + bundle.json are committed so the deployer CLI and the apps can ship them; re-run this script whenever
+ * `cloud/worker` changes. `bundle.json` deliberately carries no name and no secrets: the account's own
+ * worker name and the one-time SETUP_CODE are chosen by whoever deploys.
  *
- * Staleness guard: `bundle.json` records every source file esbuild read (`sources`), their SHA-256 (`sourceHash`)
- * and the output's SHA-256 (`moduleSha256`). `--check`, the Android build (feature/settings-android task
- * `verifyCloudWorkerBundle`, run before every assemble/test/lint) and the cloud vitest suite recompute these and fail
- * when a worker source changed without a rebuild. `build` (first 12 hex of `sourceHash`) is uploaded as the
- * CLOUD_BUILD var, reported by GET /api/health, and is how the app spots an older self-hosted cloud even when the
- * version string did not change.
+ * Staleness guard: `bundle.json` records every source file esbuild read (`sources`), their SHA-256 (`sourceHash`),
+ * the output's SHA-256 (`moduleSha256`), and (in a build with `--web-dist`) every web asset's path, size, Cloudflare
+ * 32-hex hash, and SHA-256. `--check`, the Android build (feature/settings-android task `verifyCloudWorkerBundle`, run
+ * before every assemble/test/lint) and the cloud vitest suite recompute these and fail when a worker source changed
+ * without a rebuild. `build` (first 12 hex of the combined worker + asset fingerprint) is uploaded as the CLOUD_BUILD
+ * var, reported by GET /api/health, and is how the app spots an older self-hosted cloud even when the version string
+ * did not change.
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -39,12 +59,134 @@ const workerRoot = join(repoRoot, "cloud/worker");
 const committedDir = join(deployerRoot, "bundle");
 const args = process.argv.slice(2);
 const checkOnly = args.includes("--check");
+const assetsOnly = args.includes("--assets-only");
 const outIndex = args.indexOf("--out");
 const outDir = outIndex >= 0 ? resolve(args[outIndex + 1]) : committedDir;
+const webDistIndex = args.indexOf("--web-dist");
+const webDistArg = webDistIndex >= 0 ? resolve(args[webDistIndex + 1]) : process.env.WEB_DIST ? resolve(process.env.WEB_DIST) : null;
 
 const workerEntry = join(workerRoot, "src/index.ts");
 const wranglerFile = join(workerRoot, "wrangler.jsonc");
 const indexSource = readFileSync(workerEntry, "utf8");
+
+/** Cloudflare Workers Static Assets per-file limit (free and paid plans). */
+const MAX_STATIC_ASSET_BYTES = 25 * 1024 * 1024;
+const ASSETS_SUBDIR = "web";
+
+const MIME_BY_EXT = {
+  html: "text/html; charset=utf-8",
+  htm: "text/html; charset=utf-8",
+  wasm: "application/wasm",
+  js: "application/javascript; charset=utf-8",
+  mjs: "application/javascript; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  json: "application/json; charset=utf-8",
+  webmanifest: "application/manifest+json; charset=utf-8",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  svg: "image/svg+xml",
+  ico: "image/x-icon",
+  webp: "image/webp",
+  woff2: "font/woff2",
+  woff: "font/woff",
+  ttf: "font/ttf",
+  ssnote: "application/zip",
+  txt: "text/plain; charset=utf-8",
+};
+
+function mimeForFile(relPath) {
+  const ext = extname(relPath).replace(/^\./, "").toLowerCase();
+  return MIME_BY_EXT[ext] ?? "application/octet-stream";
+}
+
+function shouldStripWebAsset(relPath) {
+  return relPath.endsWith(".map") || relPath.endsWith(".LICENSE.txt");
+}
+
+/**
+ * Cloudflare Workers Static Assets Direct Upload manifest hash:
+ * first 32 hex chars of SHA-256(base64(fileBytes) + extWithoutDot).
+ */
+function cloudflareAssetHash(bytes, relPath) {
+  const ext = extname(relPath).replace(/^\./, "");
+  return createHash("sha256")
+    .update(bytes.toString("base64") + ext)
+    .digest("hex")
+    .slice(0, 32);
+}
+
+function walkFilesSorted(rootDir) {
+  const out = [];
+  function walk(dir, prefix) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        walk(full, rel);
+      } else if (entry.isFile()) {
+        out.push(rel);
+      }
+    }
+  }
+  if (existsSync(rootDir)) walk(rootDir, "");
+  return out.sort();
+}
+
+function copyFilteredWebAssets(srcDir, dstDir) {
+  if (!existsSync(srcDir)) throw new Error(`web dist directory does not exist: ${srcDir}`);
+  rmSync(dstDir, { recursive: true, force: true });
+  mkdirSync(dstDir, { recursive: true });
+  let count = 0;
+  for (const rel of walkFilesSorted(srcDir)) {
+    if (shouldStripWebAsset(rel)) continue;
+    const src = join(srcDir, rel);
+    const dst = join(dstDir, rel);
+    mkdirSync(dirname(dst), { recursive: true });
+    copyFileSync(src, dst);
+    count++;
+  }
+  if (count === 0) throw new Error(`no web assets found in ${srcDir}`);
+}
+
+function indexWebAssets(assetsDir) {
+  if (!existsSync(assetsDir)) return null;
+  const relPaths = walkFilesSorted(assetsDir);
+  if (relPaths.length === 0) return null;
+  const files = [];
+  const h = createHash("sha256");
+  for (const rel of relPaths) {
+    if (shouldStripWebAsset(rel)) {
+      throw new Error(`stripped file must not be in ${assetsDir}: ${rel}`);
+    }
+    const full = join(assetsDir, rel);
+    const bytes = readFileSync(full);
+    if (bytes.length > MAX_STATIC_ASSET_BYTES) {
+      throw new Error(
+        `web asset ${rel} is ${bytes.length} bytes, exceeding Cloudflare's ${MAX_STATIC_ASSET_BYTES}-byte per-file limit`,
+      );
+    }
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const hash = cloudflareAssetHash(bytes, rel);
+    const urlPath = `/${rel}`;
+    files.push({
+      path: urlPath,
+      hash,
+      size: bytes.length,
+      sha256,
+      contentType: mimeForFile(rel),
+    });
+    h.update(urlPath, "utf8");
+    h.update("\0");
+    h.update(sha256, "utf8");
+    h.update("\0");
+  }
+  return {
+    directory: ASSETS_SUBDIR,
+    assetsHash: h.digest("hex"),
+    files,
+  };
+}
 
 // ---------------------------------------------------------------- esbuild
 
@@ -179,6 +321,9 @@ if (checkOnly) {
   if (!existsSync(moduleFile) || sha256File(moduleFile) !== manifest.moduleSha256) {
     fail(`${manifest.moduleName} does not match moduleSha256 in bundle.json`);
   }
+  if (manifest.assets) {
+    fail("bundle.json lists web assets; the web app is a build output and must not be committed (rebuild without --web-dist)");
+  }
   if (args.includes("--full")) {
     const tmp = mkdtempSync(join(tmpdir(), "samesame-bundle-"));
     try {
@@ -197,6 +342,52 @@ if (checkOnly) {
     }
   }
   console.log(`cloud/deployer/bundle is up to date (build ${manifest.build}, ${manifest.sources.length} sources)`);
+  process.exit(0);
+}
+
+/** Build fingerprint: worker-only builds use the source hash; with web assets both hashes are folded together. */
+function buildOf(sourceHash, assets) {
+  return assets
+    ? createHash("sha256").update(`${sourceHash}:${assets.assetsHash}`, "utf8").digest("hex").slice(0, 12)
+    : sourceHash.slice(0, 12);
+}
+
+function printAssets(assets) {
+  const totalAssetBytes = assets.files.reduce((acc, f) => acc + f.size, 0);
+  console.log(`web assets  ${assets.files.length} files (${(totalAssetBytes / (1024 * 1024)).toFixed(2)} MB)`);
+}
+
+if (webDistArg && outDir === committedDir) {
+  console.error("--web-dist needs --out DIR: the web app is a build output and is never written into cloud/deployer/bundle/.");
+  process.exit(2);
+}
+
+if (assetsOnly) {
+  // Used by the Android build: needs node only (no esbuild, no npm ci). The worker part is the committed, verified one.
+  if (outIndex < 0 || !webDistArg) {
+    console.error("--assets-only needs --out DIR and --web-dist DIR");
+    process.exit(2);
+  }
+  const committed = JSON.parse(readFileSync(join(committedDir, "bundle.json"), "utf8"));
+  if (committed.assets) {
+    console.error("cloud/deployer/bundle/bundle.json must not list web assets; rebuild it without --web-dist");
+    process.exit(1);
+  }
+  const moduleName = committed.moduleName ?? "worker.mjs";
+  if (sha256File(join(committedDir, moduleName)) !== committed.moduleSha256) {
+    console.error(`cloud/deployer/bundle/${moduleName} does not match moduleSha256; rebuild: node cloud/deployer/tools/bundle.mjs`);
+    process.exit(1);
+  }
+  mkdirSync(outDir, { recursive: true });
+  copyFileSync(join(committedDir, moduleName), join(outDir, moduleName));
+  const outAssets = join(outDir, ASSETS_SUBDIR);
+  copyFilteredWebAssets(webDistArg, outAssets);
+  const assets = indexWebAssets(outAssets);
+  const bundle = { ...committed, build: buildOf(committed.sourceHash, assets), assets };
+  writeFileSync(join(outDir, "bundle.json"), JSON.stringify(bundle, null, 2) + "\n");
+  printAssets(assets);
+  console.log(`bundle.json build ${bundle.build} (worker ${committed.build})`);
+  console.log(`wrote ${outDir}`);
   process.exit(0);
 }
 
@@ -251,7 +442,7 @@ const metaFile = join(outDir, "meta.json");
 const esbuild = findEsbuild();
 const esbuildVersion = execFileSync(esbuild, ["--version"], { encoding: "utf8" }).trim();
 execFileSync(
-  findEsbuild(),
+  esbuild,
   [
     workerEntry,
     "--bundle",
@@ -268,6 +459,11 @@ execFileSync(
   { stdio: "inherit", cwd: workerRoot },
 );
 
+// Web PWA static assets: only into a separate --out folder, from --web-dist (never into the committed bundle).
+const outAssetsDir = join(outDir, ASSETS_SUBDIR);
+if (webDistArg) copyFilteredWebAssets(webDistArg, outAssetsDir);
+const assets = webDistArg ? indexWebAssets(outAssetsDir) : null;
+
 // Every file esbuild read (type-only imports are erased and never reach the output, so they are not listed),
 // plus the two files that shape bundle.json: wrangler.jsonc and this script.
 const meta = JSON.parse(readFileSync(metaFile, "utf8"));
@@ -280,10 +476,11 @@ const sources = [
   ]),
 ].sort();
 const sourceHash = sourceHashOf(sources);
+const build = buildOf(sourceHash, assets);
 
 const bundle = {
   version,
-  build: sourceHash.slice(0, 12),
+  build,
   minClientVersion,
   compatibilityDate,
   moduleName: "worker.mjs",
@@ -293,10 +490,12 @@ const bundle = {
   moduleSha256: sha256File(moduleFile),
   sourceHash,
   sources,
+  ...(assets ? { assets } : {}),
 };
 writeFileSync(join(outDir, "bundle.json"), JSON.stringify(bundle, null, 2) + "\n");
 
 const bytes = statSync(moduleFile).size;
 console.log(`worker.mjs  ${(bytes / 1024).toFixed(1)} KB`);
-console.log(`bundle.json ${JSON.stringify({ ...bundle, sources: `${sources.length} files` })}`);
+if (assets) printAssets(assets);
+console.log(`bundle.json ${JSON.stringify({ ...bundle, sources: `${sources.length} files`, ...(assets ? { assets: `${assets.files.length} files` } : {}) })}`);
 console.log(`wrote ${outDir}`);

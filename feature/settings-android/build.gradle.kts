@@ -1,6 +1,8 @@
 import groovy.json.JsonSlurper
 import java.security.MessageDigest
 import java.util.Properties
+import javax.inject.Inject
+import org.gradle.process.ExecOperations
 
 plugins {
     alias(libs.plugins.samesame.android.feature)
@@ -9,14 +11,20 @@ plugins {
 
 
 val generatedCloudBundleAssetsDir = layout.buildDirectory.dir("generated/cloud-deployer-assets")
+// Output of :web:app:wasmJsBrowserDistribution (lazy: follows a redirected build directory).
+val webAppDistDir = project(":web:app").layout.buildDirectory.dir("dist/wasmJs/productionExecutable")
+
+fun sha256Hex(bytes: ByteArray): String =
+    MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
 /**
  * Fails the build when the committed Worker bundle (cloud/deployer/bundle/) is older than cloud/worker: the app
  * would otherwise ship, and deploy to users' Cloudflare accounts, an old server (DEPLOY1, 2026-12-11).
  *
- * Same check as `node cloud/deployer/tools/bundle.mjs --check`, in Kotlin so CI needs no node: recompute the SHA-256
+ * Same check as `node cloud/deployer/tools/bundle.mjs --check`, in Kotlin so CI needs no esbuild: recompute the SHA-256
  * of every source listed in bundle.json (path, NUL, content with CRLF as LF, NUL) and of worker.mjs. Any change to a
- * listed file changes the hash; a newly imported file always comes with a change to a listed one.
+ * listed file changes the hash; a newly imported file always comes with a change to a listed one. The committed
+ * bundle must not list web assets: the web app is built by [AssembleCloudWorkerBundle], never committed.
  */
 abstract class VerifyCloudWorkerBundle : DefaultTask() {
     @get:Internal
@@ -42,7 +50,7 @@ abstract class VerifyCloudWorkerBundle : DefaultTask() {
         val root = repoRoot.get().asFile
         val bundle = bundleDir.get().asFile
         val fix = "Rebuild it: node cloud/deployer/tools/bundle.mjs (esbuild from cloud/node_modules after npm ci), " +
-            "then commit cloud/deployer/bundle/. See cloud/deployer/README.md."
+            "then commit cloud/deployer/bundle/{bundle.json,worker.mjs}. See cloud/deployer/README.md."
         fun stale(why: String): Nothing = throw GradleException("cloud/deployer/bundle is stale: $why\n$fix")
 
         val manifest = JsonSlurper().parseText(bundle.resolve("bundle.json").readText()) as Map<*, *>
@@ -50,6 +58,7 @@ abstract class VerifyCloudWorkerBundle : DefaultTask() {
         val sources = (manifest["sources"] as? List<*>)?.map { it as String }
             ?: stale("bundle.json has no 'sources' (built by an older bundle.mjs)")
         val expected = str("sourceHash") ?: stale("bundle.json has no 'sourceHash'")
+        if (manifest["assets"] != null) stale("bundle.json lists web assets; the web app is a build output, not committed")
         val missing = sources.filterNot { root.resolve(it).isFile }
         if (missing.isNotEmpty()) stale("sources no longer exist: ${missing.joinToString()}")
 
@@ -71,6 +80,80 @@ abstract class VerifyCloudWorkerBundle : DefaultTask() {
     }
 }
 
+/**
+ * Builds the bundle the app ships (SELFHOST-WEB): the committed worker plus the web app from
+ * `:web:app:wasmJsBrowserDistribution`, through `node cloud/deployer/tools/bundle.mjs --assets-only` (node only; the
+ * web build already needs it). The result (bundle.json with `assets`, worker.mjs, web/) goes to
+ * build/generated/cloud-deployer-assets/cloud-deployer and from there into the APK assets. Then every asset is checked
+ * again in Kotlin against bundle.json (sha256, size, Cloudflare's 25 MiB per-file limit, no source maps), so the two
+ * implementations keep each other honest.
+ */
+abstract class AssembleCloudWorkerBundle @Inject constructor(private val execOps: ExecOperations) : DefaultTask() {
+    @get:Internal
+    abstract val repoRoot: DirectoryProperty
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val committedBundle: ConfigurableFileCollection
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val bundleScript: RegularFileProperty
+
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val webDist: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun assemble() {
+        val root = outputDir.get().asFile
+        root.deleteRecursively()
+        val out = root.resolve("cloud-deployer")
+        execOps.exec {
+            workingDir = repoRoot.get().asFile
+            commandLine(
+                "node", bundleScript.get().asFile.absolutePath, "--assets-only",
+                "--out", out.absolutePath, "--web-dist", webDist.get().asFile.absolutePath,
+            )
+        }
+        fun bad(why: String): Nothing = throw GradleException("Generated cloud bundle is invalid: $why")
+        val manifest = JsonSlurper().parseText(out.resolve("bundle.json").readText()) as Map<*, *>
+        val assetsObj = manifest["assets"] as? Map<*, *> ?: bad("bundle.json has no 'assets'")
+        val assetsDir = out.resolve(assetsObj["directory"] as? String ?: "web")
+        val files = assetsObj["files"] as? List<*> ?: bad("bundle.json assets has no 'files'")
+        if (files.none { (it as? Map<*, *>)?.get("path") == "/index.html" }) bad("web app has no /index.html")
+        val assetsDigest = MessageDigest.getInstance("SHA-256")
+        val maxBytes = 25L * 1024L * 1024L
+        for (raw in files) {
+            val entry = raw as? Map<*, *> ?: bad("invalid asset entry")
+            val urlPath = entry["path"] as? String ?: bad("asset entry missing path")
+            val relPath = urlPath.removePrefix("/")
+            if (relPath.endsWith(".map") || relPath.endsWith(".LICENSE.txt")) bad("stripped file '$relPath' is listed")
+            val f = assetsDir.resolve(relPath)
+            if (!f.isFile) bad("asset '$relPath' is missing")
+            val bytes = f.readBytes()
+            if (bytes.size.toLong() > maxBytes) bad("asset '$relPath' exceeds Cloudflare's 25 MiB per-file limit")
+            if ((entry["size"] as? Number)?.toInt() != bytes.size) bad("asset '$relPath' size mismatch")
+            val fileSha = sha256Hex(bytes)
+            if (fileSha != entry["sha256"]) bad("asset '$relPath' does not match its sha256")
+            assetsDigest.update(urlPath.toByteArray(Charsets.UTF_8))
+            assetsDigest.update(0)
+            assetsDigest.update(fileSha.toByteArray(Charsets.UTF_8))
+            assetsDigest.update(0)
+        }
+        val actual = assetsDigest.digest().joinToString("") { "%02x".format(it) }
+        if (actual != assetsObj["assetsHash"]) bad("assetsHash does not match the files")
+        val listed = files.mapNotNull { ((it as? Map<*, *>)?.get("path") as? String)?.removePrefix("/") }.toSet()
+        val onDisk = assetsDir.walkTopDown().filter { it.isFile }.map { it.relativeTo(assetsDir).invariantSeparatorsPath }.toSet()
+        if (onDisk != listed) bad("files in web/ differ from bundle.json: ${(onDisk - listed) + (listed - onDisk)}")
+        val module = out.resolve(manifest["moduleName"] as? String ?: "worker.mjs")
+        if (sha256Hex(module.readBytes()) != manifest["moduleSha256"]) bad("worker.mjs does not match moduleSha256")
+    }
+}
+
 val verifyCloudWorkerBundle = tasks.register<VerifyCloudWorkerBundle>("verifyCloudWorkerBundle") {
     group = "verification"
     description = "Fails when cloud/deployer/bundle/ was not rebuilt after a cloud/worker change."
@@ -84,14 +167,19 @@ val verifyCloudWorkerBundle = tasks.register<VerifyCloudWorkerBundle>("verifyClo
     stamp.set(layout.buildDirectory.file("cloud-bundle-verified.txt"))
 }
 
-val copyCloudWorkerBundle = tasks.register<Copy>("copyCloudWorkerBundle") {
+val assembleCloudWorkerBundle = tasks.register<AssembleCloudWorkerBundle>("assembleCloudWorkerBundle") {
     group = "build"
-    description = "Packages the bundled SameSame Cloud Worker (cloud/deployer/bundle/) into Android assets."
+    description = "Packages the SameSame Cloud Worker plus the web app (built, not committed) for the APK assets."
     dependsOn(verifyCloudWorkerBundle)
-    from(rootProject.file("cloud/deployer/bundle")) {
-        include("bundle.json", "worker.mjs")
-    }
-    into(generatedCloudBundleAssetsDir.map { it.dir("cloud-deployer") })
+    dependsOn(":web:app:wasmJsBrowserDistribution")
+    repoRoot.set(rootProject.layout.projectDirectory)
+    committedBundle.from(
+        rootProject.file("cloud/deployer/bundle/bundle.json"),
+        rootProject.file("cloud/deployer/bundle/worker.mjs"),
+    )
+    bundleScript.set(rootProject.layout.projectDirectory.file("cloud/deployer/tools/bundle.mjs"))
+    webDist.set(webAppDistDir)
+    outputDir.set(generatedCloudBundleAssetsDir)
 }
 
 val localProps = Properties().apply {
@@ -151,7 +239,7 @@ androidComponents {
 }
 
 tasks.named("preBuild") {
-    dependsOn(copyCloudWorkerBundle)
+    dependsOn(assembleCloudWorkerBundle)
 }
 
 dependencies {

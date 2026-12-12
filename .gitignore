@@ -90,3 +90,6 @@ CLAUDE.md
 signing/
 *.apk
 *.idsig
+
+# The self-host web bundle is a build output (feature/settings-android assembleCloudWorkerBundle), never committed.
+cloud/deployer/bundle/web/
