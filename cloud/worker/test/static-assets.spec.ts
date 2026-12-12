@@ -30,8 +30,9 @@ const SAMPLE_ASSETS = {
   "/api/health": { body: "<html>should never win over API</html>" },
 };
 
-async function callWithAssets(path: string, method = "GET", assets: Fetcher | undefined = makeFakeAssets(SAMPLE_ASSETS)): Promise<Response> {
-  const testEnv: Env = { ...(env as unknown as Env), ASSETS: assets };
+// `null` = no ASSETS binding (an explicit `undefined` would pick up the default parameter).
+async function callWithAssets(path: string, method = "GET", assets: Fetcher | null = makeFakeAssets(SAMPLE_ASSETS)): Promise<Response> {
+  const testEnv: Env = { ...(env as unknown as Env), ASSETS: assets ?? undefined };
   const ctx = createExecutionContext();
   const res = await worker.fetch(new Request(`https://samesame-cloud.example.workers.dev${path}`, { method }), testEnv, ctx);
   await waitOnExecutionContext(ctx);
@@ -121,7 +122,7 @@ describe("Worker static web app serving", () => {
   });
 
   it("falls back to placeholder landing page when ASSETS binding is absent", async () => {
-    const res = await callWithAssets("/", "GET", undefined);
+    const res = await callWithAssets("/", "GET", null);
     expect(res.status).toBe(200);
     expect(await res.text()).toContain("SameSame Cloud");
   });
