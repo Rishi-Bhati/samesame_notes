@@ -37,6 +37,7 @@ import org.samesame.notes.core.model.AppSettings
 import org.samesame.notes.core.model.Limits
 import org.samesame.notes.core.model.Note
 import org.samesame.notes.core.model.NoteId
+import org.samesame.notes.feature.composer.toolbar.BackPolicy
 import org.samesame.notes.feature.composer.voice.DiscardReason
 import org.samesame.notes.feature.composer.voice.FinishReason
 import org.samesame.notes.feature.composer.voice.RecorderState
@@ -232,7 +233,7 @@ class ComposerViewModel @AssistedInject constructor(
             } else {
                 retired = null
                 _lockFailed.tryEmit(Unit)
-                if (_session.value === closing) openSession(settings.value.autoSaveNotes)
+                if (_session.value === closing) openSession(BackPolicy.effectiveAutoSave(settings.value.autoSaveNotes, isLocked.value))
             }
         }
     }
@@ -302,11 +303,11 @@ class ComposerViewModel @AssistedInject constructor(
             }
             if (!restored) {
                 // The note is unchanged: reload the saved state so the stopped editor shows the current content.
-                runCatching { openSession(settings.value.autoSaveNotes) }
+                runCatching { openSession(BackPolicy.effectiveAutoSave(settings.value.autoSaveNotes, isLocked.value)) }
                 onResult(false)
                 return@launch
             }
-            runCatching { openSession(settings.value.autoSaveNotes) }.onFailure {
+            runCatching { openSession(BackPolicy.effectiveAutoSave(settings.value.autoSaveNotes, isLocked.value)) }.onFailure {
                 log.log(Level.WARNING, "Could not reopen note ${id.value} after a restore", it)
             }
             onResult(true)
@@ -385,8 +386,11 @@ class ComposerViewModel @AssistedInject constructor(
                 ?: android.graphics.Typeface.DEFAULT
             TextRenderEnv.defaultNewTextFontSize = initial.font.newTextSize()
             settingsLoaded.value = true
-            if (!openSession(initial.autoSaveNotes)) return@launch
-            appSettings.settings.collect { s -> _session.value?.autoSave = s.autoSaveNotes }
+            if (!openSession(BackPolicy.effectiveAutoSave(initial.autoSaveNotes, isLocked.value))) return@launch
+            // A locked note always autosaves (still encrypted by the repository): it never asks Save / Discard.
+            kotlinx.coroutines.flow.combine(appSettings.settings, isLocked) { s, locked ->
+                BackPolicy.effectiveAutoSave(s.autoSaveNotes, locked)
+            }.collect { auto -> _session.value?.autoSave = auto }
         }
     }
 
@@ -504,7 +508,7 @@ class ComposerViewModel @AssistedInject constructor(
             try {
                 closeGate.awaitClosed(id.value)
                 val opened = runCatching { notes.openLockedNote(id, token) }.isSuccess
-                if (!opened || !openSession(settings.value.autoSaveNotes)) {
+                if (!opened || !openSession(BackPolicy.effectiveAutoSave(settings.value.autoSaveNotes, isLocked.value))) {
                     _lockedOut.value = true
                     return@launch
                 }

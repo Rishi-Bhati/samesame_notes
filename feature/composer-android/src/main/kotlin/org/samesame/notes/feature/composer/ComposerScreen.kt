@@ -1211,7 +1211,7 @@ internal fun ComposerEditor(
     }
     val backAction = ToolbarReducer.backAction(tb, chrome.hasSelection)
     BackHandler(enabled = true) {
-        when (val outcome = BackPolicy.systemBack(backAction, settings.blockBackKey, settings.autoSaveNotes, session.hasUnsavedChanges())) {
+        when (val outcome = BackPolicy.systemBack(backAction, settings.blockBackKey, BackPolicy.effectiveAutoSave(settings.autoSaveNotes, locked), session.hasUnsavedChanges())) {
             BackOutcome.Chain ->
                 if (backAction == BackAction.ClearSelection) session.clearSelection()
                 else session.dispatch(ToolbarIntent.Back(chrome.hasSelection))
@@ -2280,7 +2280,7 @@ internal fun ComposerEditor(
                     reading = tb.mode == EditorMode.Reading,
                     onTitleChange = { title = it; session.setTitle(it) },
                     onTitleDone = { textState.requestInput() },
-                    onBack = { leaveOrAsk(BackPolicy.toolbarBack(settings.autoSaveNotes, session.hasUnsavedChanges())) },
+                    onBack = { leaveOrAsk(BackPolicy.toolbarBack(BackPolicy.effectiveAutoSave(settings.autoSaveNotes, locked), session.hasUnsavedChanges())) },
                     onReading = { session.dispatch(ToolbarIntent.EnterReading) },
                     onEdit = { session.dispatch(ToolbarIntent.ExitReading) },
                     onInsert = { session.dispatch(ToolbarIntent.OpenMenu(Menu.Insert)) },

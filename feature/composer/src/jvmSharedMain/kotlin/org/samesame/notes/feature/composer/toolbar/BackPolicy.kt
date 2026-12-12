@@ -16,6 +16,9 @@ enum class BackOutcome {
 }
 
 object BackPolicy {
+    /** A locked note always autosaves (the repository keeps it encrypted), whatever "Auto save notes" says. */
+    fun effectiveAutoSave(setting: Boolean, locked: Boolean): Boolean = setting || locked
+
     /** The system Back key / gesture. */
     fun systemBack(action: BackAction, blockBack: Boolean, autoSave: Boolean, hasUnsaved: Boolean): BackOutcome = when {
         action != BackAction.LeaveEditor -> BackOutcome.Chain

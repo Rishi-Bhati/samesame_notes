@@ -28,4 +28,11 @@ class BackPolicyTest {
     fun autoSaveOnLeavesDirectly() {
         assertThat(BackPolicy.systemBack(BackAction.LeaveEditor, false, true, true)).isEqualTo(BackOutcome.Leave)
     }
+
+    @Test
+    fun lockedNotesAlwaysAutoSave() {
+        assertThat(BackPolicy.effectiveAutoSave(setting = false, locked = true)).isTrue()
+        assertThat(BackPolicy.effectiveAutoSave(setting = false, locked = false)).isFalse()
+        assertThat(BackPolicy.toolbarBack(BackPolicy.effectiveAutoSave(false, true), hasUnsaved = true)).isEqualTo(BackOutcome.Leave)
+    }
 }
