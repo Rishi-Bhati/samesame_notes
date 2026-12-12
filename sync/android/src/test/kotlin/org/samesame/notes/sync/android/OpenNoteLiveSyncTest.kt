@@ -103,9 +103,12 @@ class OpenNoteLiveSyncTest {
         var isDirty: Boolean = false,
         var revision: Long = 1L,
         var failFirstApplyWithStale: ((FakeBridge) -> Unit)? = null,
+        /** Runs before every apply and forces a [OpenNoteApplyResult.StaleRevision] (continuous typing). */
+        var failEveryApplyWithStale: ((FakeBridge) -> Unit)? = null,
     ) : OpenNoteLiveBridge {
         var applyCalls = 0
         var lastMarkDirty: Boolean? = null
+        var appliedDocuments = 0
 
         override suspend fun captureSnapshot(): OpenNoteSnapshot =
             OpenNoteSnapshot(document, LinkedHashMap(pages), isDirty, revision)
@@ -117,6 +120,11 @@ class OpenNoteLiveSyncTest {
             markDirty: Boolean,
         ): OpenNoteApplyResult {
             applyCalls++
+            val every = failEveryApplyWithStale
+            if (every != null) {
+                every(this)
+                return OpenNoteApplyResult.StaleRevision
+            }
             val hook = failFirstApplyWithStale
             if (hook != null) {
                 failFirstApplyWithStale = null
@@ -124,6 +132,7 @@ class OpenNoteLiveSyncTest {
                 return OpenNoteApplyResult.StaleRevision
             }
             if (expectedRevision != revision) return OpenNoteApplyResult.StaleRevision
+            appliedDocuments++
             this.document = document
             this.pages = pages.associateByTo(LinkedHashMap()) { it.pageId }
             this.isDirty = markDirty
@@ -353,6 +362,61 @@ class OpenNoteLiveSyncTest {
         assertThat(bridge.lastMarkDirty).isTrue()
         assertThat(bridge.document.body.text).isEqualTo("Line 1 typed\nLine 2 remote")
         assertThat(gw.createdConflicts).isEmpty()
+    }
+
+    @Test
+    fun continuousTypingThroughEveryApplyKeepsTheEditorBufferAndThePendingRecords() = runBlocking<Unit> {
+        val gw = FakeGateway()
+        var now = 1_000L
+        val store = newStore(gw, "nodeA", nowMs = { now })
+        val initialDoc = NoteDocument(
+            id = "n-typing",
+            title = "Typing",
+            body = RichText.of("Line 1\nLine 2"),
+            pages = listOf(PageSpec("p1")),
+        )
+        val base = seedNote(gw, store, initialDoc)
+
+        // The user keeps typing on Line 1 for as long as the remote apply keeps trying.
+        var typed = 0
+        val bridge = FakeBridge(
+            document = initialDoc,
+            pages = mutableMapOf("p1" to PageContent("p1", emptyList(), 0L)),
+            isDirty = false,
+            revision = 1L,
+        )
+        bridge.failEveryApplyWithStale = { b ->
+            typed++
+            b.document = initialDoc.copy(body = RichText.of("Line 1" + "!".repeat(typed) + "\nLine 2"))
+            b.isDirty = true
+            b.revision++
+        }
+        gw.openEditors += "n-typing"
+        gw.bridges["n-typing"] = bridge
+
+        // Remote device edits Line 2.
+        now = 2_000L
+        val remoteDoc = initialDoc.copy(body = RichText.of("Line 1\nLine 2 remote"))
+        val remoteRecords = NoteRecords.fromDocument(remoteDoc, listOf(PageContent("p1", emptyList(), 1L)), base, HlcClock("nodeB", { now }))
+        store.saveNoteRecords("n-typing", remoteRecords)
+
+        // Every attempt sees a newer revision, so nothing is ever applied over the buffer mid-typing.
+        assertThat(store.applyPending("n-typing")).isFalse()
+        assertThat(bridge.applyCalls).isEqualTo(3)
+        assertThat(bridge.appliedDocuments).isEqualTo(0)
+        assertThat(bridge.lastMarkDirty).isNull()
+        assertThat(bridge.document.body.text).isEqualTo("Line 1" + "!".repeat(typed) + "\nLine 2")
+
+        // The remote records are still pending, not dropped.
+        assertThat(store.pendingNotes()).containsExactly("n-typing")
+
+        // Typing stops: the pending records now merge with the unsaved local text, keeping both sides.
+        bridge.failEveryApplyWithStale = null
+        assertThat(store.applyPending("n-typing")).isTrue()
+        assertThat(bridge.lastMarkDirty).isTrue()
+        assertThat(bridge.document.body.text).isEqualTo("Line 1" + "!".repeat(typed) + "\nLine 2 remote")
+        assertThat(gw.createdConflicts).isEmpty()
+        assertThat(store.pendingNotes()).isEmpty()
     }
 
     @Test
