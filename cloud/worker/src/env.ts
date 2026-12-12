@@ -36,6 +36,21 @@ export interface Env {
   MAX_ACCOUNTS?: string;
   RATE_LIMIT_MAX_AUTH?: string;
   HOSTED_REGISTRY_NAME?: string;
+  // Access gate (ACCESS-GATE): who may create a NEW account/vault on this server.
+  /** "approval" (default): new accounts wait for the owner; "allowlist": only APPROVED_EMAILS; "open": anyone. */
+  ACCESS_POLICY?: string;
+  /** Comma-separated emails approved automatically (hosted mode). */
+  APPROVED_EMAILS?: string;
+  /** Secret that unlocks /admin and /api/admin/* (set with `wrangler secret put ADMIN_TOKEN`, 16+ characters). */
+  ADMIN_TOKEN?: string;
+  /** Most pending (waiting) account requests kept at once; new requests are refused beyond it. */
+  MAX_PENDING_ACCOUNTS?: string;
+  /** New access requests allowed per client IP per hour. */
+  RATE_LIMIT_MAX_ACCESS_REQUESTS_IP?: string;
+  /** Access request attempts allowed per email per hour. */
+  RATE_LIMIT_MAX_ACCESS_REQUESTS_EMAIL?: string;
+  /** Most waitlist entries kept (the hosted sign-up cap waitlist). */
+  MAX_WAITLIST?: string;
 }
 
 export interface VerifiedDevice {
@@ -80,6 +95,11 @@ export const DEFAULT_RATE_LIMIT_MAX_PAIR = 10;
 export const DEFAULT_RATE_LIMIT_MAX_AUTH = 20;
 export const DEFAULT_RATE_LIMIT_MAX_SHARE_WRITES = 60;
 export const DEFAULT_MAX_ACCOUNTS = 100;
+export const DEFAULT_MAX_PENDING_ACCOUNTS = 50;
+export const DEFAULT_RATE_LIMIT_MAX_ACCESS_REQUESTS_IP = 5; // per hour
+export const DEFAULT_RATE_LIMIT_MAX_ACCESS_REQUESTS_EMAIL = 10; // per hour
+export const ACCESS_REQUEST_WINDOW_MS = 60 * 60 * 1000;
+export const DEFAULT_MAX_WAITLIST = 500;
 
 export function isTrustedProxy(env: Env): boolean {
   const v = env.TRUSTED_PROXY?.trim().toLowerCase();

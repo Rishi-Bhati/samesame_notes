@@ -92,6 +92,8 @@ function makeHostedEnv(overrides?: Partial<Env>): Env {
     PUBLIC_ORIGIN: "https://notes.rishibhati.in",
     ALLOWED_REDIRECT_ORIGINS: "https://app.samesame.test",
     MAX_ACCOUNTS: "100",
+    // These flows test sign-in itself; the ACCESS-GATE approval default is covered in access-gate.spec.ts.
+    ACCESS_POLICY: "open",
     ...overrides,
   };
 }

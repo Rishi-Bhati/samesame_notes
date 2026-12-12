@@ -50,6 +50,7 @@ const VAULT_STATUS_CACHE_TTL_MS = 30_000;
 
 interface CachedVaultStatus {
   exists: boolean;
+  blocked: boolean;
   vaultEpoch: number;
   revokedDeviceIds: Set<string>;
   fetchedAt: number;
@@ -57,6 +58,8 @@ interface CachedVaultStatus {
 
 interface VaultPreflightResponse {
   exists: boolean;
+  /** ACCESS-GATE: the owner blocked this account (missing from older VaultDO = false). */
+  blocked?: boolean;
   vaultEpoch: number;
   deviceActive: boolean;
   revokedDeviceIds: string[];
@@ -247,6 +250,7 @@ export class NoteRoomDO extends DurableObject<Env> {
     const data = (await res.json()) as VaultPreflightResponse;
     this.vaultStatusCache.set(accountId, {
       exists: data.exists,
+      blocked: data.blocked === true,
       vaultEpoch: data.vaultEpoch,
       revokedDeviceIds: new Set(data.revokedDeviceIds ?? []),
       fetchedAt: Date.now(),
@@ -254,7 +258,15 @@ export class NoteRoomDO extends DurableObject<Env> {
     if (data.vaultEpoch > this.getMinVaultEpoch()) {
       this.enforceOwnerEpoch(String(data.vaultEpoch));
     }
-    if (!data.exists) {
+    if (data.blocked === true) {
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.close(4003, "Account blocked");
+        } catch {
+          // ignore
+        }
+      }
+    } else if (!data.exists) {
       for (const ws of this.ctx.getWebSockets()) {
         try {
           ws.close(4002, "Account deleted");
@@ -290,6 +302,9 @@ export class NoteRoomDO extends DurableObject<Env> {
     const now = Date.now();
     const cached = this.vaultStatusCache.get(accountId);
     if (cached && now - cached.fetchedAt < VAULT_STATUS_CACHE_TTL_MS) {
+      if (cached.blocked) {
+        return errorResponse(403, "ACCOUNT_BLOCKED", "The owner of this cloud has blocked this account");
+      }
       if (!cached.exists) {
         return errorResponse(401, "ACCOUNT_DELETED", "Account does not exist or has been deleted");
       }
@@ -303,6 +318,9 @@ export class NoteRoomDO extends DurableObject<Env> {
     }
 
     const status = await this.fetchVaultPreflight(accountId, deviceId, false);
+    if (status.blocked === true) {
+      return errorResponse(403, "ACCOUNT_BLOCKED", "The owner of this cloud has blocked this account");
+    }
     if (!status.exists) {
       return errorResponse(401, "ACCOUNT_DELETED", "Account does not exist or has been deleted");
     }
@@ -318,6 +336,9 @@ export class NoteRoomDO extends DurableObject<Env> {
   /** S4b: Checks account quota with VaultDO before accepting a write. */
   private async checkAccountQuotaForWrite(accountId: string, incomingBytes: number): Promise<Response | null> {
     const status = await this.fetchVaultPreflight(accountId, undefined, true);
+    if (status.blocked === true) {
+      return errorResponse(403, "ACCOUNT_BLOCKED", "The owner of this cloud has blocked this account");
+    }
     if (!status.exists) {
       return errorResponse(401, "ACCOUNT_DELETED", "Account does not exist or has been deleted");
     }

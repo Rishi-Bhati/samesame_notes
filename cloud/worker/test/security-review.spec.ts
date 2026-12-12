@@ -459,7 +459,8 @@ describe("SEC-2 fixed findings (previously open in SEC-1)", () => {
 
   it("S2: DEV_MULTI_BOOTSTRAP=1 allows multiple accounts but keeps per-IP bootstrap rate limit", async () => {
     await resetBootstrapGuard();
-    const multiEnv: Env = { ...(env as unknown as Env), DEV_MULTI_BOOTSTRAP: "1" };
+    // ACCESS_POLICY=open: this checks the rate limit; the approval default is covered in access-gate.spec.ts.
+    const multiEnv: Env = { ...(env as unknown as Env), DEV_MULTI_BOOTSTRAP: "1", ACCESS_POLICY: "open" };
     const ctx = { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext;
     const boot1 = await worker.fetch(
       new Request(`${BASE}/api/pair/bootstrap`, {

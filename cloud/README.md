@@ -58,6 +58,31 @@ All Cloudflare Workers configs must keep `name: "samesame-*"`, `"workers_dev": f
 | `GOOGLE_TOKEN_URL` | Var *(optional)* | `https://oauth2.googleapis.com/token` | Override for local testing with a fake OAuth token server. |
 | `GOOGLE_AUTH_URL` | Var *(optional)* | `https://accounts.google.com/o/oauth2/v2/auth` | Override for local testing. |
 
+### Access gate (both modes) — who may create a NEW account or vault
+
+Closed by default: on an owner's server nobody gets an account or storage without the owner's approval. Existing
+approved accounts (including every account made before the gate) and their devices are not affected.
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `ACCESS_POLICY` | Var | `approval` | `approval`: new accounts wait as *pending* until the owner approves them on `/admin`. `allowlist`: only `APPROVED_EMAILS` get in, nobody else is queued. `open`: anyone (the old behaviour). Unknown values mean `approval`. |
+| `APPROVED_EMAILS` | Var | *(none)* | Comma-separated emails approved at once (hosted Google sign-in). |
+| `ADMIN_TOKEN` | **Secret** | *(none)* | 16+ characters. Unlocks `/admin` (browser) and `/api/admin/*` (`Authorization: Bearer`). Admin is off (`503`) without it. Changing it signs out every admin session. |
+| `MAX_PENDING_ACCOUNTS` | Var | `"50"` | Most pending requests kept; more are refused (`503 ACCESS_REQUESTS_FULL`). |
+| `RATE_LIMIT_MAX_ACCESS_REQUESTS_IP` | Var | `"5"` | New access requests per client IP per hour. |
+| `RATE_LIMIT_MAX_ACCESS_REQUESTS_EMAIL` | Var | `"10"` | Sign-in attempts of a pending email per hour. |
+| `MAX_WAITLIST` | Var | `"500"` | Most waitlist entries (hosted sign-up cap waitlist). |
+
+Hosted mode: a Google sign-in from an unknown email returns `403 {code:"ACCOUNT_PENDING", status:"pending", email}`
+(no vault, no token); blocked accounts get `403 ACCOUNT_BLOCKED` everywhere (sync, refresh, note rooms, sign-in).
+Self-host mode: the first vault (made with `SETUP_CODE`) is the owner's and is approved automatically; without
+`DEV_MULTI_BOOTSTRAP` no other vault can be created at all. With `DEV_MULTI_BOOTSTRAP=1` every other vault needs the
+setup code AND the owner's approval (`403 ACCOUNT_PENDING` with `requestId` until approved).
+
+Owner admin: open `https://<worker>/admin`, sign in with `ADMIN_TOKEN`, then Approve / Block / Delete account.
+JSON: `GET /api/admin/accounts[?status=pending]`, `POST /api/admin/accounts/:id/approve`,
+`POST /api/admin/accounts/:id/block`, `DELETE /api/admin/accounts/:id`.
+
 Optional R2 binding: configure `BLOBS_R2` in `wrangler.jsonc` to store encrypted blob chunks in R2 instead of `VaultDO` SQLite.
 
 ## Endpoints

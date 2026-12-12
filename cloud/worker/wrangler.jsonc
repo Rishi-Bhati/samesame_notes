@@ -9,6 +9,13 @@
   //   TOKEN_SECRET            - HMAC-SHA256 signing key for stateless device tokens (required in all modes)
   //   SETUP_CODE              - one-time bootstrap code (required in MODE=selfhost)
   //   GOOGLE_WEB_CLIENT_SECRET - optional server-side OAuth client secret for browser PKCE flow (MODE=hosted)
+  //   ADMIN_TOKEN             - owner admin token (16+ chars) for /admin and /api/admin/* (ACCESS-GATE); admin is off without it
+  // Access gate vars (both modes):
+  //   ACCESS_POLICY           - "approval" (default when unset: new accounts wait for the owner), "allowlist", or "open"
+  //   APPROVED_EMAILS         - comma-separated emails approved automatically (hosted mode)
+  //   MAX_PENDING_ACCOUNTS    - most waiting requests kept (default "50")
+  //   RATE_LIMIT_MAX_ACCESS_REQUESTS_IP / _EMAIL - new access requests per hour per IP (default 5) / per email (default 10)
+  //   MAX_WAITLIST            - most waitlist entries (default "500")
   // Hosted mode vars (set when MODE="hosted"):
   //   MODE                    - "selfhost" (default) or "hosted"
   //   GOOGLE_CLIENT_IDS       - comma-separated Google OAuth client IDs (web, Android, desktop) — placeholders until Google Cloud project is created

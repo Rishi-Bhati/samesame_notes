@@ -8,7 +8,9 @@ import {
   handleGoogleTokenSignIn,
   handleWaitlistJoin,
 } from "./auth/hostedHandlers.js";
-import { decodeShareToken, verifyDeviceToken } from "./crypto/token.js";
+import { handleAdminRequest } from "./access/adminRoutes.js";
+import { accessLimits, createAccessPolicy, createAccessStore } from "./access/compose.js";
+import { decodeShareToken, timingSafeEqual, verifyDeviceToken } from "./crypto/token.js";
 import { HostedRegistryDO } from "./do/HostedRegistryDO.js";
 import { NoteRoomDO } from "./do/NoteRoomDO.js";
 import { VaultDO } from "./do/VaultDO.js";
@@ -18,6 +20,7 @@ import {
   getServerMode,
   isDevMultiBootstrap,
   isHostedMode,
+  isTrustedProxy,
   PAIRING_RELAY_ACCOUNT_ID,
   type VerifiedDevice,
 } from "./env.js";
@@ -29,6 +32,7 @@ import {
   errorResponse,
   extractAccountId,
   extractBearerToken,
+  extractClientIp,
   extractShareToken,
   jsonResponse,
   PROTOCOL_VERSION,
@@ -207,6 +211,93 @@ function withVersionHeaders(res: Response, serverVersion: string, minClientVersi
   });
 }
 
+/** Device name from a bootstrap body (for the owner's admin list), or null. */
+function bootstrapDeviceName(bodyText: string): string | null {
+  try {
+    const name = (JSON.parse(bodyText) as { deviceName?: unknown }).deviceName;
+    return typeof name === "string" && name.trim() ? name.trim().slice(0, 120) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * ACCESS-GATE self-host: decides whether a vault after the owner's may be created. Checks the setup code first, so
+ * nobody without it can even queue a request. Returns the refusal, or null to go ahead.
+ */
+async function gateSelfhostVault(env: Env, request: Request, accountId: string, bodyText: string): Promise<Response | null> {
+  let setupCode = "";
+  try {
+    const parsed = JSON.parse(bodyText) as { setupCode?: unknown };
+    setupCode = typeof parsed.setupCode === "string" ? parsed.setupCode : "";
+  } catch {
+    return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+  }
+  const expected = env.SETUP_CODE?.trim() ?? "";
+  if (!setupCode || !expected || !timingSafeEqual(setupCode, expected)) {
+    return errorResponse(401, "INVALID_SETUP_CODE", "Invalid setup code");
+  }
+  const policy = createAccessPolicy(env);
+  const decision = policy.decideNewAccount({ email: null });
+  const store = createAccessStore(env);
+  if (!store) {
+    if (decision === "approved") return null;
+    return errorResponse(503, "ACCESS_REGISTRY_MISSING", "This cloud can't take new vaults: access registry missing");
+  }
+  const outcome = await store.requestVaultAccess({
+    accountId,
+    deviceName: bootstrapDeviceName(bodyText) ?? "Unknown device",
+    decision,
+    clientIp: extractClientIp(request, isTrustedProxy(env)),
+    limits: accessLimits(env),
+  });
+  switch (outcome.kind) {
+    case "approved":
+      return null;
+    case "pending":
+      return jsonResponse(
+        {
+          code: "ACCOUNT_PENDING",
+          status: "pending",
+          requestId: accountId,
+          message: "Waiting for the owner to approve this vault. You'll be able to sync once approved.",
+        },
+        403
+      );
+    case "blocked":
+      return jsonResponse(
+        { code: "ACCOUNT_BLOCKED", status: "blocked", message: "The owner of this cloud has blocked this vault." },
+        403
+      );
+    case "denied":
+      return jsonResponse(
+        { code: "ACCESS_DENIED", status: "denied", message: "This cloud is private. Ask its owner for access." },
+        403
+      );
+    case "pending_full":
+      return errorResponse(503, "ACCESS_REQUESTS_FULL", "Too many vaults are waiting for approval; try again later");
+    case "rate_limited":
+      return errorResponse(
+        429,
+        "RATE_LIMITED",
+        `Too many access requests; retry after ${outcome.retryAfterSeconds}s`,
+        { retryAfterSeconds: outcome.retryAfterSeconds },
+        { "Retry-After": String(outcome.retryAfterSeconds) }
+      );
+  }
+}
+
+/** Lists a freshly created self-host vault on /admin as approved. Never fails the bootstrap itself. */
+async function recordApprovedVault(env: Env, accountId: string, bodyText: string): Promise<void> {
+  const store = createAccessStore(env);
+  if (!store) return;
+  try {
+    await store.recordApproved({ accountId, kind: "selfhost", deviceName: bootstrapDeviceName(bodyText) });
+  } catch {
+    // The vault works without the listing; the owner vault is also found through the bootstrap guard.
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
     const serverVersion = env.SERVER_VERSION?.trim() || DEFAULT_SERVER_VERSION;
@@ -285,6 +376,12 @@ export default {
       return jsonResponse(health, 200, versionHeaders(serverVersion, minClientVersion));
     }
 
+    // ACCESS-GATE owner admin (/admin HTML, /api/admin/* JSON); ADMIN_TOKEN-protected, no client version needed.
+    if (path === "/admin" || path.startsWith("/admin/") || path === "/api/admin" || path.startsWith("/api/admin/")) {
+      const adminRes = await handleAdminRequest(request, env);
+      if (adminRes) return adminRes;
+    }
+
     const versionError = checkClientVersion(request, minClientVersion, serverVersion);
     if (versionError) {
       return versionError;
@@ -350,10 +447,24 @@ export default {
       if (!preflightRes.ok) {
         return withVersionHeaders(preflightRes, serverVersion, minClientVersion);
       }
+      const { claimedAccountId } = (await preflightRes.json()) as { claimedAccountId?: string | null };
 
-      const bootRes = await forwardToDO(getVaultStub(env, accountId), request, "/internal/pair/bootstrap", {
+      // ACCESS-GATE: without DEV_MULTI_BOOTSTRAP the guard lets exactly one vault (the owner's) through, so it is
+      // approved. With DEV_MULTI_BOOTSTRAP every other vault needs the owner's approval (ACCESS_POLICY).
+      const bodyText = await request.text();
+      const gated = isDevMultiBootstrap(env) && claimedAccountId !== accountId;
+      if (gated) {
+        const gateRes = await gateSelfhostVault(env, request, accountId, bodyText);
+        if (gateRes) return withVersionHeaders(gateRes, serverVersion, minClientVersion);
+      }
+
+      const bootRequest = new Request(request.url, { method: "POST", headers: request.headers, body: bodyText });
+      const bootRes = await forwardToDO(getVaultStub(env, accountId), bootRequest, "/internal/pair/bootstrap", {
         "X-Account-Id": accountId,
       });
+      if (bootRes.status === 201) {
+        await recordApprovedVault(env, accountId, bodyText);
+      }
       if (bootRes.status === 201 && !isDevMultiBootstrap(env)) {
         const claimRes = await guardStub.fetch("https://do.internal/internal/bootstrap-guard/claim", {
           method: "POST",

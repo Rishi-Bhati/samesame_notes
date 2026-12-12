@@ -463,6 +463,15 @@ export class VaultDO extends DurableObject<Env> {
     return { deviceToken, expiresAt };
   }
 
+  /** ACCESS-GATE: the owner blocked this account on /admin; nothing but the owner's admin routes works then. */
+  private isBlocked(): boolean {
+    return this.getMeta("blocked_at") !== null;
+  }
+
+  private blockedResponse(): Response {
+    return errorResponse(403, "ACCOUNT_BLOCKED", "The owner of this cloud has blocked this account");
+  }
+
   private isDeviceActive(deviceId: string): boolean {
     const rows = this.sql
       .exec<{ revoked_at: number | null }>("SELECT revoked_at FROM devices WHERE device_id = ?", deviceId)
@@ -501,6 +510,10 @@ export class VaultDO extends DurableObject<Env> {
     const expectedAccountId = this.getMeta("account_id") ?? request.headers.get("X-Account-Id") ?? "default";
     if (verified.payload.accountId !== expectedAccountId) {
       return { ok: false, response: errorResponse(401, "UNAUTHORIZED", "Token account mismatch") };
+    }
+
+    if (this.isBlocked()) {
+      return { ok: false, response: this.blockedResponse() };
     }
 
     if (!this.isDeviceActive(verified.payload.deviceId)) {
@@ -607,6 +620,20 @@ export class VaultDO extends DurableObject<Env> {
     if (method === "POST" && path === "/internal/hosted/register-device") {
       return this.handleHostedRegisterDevice(request);
     }
+    // ACCESS-GATE owner admin routes. The Worker only maps fixed /api prefixes onto /internal, never /internal/admin,
+    // so only the Worker's admin handler (after ADMIN_TOKEN auth) reaches these.
+    if (method === "GET" && path === "/internal/admin/summary") {
+      return this.handleAdminSummary();
+    }
+    if (method === "POST" && path === "/internal/admin/block") {
+      return this.handleAdminBlock(request);
+    }
+    if (method === "POST" && path === "/internal/admin/delete-account") {
+      return this.handleAdminDeleteAccount();
+    }
+    if (method === "GET" && path === "/internal/bootstrap-guard/status") {
+      return jsonResponse({ claimedAccountId: this.getMeta("claimed_account_id") });
+    }
 
     const authResult = await this.authenticate(request);
     if (!authResult.ok) {
@@ -702,8 +729,8 @@ export class VaultDO extends DurableObject<Env> {
     );
     if (rateLimited) return rateLimited;
 
+    const claimedAccountId = this.getMeta("claimed_account_id");
     if (!isDevMultiBootstrap(this.env)) {
-      const claimedAccountId = this.getMeta("claimed_account_id");
       if (claimedAccountId !== null) {
         return errorResponse(
           403,
@@ -712,7 +739,7 @@ export class VaultDO extends DurableObject<Env> {
         );
       }
     }
-    return jsonResponse({ ok: true });
+    return jsonResponse({ ok: true, claimedAccountId });
   }
 
   private async handleBootstrapGuardClaim(request: Request): Promise<Response> {
@@ -782,6 +809,7 @@ export class VaultDO extends DurableObject<Env> {
 
     return jsonResponse({
       exists,
+      blocked: this.isBlocked(),
       vaultEpoch,
       deviceActive,
       revokedDeviceIds,
@@ -1117,6 +1145,9 @@ export class VaultDO extends DurableObject<Env> {
     }
     if (!body.code || !body.deviceName || !VALID_PLATFORMS.has(body.platform)) {
       return errorResponse(400, "INVALID_REQUEST", "code, deviceName, and valid platform are required");
+    }
+    if (this.isBlocked()) {
+      return this.blockedResponse();
     }
 
     const codeHash = await sha256Hex(body.code.trim().toUpperCase());
@@ -1654,6 +1685,9 @@ export class VaultDO extends DurableObject<Env> {
     if (!body.refreshToken || body.refreshToken.length < 16) {
       return errorResponse(400, "INVALID_REQUEST", "refreshToken is required");
     }
+    if (this.isBlocked()) {
+      return this.blockedResponse();
+    }
 
     const oldHash = await sha256Hex(body.refreshToken);
     const newRefreshToken = randomToken(32);
@@ -2164,6 +2198,9 @@ export class VaultDO extends DurableObject<Env> {
     if (!accountId || !email) {
       return errorResponse(400, "INVALID_REQUEST", "accountId and email are required");
     }
+    if (this.isBlocked()) {
+      return this.blockedResponse();
+    }
 
     const deviceId = randomId("dev");
     const refreshToken = randomToken(32);
@@ -2464,6 +2501,24 @@ export class VaultDO extends DurableObject<Env> {
     const proofErr = await this.verifyRecoveryProof(request, auth, body.recoveryProof);
     if (proofErr) return proofErr;
 
+    const extraNoteIds = Array.isArray(body.noteIds) ? body.noteIds : [];
+    const deleted = await this.deleteAllAccountData(auth.accountId, extraNoteIds);
+    const resp: AccountDeleteResponse = {
+      deleted: true,
+      accountId: auth.accountId,
+      deletedNotes: deleted.deletedNotes,
+      deletedBlobs: deleted.deletedBlobs,
+      deletedBytes: deleted.deletedBytes,
+      serverTime: Date.now(),
+    };
+    return jsonResponse(resp);
+  }
+
+  /** The one account-deletion path: used by the user's own "delete account" and the owner's /admin delete. */
+  private async deleteAllAccountData(
+    accountId: string,
+    extraNoteIds: unknown[]
+  ): Promise<{ deletedNotes: number; deletedBlobs: number; deletedBytes: number }> {
     const noteIds = new Set<string>();
     for (const r of this.sql.exec<{ note_id: string }>("SELECT note_id FROM known_notes").toArray()) {
       noteIds.add(r.note_id);
@@ -2471,10 +2526,8 @@ export class VaultDO extends DurableObject<Env> {
     for (const r of this.sql.exec<{ note_id: string }>("SELECT DISTINCT note_id FROM blob_manifests").toArray()) {
       noteIds.add(r.note_id);
     }
-    if (Array.isArray(body.noteIds)) {
-      for (const id of body.noteIds) {
-        if (typeof id === "string" && id.trim().length > 0) noteIds.add(id.trim());
-      }
+    for (const id of extraNoteIds) {
+      if (typeof id === "string" && id.trim().length > 0) noteIds.add(id.trim());
     }
 
     for (const ws of this.ctx.getWebSockets()) {
@@ -2487,10 +2540,10 @@ export class VaultDO extends DurableObject<Env> {
 
     const destroyResults = await Promise.allSettled(
       Array.from(noteIds).map(async (noteId) => {
-        const stub = this.env.NOTE_ROOM_DO.get(this.env.NOTE_ROOM_DO.idFromName(`${auth.accountId}:${noteId}`));
+        const stub = this.env.NOTE_ROOM_DO.get(this.env.NOTE_ROOM_DO.idFromName(`${accountId}:${noteId}`));
         const res = await stub.fetch("https://note.internal/internal/destroy", {
           method: "POST",
-          headers: { "X-Account-Id": auth.accountId, "X-Note-Id": noteId },
+          headers: { "X-Account-Id": accountId, "X-Note-Id": noteId },
         });
         if (!res.ok) throw new Error(`Failed to destroy note ${noteId}`);
         return (await res.json()) as { deletedBytes?: number };
@@ -2507,7 +2560,7 @@ export class VaultDO extends DurableObject<Env> {
     }
 
     const catalogBytes = this.getCatalogBytes();
-    const { deletedBlobs, deletedBytes: deletedBlobBytes } = await this.blobStore.deleteAllForAccount(auth.accountId);
+    const { deletedBlobs, deletedBytes: deletedBlobBytes } = await this.blobStore.deleteAllForAccount(accountId);
 
     const nextEpochAfterDelete = this.getVaultEpoch() + 1;
     const noteChangeSeqAfterDelete = this.getNoteChangeSeq();
@@ -2531,15 +2584,60 @@ export class VaultDO extends DurableObject<Env> {
       this.setMeta("note_change_seq", String(noteChangeSeqAfterDelete));
     });
 
-    const resp: AccountDeleteResponse = {
-      deleted: true,
-      accountId: auth.accountId,
-      deletedNotes,
-      deletedBlobs,
-      deletedBytes: deletedBlobBytes + catalogBytes + deletedNoteBytes,
-      serverTime: Date.now(),
-    };
-    return jsonResponse(resp);
+    return { deletedNotes, deletedBlobs, deletedBytes: deletedBlobBytes + catalogBytes + deletedNoteBytes };
+  }
+
+  private async handleAdminSummary(): Promise<Response> {
+    const devices = this.sql
+      .exec<{ device_name: string }>("SELECT device_name FROM devices WHERE revoked_at IS NULL ORDER BY created_at ASC")
+      .toArray();
+    const exists = devices.length > 0 && this.getMeta("deleted_at") === null;
+    let usedBytes = 0;
+    if (exists) {
+      const acct = this.getMeta("account_id") ?? "default";
+      usedBytes = (await this.blobStore.getTotalBlobBytes(acct)) + this.getCatalogBytes() + this.getNoteBytes();
+    }
+    return jsonResponse({
+      exists,
+      blocked: this.isBlocked(),
+      usedBytes,
+      deviceCount: devices.length,
+      deviceNames: devices.map((d) => d.device_name),
+    });
+  }
+
+  private async handleAdminBlock(request: Request): Promise<Response> {
+    let body: { blocked?: boolean };
+    try {
+      body = (await request.json()) as { blocked?: boolean };
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+    if (body.blocked === true) {
+      this.setMeta("blocked_at", String(Date.now()));
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.close(4003, "Account blocked");
+        } catch {
+          // ignore
+        }
+      }
+    } else {
+      this.sql.exec("DELETE FROM meta WHERE key = 'blocked_at'");
+    }
+    return jsonResponse({ ok: true, blocked: this.isBlocked() });
+  }
+
+  private async handleAdminDeleteAccount(): Promise<Response> {
+    const accountId = this.getMeta("account_id");
+    const hasDevices =
+      this.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM devices").toArray()[0].c > 0;
+    if (accountId === null || !hasDevices) {
+      // Nothing stored (pending request, or already deleted). Keep it that way.
+      return jsonResponse({ deleted: false, deletedBytes: 0 });
+    }
+    const result = await this.deleteAllAccountData(accountId, []);
+    return jsonResponse({ deleted: true, deletedBytes: result.deletedBytes });
   }
 
   private handleVaultWebSocket(request: Request, auth: VerifiedDevice): Response {
@@ -2635,6 +2733,11 @@ export class VaultDO extends DurableObject<Env> {
       if (verified.payload.accountId !== expectedAccountId) {
         this.sendWsError(ws, "UNAUTHORIZED", "Token account mismatch", authMsg.reqId);
         ws.close(4003, "Account mismatch");
+        return;
+      }
+      if (this.isBlocked()) {
+        this.sendWsError(ws, "ACCOUNT_BLOCKED", "The owner of this cloud has blocked this account", authMsg.reqId);
+        ws.close(4003, "Account blocked");
         return;
       }
       if (!this.isDeviceActive(verified.payload.deviceId)) {

@@ -1,4 +1,5 @@
 import type { PairCompleteResponse, Platform } from "../../../protocol/generated/ts/protocol.js";
+import { accessLimits, createAccessPolicy } from "../access/compose.js";
 import { randomToken, sha256Hex } from "../crypto/token.js";
 import type { OAuthStateRecord } from "../do/HostedRegistryDO.js";
 import {
@@ -90,9 +91,17 @@ function redirectWithFragment(baseUri: string, fragmentParams: Record<string, st
   });
 }
 
+/** ACCESS-GATE outcomes for an account that may not use the cloud (yet). */
+interface AccessRefusal {
+  code: "ACCOUNT_PENDING" | "ACCOUNT_BLOCKED" | "ACCESS_DENIED";
+  email: string;
+  message: string;
+}
+
 async function signInAndRegisterDevice(
   env: Env,
   registry: DurableObjectStub,
+  request: Request,
   params: {
     sub: string;
     email: string;
@@ -113,12 +122,15 @@ async function signInAndRegisterDevice(
   | {
       ok: false;
       capReached?: { position: number; activeAccounts: number; maxAccounts: number };
+      refused?: AccessRefusal;
       response: Response;
     }
 > {
   const subHash = await deriveGoogleSubHash(params.sub);
   const candidateAccountId = accountIdFromSubHash(subHash);
   const maxAccounts = parseNonNegativeInt(env.MAX_ACCOUNTS, DEFAULT_MAX_ACCOUNTS);
+  // ACCESS-GATE: the policy only matters for an email this cloud has never seen; the registry decides that.
+  const decision = createAccessPolicy(env).decideNewAccount({ email: params.email });
 
   const regRes = await registry.fetch("https://registry.internal/internal/accounts/signin", {
     method: "POST",
@@ -129,8 +141,23 @@ async function signInAndRegisterDevice(
       email: params.email,
       displayName: params.displayName ?? null,
       maxAccounts,
+      decision,
+      deviceName: params.deviceName,
+      clientIp: extractClientIp(request, isTrustedProxy(env)),
+      limits: accessLimits(env),
     }),
   });
+
+  if (regRes.status === 403) {
+    const capBody = (await regRes.clone().json()) as { code?: string; email?: string; message?: string };
+    if (capBody.code === "ACCOUNT_PENDING" || capBody.code === "ACCOUNT_BLOCKED" || capBody.code === "ACCESS_DENIED") {
+      return {
+        ok: false,
+        refused: { code: capBody.code, email: capBody.email ?? params.email, message: capBody.message ?? "" },
+        response: jsonResponse(capBody, 403),
+      };
+    }
+  }
 
   if (regRes.status === 403) {
     const capBody = (await regRes.json()) as {
@@ -383,7 +410,7 @@ export async function handleGoogleAuthCallback(
     return errorResponse(401, verified.code, verified.message);
   }
 
-  const signIn = await signInAndRegisterDevice(env, registry, {
+  const signIn = await signInAndRegisterDevice(env, registry, request, {
     sub: verified.claims.sub,
     email: verified.claims.email,
     displayName: verified.claims.name,
@@ -392,6 +419,13 @@ export async function handleGoogleAuthCallback(
   });
 
   if (!signIn.ok) {
+    if (signIn.refused) {
+      return redirectWithFragment(stored.redirectUri, {
+        error: signIn.refused.code.toLowerCase(),
+        email: signIn.refused.email,
+        error_description: signIn.refused.message,
+      });
+    }
     if (signIn.capReached) {
       return redirectWithFragment(stored.redirectUri, {
         error: "signup_cap_reached",
@@ -494,7 +528,7 @@ export async function handleGoogleTokenSignIn(
     return errorResponse(status, verified.code, verified.message);
   }
 
-  const signIn = await signInAndRegisterDevice(env, registry, {
+  const signIn = await signInAndRegisterDevice(env, registry, request, {
     sub: verified.claims.sub,
     email: verified.claims.email,
     displayName: verified.claims.name,
@@ -517,10 +551,16 @@ export async function handleWaitlistJoin(request: Request, env: Env): Promise<Re
   const limited = await checkHostedRateLimit(registry, env, request, "waitlist");
   if (limited) return limited;
 
+  let body: { email?: unknown };
+  try {
+    body = (await request.json()) as { email?: unknown };
+  } catch {
+    return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+  }
   return registry.fetch("https://registry.internal/internal/waitlist", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: request.body,
+    body: JSON.stringify({ email: body.email, maxWaitlist: accessLimits(env).maxWaitlist }),
   });
 }
 

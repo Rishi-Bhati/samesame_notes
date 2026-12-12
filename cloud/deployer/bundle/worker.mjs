@@ -1,3 +1,219 @@
+// src/env.ts
+var PAIRING_RELAY_ACCOUNT_ID = "__pairing_relay__";
+var BOOTSTRAP_GUARD_ACCOUNT_ID = "__bootstrap_guard__";
+var DEFAULT_TOKEN_TTL_SECONDS = 900;
+var DEFAULT_MAX_ACCOUNT_BYTES = 1024 * 1024 * 1024;
+var DEFAULT_MAX_BLOB_BYTES = 50 * 1024 * 1024;
+var DEFAULT_MAX_SHARE_BYTES = 5 * 1024 * 1024;
+var DEFAULT_NOTIFY_COALESCE_MS = 2e4;
+var DEFAULT_RATE_LIMIT_WINDOW_MS = 6e4;
+var DEFAULT_RATE_LIMIT_MAX_BOOTSTRAP = 5;
+var DEFAULT_RATE_LIMIT_MAX_PAIR = 10;
+var DEFAULT_RATE_LIMIT_MAX_AUTH = 20;
+var DEFAULT_RATE_LIMIT_MAX_SHARE_WRITES = 60;
+var DEFAULT_MAX_ACCOUNTS = 100;
+var DEFAULT_MAX_PENDING_ACCOUNTS = 50;
+var DEFAULT_RATE_LIMIT_MAX_ACCESS_REQUESTS_IP = 5;
+var DEFAULT_RATE_LIMIT_MAX_ACCESS_REQUESTS_EMAIL = 10;
+var ACCESS_REQUEST_WINDOW_MS = 60 * 60 * 1e3;
+var DEFAULT_MAX_WAITLIST = 500;
+function isTrustedProxy(env) {
+  const v = env.TRUSTED_PROXY?.trim().toLowerCase();
+  return v === "1" || v === "true";
+}
+function isDevMultiBootstrap(env) {
+  return env.DEV_MULTI_BOOTSTRAP?.trim() === "1";
+}
+var DEFAULT_GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
+var DEFAULT_GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
+var DEFAULT_GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
+function getServerMode(env) {
+  return (env.MODE ?? "selfhost").trim().toLowerCase() === "hosted" ? "hosted" : "selfhost";
+}
+function isHostedMode(env) {
+  return getServerMode(env) === "hosted";
+}
+function parsePositiveInt(raw, fallback) {
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
+function parseNonNegativeInt(raw, fallback) {
+  if (raw === void 0 || raw.trim() === "") return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : fallback;
+}
+function parseCsvList(raw) {
+  if (!raw) return [];
+  return raw.split(",").map((s) => s.trim()).filter((s) => s.length > 0);
+}
+
+// src/access/AccessPolicy.ts
+function normaliseEmail(email) {
+  return email.trim().toLowerCase();
+}
+function isListed(approvedEmails, email) {
+  return email !== null && approvedEmails.has(normaliseEmail(email));
+}
+var OpenAccessPolicy = class {
+  name = "open";
+  decideNewAccount() {
+    return "approved";
+  }
+};
+var ApprovalAccessPolicy = class {
+  name = "approval";
+  approvedEmails;
+  constructor(approvedEmails) {
+    this.approvedEmails = new Set(Array.from(approvedEmails, normaliseEmail));
+  }
+  decideNewAccount(candidate) {
+    return isListed(this.approvedEmails, candidate.email) ? "approved" : "pending";
+  }
+};
+var AllowlistAccessPolicy = class {
+  name = "allowlist";
+  approvedEmails;
+  constructor(approvedEmails) {
+    this.approvedEmails = new Set(Array.from(approvedEmails, normaliseEmail));
+  }
+  decideNewAccount(candidate) {
+    return isListed(this.approvedEmails, candidate.email) ? "approved" : "denied";
+  }
+};
+
+// src/access/RegistryAccessStore.ts
+var BASE = "https://registry.internal";
+var RegistryAccessStore = class {
+  constructor(registry) {
+    this.registry = registry;
+  }
+  registry;
+  async requestVaultAccess(request) {
+    const res = await this.registry.fetch(`${BASE}/internal/access/request-vault`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request)
+    });
+    if (!res.ok) throw new Error(`access registry returned HTTP ${res.status}`);
+    return await res.json();
+  }
+  async recordApproved(record) {
+    const res = await this.registry.fetch(`${BASE}/internal/access/record-approved`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(record)
+    });
+    if (!res.ok) throw new Error(`access registry returned HTTP ${res.status}`);
+  }
+  async list(status) {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+    const res = await this.registry.fetch(`${BASE}/internal/access/list${qs}`, { method: "GET" });
+    if (!res.ok) throw new Error(`access registry returned HTTP ${res.status}`);
+    return (await res.json()).accounts;
+  }
+  async get(accountId) {
+    const res = await this.registry.fetch(`${BASE}/internal/access/accounts/${encodeURIComponent(accountId)}`, {
+      method: "GET"
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`access registry returned HTTP ${res.status}`);
+    return await res.json();
+  }
+  async setStatus(accountId, status) {
+    const res = await this.registry.fetch(
+      `${BASE}/internal/access/accounts/${encodeURIComponent(accountId)}/status`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status })
+      }
+    );
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`access registry returned HTTP ${res.status}`);
+    return await res.json();
+  }
+  async remove(accountId) {
+    const res = await this.registry.fetch(`${BASE}/internal/accounts/${encodeURIComponent(accountId)}`, {
+      method: "DELETE"
+    });
+    if (!res.ok) return false;
+    return Boolean((await res.json()).deleted);
+  }
+};
+
+// src/access/VaultAccessControl.ts
+var BASE2 = "https://vault.internal";
+var DurableVaultAccessControl = class {
+  constructor(vaults) {
+    this.vaults = vaults;
+  }
+  vaults;
+  stub(accountId) {
+    return this.vaults.get(this.vaults.idFromName(accountId));
+  }
+  async summary(accountId) {
+    const res = await this.stub(accountId).fetch(`${BASE2}/internal/admin/summary`, {
+      method: "GET",
+      headers: { "X-Account-Id": accountId }
+    });
+    if (!res.ok) throw new Error(`vault summary returned HTTP ${res.status}`);
+    return await res.json();
+  }
+  async setBlocked(accountId, blocked) {
+    const res = await this.stub(accountId).fetch(`${BASE2}/internal/admin/block`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Account-Id": accountId },
+      body: JSON.stringify({ blocked })
+    });
+    if (!res.ok) throw new Error(`vault block returned HTTP ${res.status}`);
+  }
+  async deleteAccount(accountId) {
+    const res = await this.stub(accountId).fetch(`${BASE2}/internal/admin/delete-account`, {
+      method: "POST",
+      headers: { "X-Account-Id": accountId }
+    });
+    if (!res.ok) throw new Error(`vault delete returned HTTP ${res.status}`);
+    return await res.json();
+  }
+};
+
+// src/access/compose.ts
+function createAccessPolicy(env) {
+  const approved = parseCsvList(env.APPROVED_EMAILS);
+  switch ((env.ACCESS_POLICY ?? "").trim().toLowerCase()) {
+    case "open":
+      return new OpenAccessPolicy();
+    case "allowlist":
+      return new AllowlistAccessPolicy(approved);
+    default:
+      return new ApprovalAccessPolicy(approved);
+  }
+}
+function accessLimits(env) {
+  return {
+    maxPending: parseNonNegativeInt(env.MAX_PENDING_ACCOUNTS, DEFAULT_MAX_PENDING_ACCOUNTS),
+    maxRequestsPerIp: parsePositiveInt(env.RATE_LIMIT_MAX_ACCESS_REQUESTS_IP, DEFAULT_RATE_LIMIT_MAX_ACCESS_REQUESTS_IP),
+    maxRequestsPerEmail: parsePositiveInt(
+      env.RATE_LIMIT_MAX_ACCESS_REQUESTS_EMAIL,
+      DEFAULT_RATE_LIMIT_MAX_ACCESS_REQUESTS_EMAIL
+    ),
+    maxWaitlist: parsePositiveInt(env.MAX_WAITLIST, DEFAULT_MAX_WAITLIST)
+  };
+}
+function accessRegistryStub(env) {
+  if (!env.HOSTED_REGISTRY_DO) return null;
+  const name = env.HOSTED_REGISTRY_NAME?.trim() || "global";
+  return env.HOSTED_REGISTRY_DO.get(env.HOSTED_REGISTRY_DO.idFromName(name));
+}
+function createAccessStore(env) {
+  const stub = accessRegistryStub(env);
+  return stub ? new RegistryAccessStore(stub) : null;
+}
+function createVaultAccessControl(env) {
+  return new DurableVaultAccessControl(env.VAULT_DO);
+}
+
 // src/crypto/token.ts
 var encoder = new TextEncoder();
 var decoder = new TextDecoder();
@@ -146,51 +362,6 @@ function decodeShareToken(token) {
   } catch {
   }
   return null;
-}
-
-// src/env.ts
-var PAIRING_RELAY_ACCOUNT_ID = "__pairing_relay__";
-var BOOTSTRAP_GUARD_ACCOUNT_ID = "__bootstrap_guard__";
-var DEFAULT_TOKEN_TTL_SECONDS = 900;
-var DEFAULT_MAX_ACCOUNT_BYTES = 1024 * 1024 * 1024;
-var DEFAULT_MAX_BLOB_BYTES = 50 * 1024 * 1024;
-var DEFAULT_MAX_SHARE_BYTES = 5 * 1024 * 1024;
-var DEFAULT_NOTIFY_COALESCE_MS = 2e4;
-var DEFAULT_RATE_LIMIT_WINDOW_MS = 6e4;
-var DEFAULT_RATE_LIMIT_MAX_BOOTSTRAP = 5;
-var DEFAULT_RATE_LIMIT_MAX_PAIR = 10;
-var DEFAULT_RATE_LIMIT_MAX_AUTH = 20;
-var DEFAULT_RATE_LIMIT_MAX_SHARE_WRITES = 60;
-var DEFAULT_MAX_ACCOUNTS = 100;
-function isTrustedProxy(env) {
-  const v = env.TRUSTED_PROXY?.trim().toLowerCase();
-  return v === "1" || v === "true";
-}
-function isDevMultiBootstrap(env) {
-  return env.DEV_MULTI_BOOTSTRAP?.trim() === "1";
-}
-var DEFAULT_GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
-var DEFAULT_GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
-var DEFAULT_GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
-function getServerMode(env) {
-  return (env.MODE ?? "selfhost").trim().toLowerCase() === "hosted" ? "hosted" : "selfhost";
-}
-function isHostedMode(env) {
-  return getServerMode(env) === "hosted";
-}
-function parsePositiveInt(raw, fallback) {
-  if (!raw) return fallback;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
-}
-function parseNonNegativeInt(raw, fallback) {
-  if (raw === void 0 || raw.trim() === "") return fallback;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : fallback;
-}
-function parseCsvList(raw) {
-  if (!raw) return [];
-  return raw.split(",").map((s) => s.trim()).filter((s) => s.length > 0);
 }
 
 // src/http.ts
@@ -591,10 +762,11 @@ function redirectWithFragment(baseUri, fragmentParams) {
     }
   });
 }
-async function signInAndRegisterDevice(env, registry, params) {
+async function signInAndRegisterDevice(env, registry, request, params) {
   const subHash = await deriveGoogleSubHash(params.sub);
   const candidateAccountId = accountIdFromSubHash(subHash);
   const maxAccounts = parseNonNegativeInt(env.MAX_ACCOUNTS, DEFAULT_MAX_ACCOUNTS);
+  const decision = createAccessPolicy(env).decideNewAccount({ email: params.email });
   const regRes = await registry.fetch("https://registry.internal/internal/accounts/signin", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -603,9 +775,23 @@ async function signInAndRegisterDevice(env, registry, params) {
       accountId: candidateAccountId,
       email: params.email,
       displayName: params.displayName ?? null,
-      maxAccounts
+      maxAccounts,
+      decision,
+      deviceName: params.deviceName,
+      clientIp: extractClientIp(request, isTrustedProxy(env)),
+      limits: accessLimits(env)
     })
   });
+  if (regRes.status === 403) {
+    const capBody = await regRes.clone().json();
+    if (capBody.code === "ACCOUNT_PENDING" || capBody.code === "ACCOUNT_BLOCKED" || capBody.code === "ACCESS_DENIED") {
+      return {
+        ok: false,
+        refused: { code: capBody.code, email: capBody.email ?? params.email, message: capBody.message ?? "" },
+        response: jsonResponse(capBody, 403)
+      };
+    }
+  }
   if (regRes.status === 403) {
     const capBody = await regRes.json();
     return {
@@ -812,7 +998,7 @@ async function handleGoogleAuthCallback(request, env, fetcher = fetch) {
   if (!verified.ok) {
     return errorResponse(401, verified.code, verified.message);
   }
-  const signIn = await signInAndRegisterDevice(env, registry, {
+  const signIn = await signInAndRegisterDevice(env, registry, request, {
     sub: verified.claims.sub,
     email: verified.claims.email,
     displayName: verified.claims.name,
@@ -820,6 +1006,13 @@ async function handleGoogleAuthCallback(request, env, fetcher = fetch) {
     platform: stored.platform
   });
   if (!signIn.ok) {
+    if (signIn.refused) {
+      return redirectWithFragment(stored.redirectUri, {
+        error: signIn.refused.code.toLowerCase(),
+        email: signIn.refused.email,
+        error_description: signIn.refused.message
+      });
+    }
     if (signIn.capReached) {
       return redirectWithFragment(stored.redirectUri, {
         error: "signup_cap_reached",
@@ -901,7 +1094,7 @@ async function handleGoogleTokenSignIn(request, env, fetcher = fetch) {
     const status = verified.code === "SERVER_MISCONFIGURED" || verified.code === "JWKS_UNAVAILABLE" ? 503 : 401;
     return errorResponse(status, verified.code, verified.message);
   }
-  const signIn = await signInAndRegisterDevice(env, registry, {
+  const signIn = await signInAndRegisterDevice(env, registry, request, {
     sub: verified.claims.sub,
     email: verified.claims.email,
     displayName: verified.claims.name,
@@ -921,10 +1114,16 @@ async function handleWaitlistJoin(request, env) {
   }
   const limited = await checkHostedRateLimit(registry, env, request, "waitlist");
   if (limited) return limited;
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+  }
   return registry.fetch("https://registry.internal/internal/waitlist", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: request.body
+    body: JSON.stringify({ email: body.email, maxWaitlist: accessLimits(env).maxWaitlist })
   });
 }
 async function deleteHostedAccountMapping(env, accountId) {
@@ -946,9 +1145,516 @@ async function getHostedRegistryStatus(env) {
   return await res.json();
 }
 
+// src/access/adminAuth.ts
+var ADMIN_MIN_TOKEN_LENGTH = 16;
+var ADMIN_SESSION_COOKIE = "__Host-samesame_admin";
+var ADMIN_SESSION_TTL_SECONDS = 8 * 60 * 60;
+var encoder3 = new TextEncoder();
+var decoder3 = new TextDecoder();
+function configuredAdminToken(env) {
+  const token = env.ADMIN_TOKEN?.trim() ?? "";
+  return token.length >= ADMIN_MIN_TOKEN_LENGTH ? token : null;
+}
+async function adminTokenMatches(env, presented) {
+  const expected = configuredAdminToken(env);
+  if (!expected || typeof presented !== "string" || presented.length === 0 || presented.length > 1024) return false;
+  const [a, b] = await Promise.all([sha256Hex(presented.trim()), sha256Hex(expected)]);
+  return timingSafeEqual(a, b);
+}
+async function hmacKey(adminToken) {
+  const material = await crypto.subtle.digest("SHA-256", encoder3.encode(`samesame-admin-session-v1:${adminToken}`));
+  return crypto.subtle.importKey("raw", material, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+}
+async function hmac(adminToken, data) {
+  const key = await hmacKey(adminToken);
+  return toBase64Url(new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder3.encode(data))));
+}
+async function issueAdminSession(env, nowMs = Date.now()) {
+  const token = configuredAdminToken(env);
+  if (!token) throw new Error("ADMIN_TOKEN is not configured");
+  const sid = toBase64Url(crypto.getRandomValues(new Uint8Array(18)));
+  const payload = toBase64Url(
+    encoder3.encode(JSON.stringify({ sid, exp: Math.floor(nowMs / 1e3) + ADMIN_SESSION_TTL_SECONDS }))
+  );
+  return `${payload}.${await hmac(token, `session:${payload}`)}`;
+}
+function readCookie(request, name) {
+  const header = request.headers.get("Cookie");
+  if (!header) return null;
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx < 0) continue;
+    if (part.slice(0, idx).trim() === name) return part.slice(idx + 1).trim();
+  }
+  return null;
+}
+async function readAdminSession(env, request, nowMs = Date.now()) {
+  const token = configuredAdminToken(env);
+  const raw = readCookie(request, ADMIN_SESSION_COOKIE);
+  if (!token || !raw) return null;
+  const dot = raw.indexOf(".");
+  if (dot <= 0) return null;
+  const payload = raw.slice(0, dot);
+  const sig = raw.slice(dot + 1);
+  if (!timingSafeEqual(sig, await hmac(token, `session:${payload}`))) return null;
+  try {
+    const parsed = JSON.parse(decoder3.decode(fromBase64Url(payload)));
+    if (typeof parsed.sid !== "string" || typeof parsed.exp !== "number") return null;
+    if (parsed.exp * 1e3 <= nowMs) return null;
+    return { sid: parsed.sid, exp: parsed.exp };
+  } catch {
+    return null;
+  }
+}
+async function csrfTokenFor(env, session) {
+  const token = configuredAdminToken(env);
+  if (!token) throw new Error("ADMIN_TOKEN is not configured");
+  return hmac(token, `csrf:${session.sid}`);
+}
+async function csrfTokenValid(env, session, presented) {
+  if (!presented) return false;
+  return timingSafeEqual(presented, await csrfTokenFor(env, session));
+}
+function sessionCookieHeader(value) {
+  return `${ADMIN_SESSION_COOKIE}=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${ADMIN_SESSION_TTL_SECONDS}`;
+}
+function clearSessionCookieHeader() {
+  return `${ADMIN_SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
+}
+function sameOriginPost(request, env) {
+  const origin = request.headers.get("Origin");
+  if (origin === null) {
+    return true;
+  }
+  const own = new URL(request.url).origin;
+  const configured = env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "");
+  return origin === own || configured !== void 0 && configured !== "" && origin === configured;
+}
+
+// src/access/adminPages.ts
+function escapeHtml(value) {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = bytes / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v.toFixed(v >= 10 ? 0 : 1)} ${units[i]}`;
+}
+function formatTime(ms) {
+  if (!ms) return "\u2014";
+  return new Date(ms).toISOString().replace("T", " ").slice(0, 16) + " UTC";
+}
+var STYLE = `
+  :root { color-scheme: light dark; --bg:#f8f9fc; --fg:#1b1b1f; --muted:#5d606a; --card:#fff; --line:#dfe2ea;
+    --accent:#2f5bd3; --danger:#b3261e; --ok:#1e7b34; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#121316; --fg:#e4e5ea; --muted:#a3a6b0; --card:#1c1d21;
+    --line:#2e3038; --accent:#8fb0ff; --danger:#ffb4ab; --ok:#7fd99a; } }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; margin: 0; background: var(--bg); color: var(--fg); }
+  main { max-width: 960px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; } h2 { font-size: 1.05rem; margin: 28px 0 8px; }
+  p.muted, .muted { color: var(--muted); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin: 8px 0; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+  .who { font-weight: 600; word-break: break-all; }
+  .meta { font-size: .85rem; color: var(--muted); }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  form { margin: 0; display: inline-flex; gap: 6px; align-items: center; }
+  button { font: inherit; border-radius: 8px; border: 1px solid var(--line); padding: 6px 12px; cursor: pointer;
+    background: var(--card); color: var(--fg); }
+  button.approve { border-color: var(--ok); color: var(--ok); }
+  button.block, button.delete { border-color: var(--danger); color: var(--danger); }
+  input[type=password] { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line);
+    width: 100%; max-width: 420px; background: var(--card); color: var(--fg); }
+  .badge { font-size: .75rem; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; color: var(--muted); }
+  .error { color: var(--danger); } .notice { color: var(--ok); }
+  header.top { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+  label.confirm { font-size: .8rem; color: var(--muted); display: inline-flex; gap: 4px; align-items: center; }
+`;
+function page(title, body) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<title>${escapeHtml(title)}</title>
+<style>${STYLE}</style>
+</head>
+<body><main>${body}</main></body>
+</html>`;
+}
+function renderAdminNotConfigured() {
+  return page(
+    "Cloud admin",
+    `<h1>Cloud admin is off</h1>
+<p class="muted">Set the <code>ADMIN_TOKEN</code> secret (16 or more characters) on this Worker to turn it on:
+<code>wrangler secret put ADMIN_TOKEN</code>.</p>`
+  );
+}
+function renderAdminLogin(error) {
+  return page(
+    "Cloud admin sign-in",
+    `<h1>Cloud admin</h1>
+<p class="muted">Enter the admin token you set with <code>wrangler secret put ADMIN_TOKEN</code>.</p>
+${error ? `<p class="error">${escapeHtml(error)}</p>` : ""}
+<form method="post" action="/admin/login" class="card" style="display:flex;flex-direction:column;align-items:flex-start;gap:10px">
+  <label for="token">Admin token</label>
+  <input id="token" name="token" type="password" autocomplete="current-password" required />
+  <button type="submit">Sign in</button>
+</form>`
+  );
+}
+function actionForm(csrf, accountId, action, label, extra = "") {
+  return `<form method="post" action="/admin/action">
+<input type="hidden" name="csrf" value="${escapeHtml(csrf)}" />
+<input type="hidden" name="accountId" value="${escapeHtml(accountId)}" />
+<input type="hidden" name="action" value="${action}" />
+${extra}<button type="submit" class="${action}">${label}</button>
+</form>`;
+}
+function accountCard(a, csrf) {
+  const who = a.kind === "google" ? escapeHtml(a.email ?? a.accountId) : a.owner ? `Owner vault <span class="badge">${escapeHtml(a.accountId)}</span>` : `Vault request <span class="badge">${escapeHtml(a.accountId)}</span>`;
+  const devices = a.deviceNames.length > 0 ? a.deviceNames.join(", ") : a.deviceName ?? "\u2014";
+  const meta = [
+    a.displayName ? escapeHtml(a.displayName) : null,
+    `device: ${escapeHtml(devices)}`,
+    `${a.status === "pending" ? "asked" : "since"} ${formatTime(a.requestedAt)}`,
+    `last seen ${formatTime(a.lastSeenAt)}`,
+    a.status === "pending" ? null : `uses ${formatBytes(a.usedBytes)}`
+  ].filter((x) => x !== null).join(" \xB7 ");
+  const buttons = [];
+  if (a.status !== "approved") buttons.push(actionForm(csrf, a.accountId, "approve", a.status === "blocked" ? "Unblock" : "Approve"));
+  if (a.status !== "blocked") buttons.push(actionForm(csrf, a.accountId, "block", "Block"));
+  buttons.push(
+    actionForm(
+      csrf,
+      a.accountId,
+      "delete",
+      "Delete account",
+      `<label class="confirm"><input type="checkbox" name="confirm" value="yes" required /> sure</label>`
+    )
+  );
+  return `<div class="card"><div class="row"><div><div class="who">${who}</div><div class="meta">${meta}</div></div>
+<div class="actions">${buttons.join("")}</div></div></div>`;
+}
+function section(title, accounts, csrf, empty) {
+  return `<h2>${title} (${accounts.length})</h2>${accounts.length === 0 ? `<p class="muted">${empty}</p>` : accounts.map((a) => accountCard(a, csrf)).join("")}`;
+}
+function renderAdminDashboard(params) {
+  const { listing, csrf } = params;
+  const pending = listing.accounts.filter((a) => a.status === "pending");
+  const approved = listing.accounts.filter((a) => a.status === "approved");
+  const blocked = listing.accounts.filter((a) => a.status === "blocked");
+  return page(
+    "Cloud admin",
+    `<header class="top"><div><h1>Cloud admin</h1>
+<p class="muted">Mode: ${escapeHtml(params.mode)} \xB7 New accounts: ${escapeHtml(params.policy)}</p></div>
+<form method="post" action="/admin/logout"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}" />
+<button type="submit">Sign out</button></form></header>
+${params.notice ? `<p class="notice">${escapeHtml(params.notice)}</p>` : ""}
+${section("Waiting for approval", pending, csrf, "Nobody is waiting.")}
+${section("Approved", approved, csrf, "No approved accounts yet.")}
+${section("Blocked", blocked, csrf, "Nobody is blocked.")}`
+  );
+}
+
+// src/access/AdminService.ts
+var MAX_USAGE_LOOKUPS = 200;
+var AdminService = class {
+  constructor(store, vaults, ownerAccountId) {
+    this.store = store;
+    this.vaults = vaults;
+    this.ownerAccountId = ownerAccountId;
+  }
+  store;
+  vaults;
+  ownerAccountId;
+  async ownerRecord(owner) {
+    return {
+      accountId: owner,
+      kind: "selfhost",
+      email: null,
+      displayName: null,
+      status: "approved",
+      deviceName: null,
+      requestedAt: 0,
+      lastSeenAt: 0,
+      decidedAt: null
+    };
+  }
+  async list() {
+    const records = this.store ? await this.store.list() : [];
+    const owner = await this.ownerAccountId();
+    if (owner && !records.some((r) => r.accountId === owner)) {
+      records.unshift(await this.ownerRecord(owner));
+    }
+    let lookups = 0;
+    const accounts = await Promise.all(
+      records.map(async (r) => {
+        const view = { ...r, usedBytes: 0, deviceCount: 0, deviceNames: [], owner: r.accountId === owner };
+        if (r.status === "pending" || lookups >= MAX_USAGE_LOOKUPS) return view;
+        lookups++;
+        try {
+          const s = await this.vaults.summary(r.accountId);
+          view.usedBytes = s.usedBytes;
+          view.deviceCount = s.deviceCount;
+          view.deviceNames = s.deviceNames;
+          if (s.blocked && view.status === "approved") view.status = "blocked";
+        } catch {
+        }
+        return view;
+      })
+    );
+    const counts = { approved: 0, pending: 0, blocked: 0 };
+    for (const a of accounts) counts[a.status]++;
+    return { accounts, counts };
+  }
+  /** Makes sure a record exists for the self-host owner vault (made before ACCESS-GATE), so it can be blocked. */
+  async current(accountId) {
+    if (!this.store) return null;
+    const existing = await this.store.get(accountId);
+    if (existing) return existing;
+    if (accountId === await this.ownerAccountId()) {
+      await this.store.recordApproved({ accountId, kind: "selfhost", deviceName: null });
+      return this.store.get(accountId);
+    }
+    return null;
+  }
+  noStore() {
+    return { ok: false, status: 503, code: "ACCESS_REGISTRY_MISSING", message: "Access registry is not configured" };
+  }
+  notFound() {
+    return { ok: false, status: 404, code: "ACCOUNT_NOT_FOUND", message: "No such account or request" };
+  }
+  async approve(accountId) {
+    if (!this.store) return this.noStore();
+    const before = await this.current(accountId);
+    if (!before) return this.notFound();
+    const after = await this.store.setStatus(accountId, "approved");
+    if (before.status === "blocked") await this.vaults.setBlocked(accountId, false);
+    return { ok: true, account: after };
+  }
+  async block(accountId) {
+    if (!this.store) return this.noStore();
+    const before = await this.current(accountId);
+    if (!before) return this.notFound();
+    const after = await this.store.setStatus(accountId, "blocked");
+    if (before.status !== "pending") await this.vaults.setBlocked(accountId, true);
+    return { ok: true, account: after };
+  }
+  async delete(accountId) {
+    if (!this.store) return this.noStore();
+    const before = await this.current(accountId);
+    if (!before) return this.notFound();
+    let deletedBytes = 0;
+    if (before.status !== "pending") {
+      deletedBytes = (await this.vaults.deleteAccount(accountId)).deletedBytes;
+    }
+    await this.store.remove(accountId);
+    return { ok: true, account: null, deletedBytes };
+  }
+};
+
+// src/access/adminRoutes.ts
+var ADMIN_LOGIN_MAX_PER_MINUTE = 10;
+var PAGE_HEADERS = {
+  "Content-Type": "text/html; charset=utf-8",
+  "Cache-Control": "no-store",
+  "X-Frame-Options": "DENY",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+};
+function html(body, status = 200, extra) {
+  return new Response(body, { status, headers: { ...PAGE_HEADERS, ...extra } });
+}
+function redirect(location, extra) {
+  return new Response(null, { status: 303, headers: { Location: location, "Cache-Control": "no-store", ...extra } });
+}
+function apiError(status, code, message, extra) {
+  return jsonResponse({ code, message }, status, { "Cache-Control": "no-store", ...extra });
+}
+function createAdminService(env) {
+  const hosted = getServerMode(env) === "hosted";
+  return new AdminService(createAccessStore(env), createVaultAccessControl(env), async () => {
+    if (hosted) return null;
+    const guard = env.VAULT_DO.get(env.VAULT_DO.idFromName(BOOTSTRAP_GUARD_ACCOUNT_ID));
+    const res = await guard.fetch("https://do.internal/internal/bootstrap-guard/status", { method: "GET" });
+    if (!res.ok) return null;
+    return (await res.json()).claimedAccountId ?? null;
+  });
+}
+async function overLimit(env, request, bucket, max) {
+  const registry = accessRegistryStub(env);
+  if (!registry) return false;
+  const ip = extractClientIp(request, isTrustedProxy(env));
+  const res = await registry.fetch("https://registry.internal/internal/rate-limit", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ bucketKey: `${bucket}:${ip}`, maxRequests: max })
+  });
+  return res.status === 429;
+}
+async function runAction(service, action, accountId) {
+  switch (action) {
+    case "approve":
+      return service.approve(accountId);
+    case "block":
+      return service.block(accountId);
+    case "delete":
+      return service.delete(accountId);
+    default:
+      return { ok: false, status: 400, code: "INVALID_ACTION", message: "action must be approve, block or delete" };
+  }
+}
+var NOTICES = {
+  approve: "Approved. They can sync after they try again.",
+  block: "Blocked. Their devices are signed out of sync.",
+  delete: "Account deleted."
+};
+async function handleAdminPage(request, env, path) {
+  const method = request.method;
+  if (!configuredAdminToken(env)) {
+    return html(renderAdminNotConfigured(), 503);
+  }
+  if (path === "/admin" || path === "/admin/") {
+    if (method !== "GET") return html(renderAdminLogin(), 405);
+    const session2 = await readAdminSession(env, request);
+    if (!session2) return html(renderAdminLogin());
+    const service = createAdminService(env);
+    const url = new URL(request.url);
+    const done = url.searchParams.get("done") ?? "";
+    return html(
+      renderAdminDashboard({
+        listing: await service.list(),
+        csrf: await csrfTokenFor(env, session2),
+        mode: getServerMode(env),
+        policy: createAccessPolicy(env).name,
+        notice: NOTICES[done]
+      })
+    );
+  }
+  if (method !== "POST") return null;
+  if (!sameOriginPost(request, env)) {
+    return html(renderAdminLogin("This form must be sent from this page."), 403);
+  }
+  let form;
+  try {
+    form = await request.formData();
+  } catch {
+    return html(renderAdminLogin("Bad form."), 400);
+  }
+  if (path === "/admin/login") {
+    if (await overLimit(env, request, "admin_login", ADMIN_LOGIN_MAX_PER_MINUTE)) {
+      return html(renderAdminLogin("Too many tries. Wait a minute."), 429, { "Retry-After": "60" });
+    }
+    const presented = form.get("token");
+    if (!await adminTokenMatches(env, typeof presented === "string" ? presented : null)) {
+      return html(renderAdminLogin("That token is not right."), 401);
+    }
+    return redirect("/admin", { "Set-Cookie": sessionCookieHeader(await issueAdminSession(env)) });
+  }
+  const session = await readAdminSession(env, request);
+  const csrf = form.get("csrf");
+  if (!session || !await csrfTokenValid(env, session, typeof csrf === "string" ? csrf : null)) {
+    return html(renderAdminLogin("Your admin session ended. Sign in again."), 403);
+  }
+  if (path === "/admin/logout") {
+    return redirect("/admin", { "Set-Cookie": clearSessionCookieHeader() });
+  }
+  if (path === "/admin/action") {
+    const action = String(form.get("action") ?? "");
+    const accountId = String(form.get("accountId") ?? "").trim();
+    if (!accountId) return html(renderAdminLogin("Missing account."), 400);
+    if (action === "delete" && form.get("confirm") !== "yes") {
+      return redirect("/admin");
+    }
+    const result = await runAction(createAdminService(env), action, accountId);
+    if (!result.ok) {
+      return html(renderAdminLogin(result.message), result.status);
+    }
+    return redirect(`/admin?done=${encodeURIComponent(action)}`);
+  }
+  return null;
+}
+async function handleAdminApi(request, env, path) {
+  if (!configuredAdminToken(env)) {
+    return apiError(503, "ADMIN_NOT_CONFIGURED", "Set the ADMIN_TOKEN secret to use the admin API");
+  }
+  if (!await adminTokenMatches(env, extractBearerToken(request))) {
+    if (await overLimit(env, request, "admin_api_fail", DEFAULT_RATE_LIMIT_MAX_AUTH)) {
+      return apiError(429, "RATE_LIMITED", "Too many failed admin requests", { "Retry-After": "60" });
+    }
+    return apiError(401, "UNAUTHORIZED", "Admin token required");
+  }
+  const method = request.method;
+  const service = createAdminService(env);
+  if (path === "/api/admin/accounts" && method === "GET") {
+    const listing = await service.list();
+    const status = new URL(request.url).searchParams.get("status");
+    const accounts = status ? listing.accounts.filter((a) => a.status === status) : listing.accounts;
+    return jsonResponse({ accounts, counts: listing.counts }, 200, { "Cache-Control": "no-store" });
+  }
+  const actionMatch = path.match(/^\/api\/admin\/accounts\/([^/]+)\/(approve|block)$/);
+  const itemMatch = path.match(/^\/api\/admin\/accounts\/([^/]+)$/);
+  let accountId = null;
+  let action = null;
+  try {
+    if (actionMatch && method === "POST") {
+      accountId = decodeURIComponent(actionMatch[1]);
+      action = actionMatch[2];
+    } else if (itemMatch && method === "DELETE") {
+      accountId = decodeURIComponent(itemMatch[1]);
+      action = "delete";
+    }
+  } catch {
+    return apiError(400, "INVALID_PATH", "Malformed percent-encoding in path");
+  }
+  if (!accountId || !action) return apiError(404, "NOT_FOUND", `No admin route for ${method} ${path}`);
+  const result = await runAction(service, action, accountId);
+  if (!result.ok) return apiError(result.status, result.code, result.message);
+  return jsonResponse(
+    { ok: true, action, accountId, account: result.account, ...result.deletedBytes !== void 0 ? { deletedBytes: result.deletedBytes } : {} },
+    200,
+    { "Cache-Control": "no-store" }
+  );
+}
+async function handleAdminRequest(request, env) {
+  const path = new URL(request.url).pathname;
+  if (path === "/admin" || path.startsWith("/admin/")) {
+    return await handleAdminPage(request, env, path) ?? html(renderAdminLogin(), 404);
+  }
+  if (path.startsWith("/api/admin/") || path === "/api/admin") {
+    return handleAdminApi(request, env, path);
+  }
+  return null;
+}
+
 // src/do/HostedRegistryDO.ts
 import { DurableObject } from "cloudflare:workers";
 var EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+var ACCESS_STATUSES = /* @__PURE__ */ new Set(["approved", "pending", "blocked"]);
+var SELFHOST_SUB_PREFIX = "selfhost:";
+function toAccessRecord(r) {
+  return {
+    accountId: r.account_id,
+    kind: r.kind === "selfhost" ? "selfhost" : "google",
+    email: r.email ? r.email : null,
+    displayName: r.display_name,
+    status: ACCESS_STATUSES.has(r.status) ? r.status : "pending",
+    deviceName: r.device_name,
+    requestedAt: r.created_at,
+    lastSeenAt: r.last_login_at,
+    decidedAt: r.decided_at
+  };
+}
 var HostedRegistryDO = class extends DurableObject {
   sql;
   constructor(ctx, env) {
@@ -1001,6 +1707,58 @@ var HostedRegistryDO = class extends DurableObject {
         count INTEGER NOT NULL
       );
     `);
+    const columns = new Set(
+      this.sql.exec("PRAGMA table_info(accounts)").toArray().map((c) => c.name)
+    );
+    if (!columns.has("status")) {
+      this.sql.exec("ALTER TABLE accounts ADD COLUMN status TEXT NOT NULL DEFAULT 'approved'");
+    }
+    if (!columns.has("kind")) {
+      this.sql.exec("ALTER TABLE accounts ADD COLUMN kind TEXT NOT NULL DEFAULT 'google'");
+    }
+    if (!columns.has("device_name")) {
+      this.sql.exec("ALTER TABLE accounts ADD COLUMN device_name TEXT");
+    }
+    if (!columns.has("decided_at")) {
+      this.sql.exec("ALTER TABLE accounts ADD COLUMN decided_at INTEGER");
+    }
+    this.sql.exec("CREATE INDEX IF NOT EXISTS idx_accounts_status ON accounts(status)");
+  }
+  countByStatus(status) {
+    return this.sql.exec("SELECT COUNT(*) AS c FROM accounts WHERE status = ?", status).toArray()[0].c;
+  }
+  /**
+   * Counts one hit against a fixed-window bucket; returns seconds to wait when over the limit, else 0.
+   * Call inside a transaction.
+   */
+  consumeBucket(bucketKey, maxRequests, windowMs, now) {
+    const rows = this.sql.exec(
+      "SELECT window_start, count FROM rate_limits WHERE bucket_key = ?",
+      bucketKey
+    ).toArray();
+    if (rows.length === 0 || now - rows[0].window_start >= windowMs) {
+      this.sql.exec(
+        `INSERT INTO rate_limits (bucket_key, window_start, count) VALUES (?, ?, 1)
+         ON CONFLICT(bucket_key) DO UPDATE SET window_start = excluded.window_start, count = 1`,
+        bucketKey,
+        now
+      );
+      return 0;
+    }
+    if (rows[0].count >= maxRequests) {
+      return Math.ceil(Math.max(1e3, windowMs - (now - rows[0].window_start)) / 1e3);
+    }
+    this.sql.exec("UPDATE rate_limits SET count = count + 1 WHERE bucket_key = ?", bucketKey);
+    return 0;
+  }
+  limitsFrom(wire) {
+    const pick = (v, fallback) => typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : fallback;
+    return {
+      maxPending: pick(wire?.maxPending, DEFAULT_MAX_PENDING_ACCOUNTS),
+      maxRequestsPerIp: Math.max(1, pick(wire?.maxRequestsPerIp, DEFAULT_RATE_LIMIT_MAX_ACCESS_REQUESTS_IP)),
+      maxRequestsPerEmail: Math.max(1, pick(wire?.maxRequestsPerEmail, DEFAULT_RATE_LIMIT_MAX_ACCESS_REQUESTS_EMAIL)),
+      maxWaitlist: Math.max(1, pick(wire?.maxWaitlist, this.getMaxWaitlist()))
+    };
   }
   getMaxAccounts(override) {
     if (override !== void 0 && Number.isFinite(override) && override >= 0) {
@@ -1042,6 +1800,23 @@ var HostedRegistryDO = class extends DurableObject {
     }
     if (method === "GET" && path === "/internal/status") {
       return this.handleStatus();
+    }
+    if (method === "GET" && path === "/internal/access/list") {
+      return this.handleAccessList(url);
+    }
+    if (method === "POST" && path === "/internal/access/request-vault") {
+      return this.handleAccessRequestVault(request);
+    }
+    if (method === "POST" && path === "/internal/access/record-approved") {
+      return this.handleAccessRecordApproved(request);
+    }
+    const accessMatch = path.match(/^\/internal\/access\/accounts\/([^/]+)$/);
+    if (accessMatch && method === "GET") {
+      return this.handleAccessGet(decodeURIComponent(accessMatch[1]));
+    }
+    const accessStatusMatch = path.match(/^\/internal\/access\/accounts\/([^/]+)\/status$/);
+    if (accessStatusMatch && method === "POST") {
+      return this.handleAccessSetStatus(request, decodeURIComponent(accessStatusMatch[1]));
     }
     return errorResponse(404, "NOT_FOUND", `Unknown HostedRegistryDO route: ${method} ${path}`);
   }
@@ -1103,23 +1878,60 @@ var HostedRegistryDO = class extends DurableObject {
     const accountId = body.accountId?.trim() ?? "";
     const email = body.email?.trim() ?? "";
     const displayName = body.displayName?.trim() || null;
-    if (!subHash || !accountId || !email) {
+    if (!subHash || !accountId || !email || subHash.startsWith(SELFHOST_SUB_PREFIX)) {
       return errorResponse(400, "INVALID_REQUEST", "subHash, accountId, and email are required");
     }
+    const decision = body.decision === "approved" || body.decision === "denied" ? body.decision : "pending";
+    const deviceName = body.deviceName?.trim().slice(0, 120) || null;
+    const clientIp = body.clientIp?.trim() || "unknown";
+    const limits = this.limitsFrom(body.limits);
     const maxAccounts = this.getMaxAccounts(body.maxAccounts);
     const now = Date.now();
     const emailLower = email.toLowerCase();
     const result = this.ctx.storage.transactionSync(() => {
-      const existing = this.sql.exec("SELECT account_id, email, display_name, created_at FROM accounts WHERE sub_hash = ?", subHash).toArray();
+      const existing = this.sql.exec("SELECT account_id, email, display_name, created_at, status FROM accounts WHERE sub_hash = ?", subHash).toArray();
       if (existing.length > 0) {
         const row = existing[0];
-        this.sql.exec(
-          "UPDATE accounts SET email = ?, display_name = ?, last_login_at = ? WHERE sub_hash = ?",
-          email,
-          displayName ?? row.display_name,
-          now,
-          subHash
-        );
+        if (row.status === "blocked") {
+          return { kind: "blocked" };
+        }
+        if (row.status !== "approved") {
+          if (decision === "approved" && this.countByStatus("approved") < maxAccounts) {
+            this.sql.exec(
+              "UPDATE accounts SET status = 'approved', decided_at = ?, email = ?, display_name = ?, last_login_at = ? WHERE sub_hash = ?",
+              now,
+              email,
+              displayName ?? row.display_name,
+              now,
+              subHash
+            );
+          } else {
+            const retry = this.consumeBucket(
+              `access_email:${emailLower}`,
+              limits.maxRequestsPerEmail,
+              ACCESS_REQUEST_WINDOW_MS,
+              now
+            );
+            if (retry > 0) return { kind: "rate_limited", retryAfterSeconds: retry };
+            this.sql.exec(
+              "UPDATE accounts SET email = ?, display_name = ?, last_login_at = ?, device_name = COALESCE(?, device_name) WHERE sub_hash = ?",
+              email,
+              displayName ?? row.display_name,
+              now,
+              deviceName,
+              subHash
+            );
+            return { kind: "pending", isNew: false };
+          }
+        } else {
+          this.sql.exec(
+            "UPDATE accounts SET email = ?, display_name = ?, last_login_at = ? WHERE sub_hash = ?",
+            email,
+            displayName ?? row.display_name,
+            now,
+            subHash
+          );
+        }
         return {
           kind: "existing",
           account: {
@@ -1131,8 +1943,47 @@ var HostedRegistryDO = class extends DurableObject {
           }
         };
       }
-      const activeCount = this.sql.exec("SELECT COUNT(*) AS c FROM accounts").toArray()[0].c;
+      if (decision === "denied") {
+        return { kind: "denied" };
+      }
+      if (decision === "pending") {
+        const ipRetry = this.consumeBucket(
+          `access_ip:${clientIp}`,
+          limits.maxRequestsPerIp,
+          ACCESS_REQUEST_WINDOW_MS,
+          now
+        );
+        if (ipRetry > 0) return { kind: "rate_limited", retryAfterSeconds: ipRetry };
+        const emailRetry = this.consumeBucket(
+          `access_email:${emailLower}`,
+          limits.maxRequestsPerEmail,
+          ACCESS_REQUEST_WINDOW_MS,
+          now
+        );
+        if (emailRetry > 0) return { kind: "rate_limited", retryAfterSeconds: emailRetry };
+        if (this.countByStatus("pending") >= limits.maxPending) {
+          return { kind: "pending_full" };
+        }
+        this.sql.exec(
+          `INSERT INTO accounts (sub_hash, account_id, email, display_name, created_at, last_login_at, status, kind, device_name)
+           VALUES (?, ?, ?, ?, ?, ?, 'pending', 'google', ?)`,
+          subHash,
+          accountId,
+          email,
+          displayName,
+          now,
+          now,
+          deviceName
+        );
+        return { kind: "pending", isNew: true };
+      }
+      const activeCount = this.countByStatus("approved");
       if (activeCount >= maxAccounts) {
+        const waitlistCount = this.sql.exec("SELECT COUNT(*) AS c FROM waitlist").toArray()[0].c;
+        const onList = this.sql.exec("SELECT COUNT(*) AS c FROM waitlist WHERE email_lower = ?", emailLower).toArray()[0].c > 0;
+        if (!onList && waitlistCount >= limits.maxWaitlist) {
+          return { kind: "pending_full" };
+        }
         this.sql.exec(
           `INSERT INTO waitlist (email_lower, email, sub_hash, created_at) VALUES (?, ?, ?, ?)
            ON CONFLICT(email_lower) DO UPDATE SET sub_hash = COALESCE(waitlist.sub_hash, excluded.sub_hash)`,
@@ -1151,13 +2002,15 @@ var HostedRegistryDO = class extends DurableObject {
         };
       }
       this.sql.exec(
-        `INSERT INTO accounts (sub_hash, account_id, email, display_name, created_at, last_login_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO accounts (sub_hash, account_id, email, display_name, created_at, last_login_at, status, kind, device_name, decided_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'approved', 'google', ?, ?)`,
         subHash,
         accountId,
         email,
         displayName,
         now,
+        now,
+        deviceName,
         now
       );
       this.sql.exec("DELETE FROM waitlist WHERE email_lower = ?", emailLower);
@@ -1172,27 +2025,223 @@ var HostedRegistryDO = class extends DurableObject {
         }
       };
     });
-    if (result.kind === "cap_reached") {
-      return jsonResponse(
-        {
-          code: "SIGNUP_CAP_REACHED",
-          message: "Hosted sign-up cap reached; you have been added to the waitlist",
-          waitlisted: true,
-          position: result.position,
-          activeAccounts: result.activeAccounts,
-          maxAccounts: result.maxAccounts
-        },
-        403
-      );
+    switch (result.kind) {
+      case "cap_reached":
+        return jsonResponse(
+          {
+            code: "SIGNUP_CAP_REACHED",
+            message: "Hosted sign-up cap reached; you have been added to the waitlist",
+            waitlisted: true,
+            position: result.position,
+            activeAccounts: result.activeAccounts,
+            maxAccounts: result.maxAccounts
+          },
+          403
+        );
+      case "pending":
+        return jsonResponse(
+          {
+            code: "ACCOUNT_PENDING",
+            status: "pending",
+            email,
+            isNewRequest: result.isNew,
+            message: `Waiting for the owner to approve ${email}. You'll be able to sync once approved.`
+          },
+          403
+        );
+      case "blocked":
+        return jsonResponse(
+          {
+            code: "ACCOUNT_BLOCKED",
+            status: "blocked",
+            email,
+            message: "The owner of this cloud has blocked this account."
+          },
+          403
+        );
+      case "denied":
+        return jsonResponse(
+          {
+            code: "ACCESS_DENIED",
+            status: "denied",
+            email,
+            message: "This cloud is private. Ask its owner to add your email."
+          },
+          403
+        );
+      case "pending_full":
+        return errorResponse(503, "ACCESS_REQUESTS_FULL", "Too many people are waiting for approval; try again later");
+      case "rate_limited":
+        return errorResponse(
+          429,
+          "RATE_LIMITED",
+          `Too many access requests; retry after ${result.retryAfterSeconds}s`,
+          { retryAfterSeconds: result.retryAfterSeconds },
+          { "Retry-After": String(result.retryAfterSeconds) }
+        );
+      default:
+        return jsonResponse(
+          {
+            status: result.kind,
+            isNewAccount: result.kind === "created",
+            ...result.account
+          },
+          result.kind === "created" ? 201 : 200
+        );
     }
-    return jsonResponse(
-      {
-        status: result.kind,
-        isNewAccount: result.kind === "created",
-        ...result.account
-      },
-      result.kind === "created" ? 201 : 200
-    );
+  }
+  getMaxWaitlist() {
+    return parsePositiveInt(this.env.MAX_WAITLIST, DEFAULT_MAX_WAITLIST);
+  }
+  // ---- ACCESS-GATE: owner admin + self-host vault requests -------------------------------------------------------
+  selectAccountRow(accountId) {
+    const rows = this.sql.exec(
+      `SELECT sub_hash, account_id, email, display_name, created_at, last_login_at, status, kind, device_name, decided_at
+         FROM accounts WHERE account_id = ?`,
+      accountId
+    ).toArray();
+    return rows[0] ?? null;
+  }
+  handleAccessList(url) {
+    const statusParam = url.searchParams.get("status")?.trim();
+    const limit = Math.min(Math.max(1, Number(url.searchParams.get("limit") ?? "500") || 500), 1e3);
+    const cols = "sub_hash, account_id, email, display_name, created_at, last_login_at, status, kind, device_name, decided_at";
+    const rows = statusParam && ACCESS_STATUSES.has(statusParam) ? this.sql.exec(`SELECT ${cols} FROM accounts WHERE status = ? ORDER BY created_at DESC LIMIT ?`, statusParam, limit).toArray() : this.sql.exec(`SELECT ${cols} FROM accounts ORDER BY created_at DESC LIMIT ?`, limit).toArray();
+    return jsonResponse({
+      accounts: rows.map(toAccessRecord),
+      counts: {
+        approved: this.countByStatus("approved"),
+        pending: this.countByStatus("pending"),
+        blocked: this.countByStatus("blocked")
+      }
+    });
+  }
+  handleAccessGet(accountId) {
+    const row = this.selectAccountRow(accountId);
+    if (!row) return errorResponse(404, "ACCOUNT_NOT_FOUND", "Account not found");
+    return jsonResponse(toAccessRecord(row));
+  }
+  async handleAccessSetStatus(request, accountId) {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+    const status = body.status;
+    if (!ACCESS_STATUSES.has(status)) {
+      return errorResponse(400, "INVALID_REQUEST", "status must be approved, pending or blocked");
+    }
+    const now = Date.now();
+    let updated = null;
+    let previous = null;
+    this.ctx.storage.transactionSync(() => {
+      const row = this.selectAccountRow(accountId);
+      if (!row) return;
+      previous = toAccessRecord(row).status;
+      this.sql.exec("UPDATE accounts SET status = ?, decided_at = ? WHERE account_id = ?", status, now, accountId);
+      if (status === "approved" && row.email) {
+        this.sql.exec("DELETE FROM waitlist WHERE email_lower = ?", row.email.toLowerCase());
+      }
+      updated = this.selectAccountRow(accountId);
+    });
+    if (!updated) return errorResponse(404, "ACCOUNT_NOT_FOUND", "Account not found");
+    return jsonResponse({ ...toAccessRecord(updated), previousStatus: previous });
+  }
+  async handleAccessRecordApproved(request) {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+    const accountId = body.accountId?.trim();
+    if (!accountId || body.kind !== "selfhost") {
+      return errorResponse(400, "INVALID_REQUEST", "accountId and kind=selfhost are required");
+    }
+    const now = Date.now();
+    const deviceName = body.deviceName?.trim().slice(0, 120) || null;
+    this.ctx.storage.transactionSync(() => {
+      const row = this.selectAccountRow(accountId);
+      if (row) {
+        if (row.status === "pending") {
+          this.sql.exec("UPDATE accounts SET status = 'approved', decided_at = ? WHERE account_id = ?", now, accountId);
+        }
+        this.sql.exec(
+          "UPDATE accounts SET last_login_at = ?, device_name = COALESCE(?, device_name) WHERE account_id = ?",
+          now,
+          deviceName,
+          accountId
+        );
+        return;
+      }
+      this.sql.exec(
+        `INSERT INTO accounts (sub_hash, account_id, email, display_name, created_at, last_login_at, status, kind, device_name, decided_at)
+         VALUES (?, ?, '', NULL, ?, ?, 'approved', 'selfhost', ?, ?)`,
+        SELFHOST_SUB_PREFIX + accountId,
+        accountId,
+        now,
+        now,
+        deviceName,
+        now
+      );
+    });
+    return jsonResponse({ ok: true });
+  }
+  async handleAccessRequestVault(request) {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+    const accountId = body.accountId?.trim();
+    if (!accountId) return errorResponse(400, "INVALID_REQUEST", "accountId is required");
+    const decision = body.decision === "approved" || body.decision === "denied" ? body.decision : "pending";
+    const deviceName = body.deviceName?.trim().slice(0, 120) || null;
+    const clientIp = body.clientIp?.trim() || "unknown";
+    const limits = this.limitsFrom(body.limits);
+    const now = Date.now();
+    const outcome = this.ctx.storage.transactionSync(() => {
+      const row = this.selectAccountRow(accountId);
+      if (row) {
+        const status = toAccessRecord(row).status;
+        if (status === "blocked") return { kind: "blocked" };
+        if (status === "approved") return { kind: "approved", isNew: false };
+        if (decision === "approved") {
+          this.sql.exec("UPDATE accounts SET status = 'approved', decided_at = ? WHERE account_id = ?", now, accountId);
+          return { kind: "approved", isNew: false };
+        }
+        const retry = this.consumeBucket(`access_ip:${clientIp}`, limits.maxRequestsPerIp, ACCESS_REQUEST_WINDOW_MS, now);
+        if (retry > 0) return { kind: "rate_limited", retryAfterSeconds: retry };
+        this.sql.exec(
+          "UPDATE accounts SET last_login_at = ?, device_name = COALESCE(?, device_name) WHERE account_id = ?",
+          now,
+          deviceName,
+          accountId
+        );
+        return { kind: "pending", isNew: false };
+      }
+      if (decision === "denied") return { kind: "denied" };
+      if (decision === "pending") {
+        const retry = this.consumeBucket(`access_ip:${clientIp}`, limits.maxRequestsPerIp, ACCESS_REQUEST_WINDOW_MS, now);
+        if (retry > 0) return { kind: "rate_limited", retryAfterSeconds: retry };
+        if (this.countByStatus("pending") >= limits.maxPending) return { kind: "pending_full" };
+      }
+      this.sql.exec(
+        `INSERT INTO accounts (sub_hash, account_id, email, display_name, created_at, last_login_at, status, kind, device_name, decided_at)
+         VALUES (?, ?, '', NULL, ?, ?, ?, 'selfhost', ?, ?)`,
+        SELFHOST_SUB_PREFIX + accountId,
+        accountId,
+        now,
+        now,
+        decision === "approved" ? "approved" : "pending",
+        deviceName,
+        decision === "approved" ? now : null
+      );
+      return decision === "approved" ? { kind: "approved", isNew: true } : { kind: "pending", isNew: true };
+    });
+    return jsonResponse(outcome);
   }
   handleGetAccount(accountId) {
     const rows = this.sql.exec("SELECT account_id, email, display_name, created_at, last_login_at FROM accounts WHERE account_id = ?", accountId).toArray();
@@ -1228,19 +2277,25 @@ var HostedRegistryDO = class extends DurableObject {
     } catch {
       return errorResponse(400, "BAD_JSON", "Invalid JSON body");
     }
-    const email = body.email?.trim() ?? "";
+    const maxWaitlist = this.limitsFrom({ maxWaitlist: body.maxWaitlist }).maxWaitlist;
+    const email = typeof body.email === "string" ? body.email.trim() : "";
     if (!email || email.length > 254 || !EMAIL_RE.test(email)) {
       return errorResponse(400, "INVALID_EMAIL", "A valid email address is required");
     }
     const emailLower = email.toLowerCase();
     const now = Date.now();
     let alreadyWaitlisted = false;
+    let full = false;
     let position = 1;
     this.ctx.storage.transactionSync(() => {
       const existing = this.sql.exec("SELECT id FROM waitlist WHERE email_lower = ?", emailLower).toArray();
       if (existing.length > 0) {
         alreadyWaitlisted = true;
         position = this.sql.exec("SELECT COUNT(*) AS c FROM waitlist WHERE id <= ?", existing[0].id).toArray()[0].c;
+        return;
+      }
+      if (this.sql.exec("SELECT COUNT(*) AS c FROM waitlist").toArray()[0].c >= maxWaitlist) {
+        full = true;
         return;
       }
       this.sql.exec(
@@ -1252,6 +2307,9 @@ var HostedRegistryDO = class extends DurableObject {
       const inserted = this.sql.exec("SELECT id FROM waitlist WHERE email_lower = ?", emailLower).toArray()[0];
       position = this.sql.exec("SELECT COUNT(*) AS c FROM waitlist WHERE id <= ?", inserted.id).toArray()[0].c;
     });
+    if (full) {
+      return errorResponse(503, "WAITLIST_FULL", "The waitlist is full; try again later");
+    }
     return jsonResponse(
       {
         waitlisted: true,
@@ -1376,7 +2434,7 @@ var HostedRegistryDO = class extends DurableObject {
     return jsonResponse(JSON.parse(payloadJson));
   }
   handleStatus() {
-    const activeAccounts = this.sql.exec("SELECT COUNT(*) AS c FROM accounts").toArray()[0].c;
+    const activeAccounts = this.countByStatus("approved");
     const waitlistCount = this.sql.exec("SELECT COUNT(*) AS c FROM waitlist").toArray()[0].c;
     const maxAccounts = this.getMaxAccounts();
     return jsonResponse({
@@ -1545,6 +2603,7 @@ var NoteRoomDO = class extends DurableObject2 {
     const data = await res.json();
     this.vaultStatusCache.set(accountId, {
       exists: data.exists,
+      blocked: data.blocked === true,
       vaultEpoch: data.vaultEpoch,
       revokedDeviceIds: new Set(data.revokedDeviceIds ?? []),
       fetchedAt: Date.now()
@@ -1552,7 +2611,14 @@ var NoteRoomDO = class extends DurableObject2 {
     if (data.vaultEpoch > this.getMinVaultEpoch()) {
       this.enforceOwnerEpoch(String(data.vaultEpoch));
     }
-    if (!data.exists) {
+    if (data.blocked === true) {
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.close(4003, "Account blocked");
+        } catch {
+        }
+      }
+    } else if (!data.exists) {
       for (const ws of this.ctx.getWebSockets()) {
         try {
           ws.close(4002, "Account deleted");
@@ -1581,6 +2647,9 @@ var NoteRoomDO = class extends DurableObject2 {
     const now = Date.now();
     const cached = this.vaultStatusCache.get(accountId);
     if (cached && now - cached.fetchedAt < VAULT_STATUS_CACHE_TTL_MS) {
+      if (cached.blocked) {
+        return errorResponse(403, "ACCOUNT_BLOCKED", "The owner of this cloud has blocked this account");
+      }
       if (!cached.exists) {
         return errorResponse(401, "ACCOUNT_DELETED", "Account does not exist or has been deleted");
       }
@@ -1593,6 +2662,9 @@ var NoteRoomDO = class extends DurableObject2 {
       return null;
     }
     const status = await this.fetchVaultPreflight(accountId, deviceId, false);
+    if (status.blocked === true) {
+      return errorResponse(403, "ACCOUNT_BLOCKED", "The owner of this cloud has blocked this account");
+    }
     if (!status.exists) {
       return errorResponse(401, "ACCOUNT_DELETED", "Account does not exist or has been deleted");
     }
@@ -1607,6 +2679,9 @@ var NoteRoomDO = class extends DurableObject2 {
   /** S4b: Checks account quota with VaultDO before accepting a write. */
   async checkAccountQuotaForWrite(accountId, incomingBytes) {
     const status = await this.fetchVaultPreflight(accountId, void 0, true);
+    if (status.blocked === true) {
+      return errorResponse(403, "ACCOUNT_BLOCKED", "The owner of this cloud has blocked this account");
+    }
     if (!status.exists) {
       return errorResponse(401, "ACCOUNT_DELETED", "Account does not exist or has been deleted");
     }
@@ -2129,8 +3204,8 @@ var NoteRoomDO = class extends DurableObject2 {
       limit + 1
     ).toArray();
     const hasMore = rows.length > limit;
-    const page = hasMore ? rows.slice(0, limit) : rows;
-    const updates = page.map((r) => ({
+    const page2 = hasMore ? rows.slice(0, limit) : rows;
+    const updates = page2.map((r) => ({
       seq: r.seq,
       updateId: r.update_id,
       deviceId: r.device_id,
@@ -2489,7 +3564,7 @@ var NoteRoomDO = class extends DurableObject2 {
 import { DurableObject as DurableObject3 } from "cloudflare:workers";
 
 // src/export/zip.ts
-var encoder3 = new TextEncoder();
+var encoder4 = new TextEncoder();
 var CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let i = 0; i < 256; i++) {
@@ -2586,7 +3661,7 @@ function createZipStream(entries) {
       const next = await iterator.next();
       if (!next.done) {
         const entry = next.value;
-        const nameBytes = encoder3.encode(entry.name);
+        const nameBytes = encoder4.encode(entry.name);
         const crc = crc32(entry.data);
         const { dosTime, dosDate } = toDosTimeDate(entry.mtime ?? /* @__PURE__ */ new Date());
         const localHeader = buildLocalHeader(nameBytes, crc, entry.data.byteLength, dosTime, dosDate);
@@ -3288,14 +4363,14 @@ var VaultDO = class extends DurableObject3 {
       safeLimit + 1
     ).toArray();
     const hasMore = rows.length > safeLimit;
-    const page = hasMore ? rows.slice(0, safeLimit) : rows;
+    const page2 = hasMore ? rows.slice(0, safeLimit) : rows;
     return {
       cursor: safeCursor,
       // Nothing newer than the cursor: no row has a change_seq in (cursor, counter], so jumping to the counter is safe.
-      nextCursor: page.length > 0 ? page[page.length - 1].change_seq : Math.max(safeCursor, this.getNoteChangeSeq()),
+      nextCursor: page2.length > 0 ? page2[page2.length - 1].change_seq : Math.max(safeCursor, this.getNoteChangeSeq()),
       hasMore,
       noteChangeSeq: this.getNoteChangeSeq(),
-      heads: page.map((r) => ({ noteId: r.note_id, latestSeq: r.latest_seq }))
+      heads: page2.map((r) => ({ noteId: r.note_id, latestSeq: r.latest_seq }))
     };
   }
   trackKnownNote(noteId, byteSize) {
@@ -3368,6 +4443,13 @@ var VaultDO = class extends DurableObject3 {
     });
     return { deviceToken, expiresAt };
   }
+  /** ACCESS-GATE: the owner blocked this account on /admin; nothing but the owner's admin routes works then. */
+  isBlocked() {
+    return this.getMeta("blocked_at") !== null;
+  }
+  blockedResponse() {
+    return errorResponse(403, "ACCOUNT_BLOCKED", "The owner of this cloud has blocked this account");
+  }
   isDeviceActive(deviceId) {
     const rows = this.sql.exec("SELECT revoked_at FROM devices WHERE device_id = ?", deviceId).toArray();
     return rows.length > 0 && rows[0].revoked_at === null;
@@ -3398,6 +4480,9 @@ var VaultDO = class extends DurableObject3 {
     const expectedAccountId = this.getMeta("account_id") ?? request.headers.get("X-Account-Id") ?? "default";
     if (verified.payload.accountId !== expectedAccountId) {
       return { ok: false, response: errorResponse(401, "UNAUTHORIZED", "Token account mismatch") };
+    }
+    if (this.isBlocked()) {
+      return { ok: false, response: this.blockedResponse() };
     }
     if (!this.isDeviceActive(verified.payload.deviceId)) {
       return { ok: false, response: errorResponse(401, "DEVICE_REVOKED", "Device is revoked or unknown") };
@@ -3496,6 +4581,18 @@ var VaultDO = class extends DurableObject3 {
     if (method === "POST" && path === "/internal/hosted/register-device") {
       return this.handleHostedRegisterDevice(request);
     }
+    if (method === "GET" && path === "/internal/admin/summary") {
+      return this.handleAdminSummary();
+    }
+    if (method === "POST" && path === "/internal/admin/block") {
+      return this.handleAdminBlock(request);
+    }
+    if (method === "POST" && path === "/internal/admin/delete-account") {
+      return this.handleAdminDeleteAccount();
+    }
+    if (method === "GET" && path === "/internal/bootstrap-guard/status") {
+      return jsonResponse({ claimedAccountId: this.getMeta("claimed_account_id") });
+    }
     const authResult = await this.authenticate(request);
     if (!authResult.ok) {
       return authResult.response;
@@ -3586,8 +4683,8 @@ var VaultDO = class extends DurableObject3 {
       maxAttempts
     );
     if (rateLimited) return rateLimited;
+    const claimedAccountId = this.getMeta("claimed_account_id");
     if (!isDevMultiBootstrap(this.env)) {
-      const claimedAccountId = this.getMeta("claimed_account_id");
       if (claimedAccountId !== null) {
         return errorResponse(
           403,
@@ -3596,7 +4693,7 @@ var VaultDO = class extends DurableObject3 {
         );
       }
     }
-    return jsonResponse({ ok: true });
+    return jsonResponse({ ok: true, claimedAccountId });
   }
   async handleBootstrapGuardClaim(request) {
     if (isDevMultiBootstrap(this.env)) {
@@ -3654,6 +4751,7 @@ var VaultDO = class extends DurableObject3 {
     }
     return jsonResponse({
       exists,
+      blocked: this.isBlocked(),
       vaultEpoch,
       deviceActive,
       revokedDeviceIds,
@@ -3931,6 +5029,9 @@ var VaultDO = class extends DurableObject3 {
     }
     if (!body.code || !body.deviceName || !VALID_PLATFORMS2.has(body.platform)) {
       return errorResponse(400, "INVALID_REQUEST", "code, deviceName, and valid platform are required");
+    }
+    if (this.isBlocked()) {
+      return this.blockedResponse();
     }
     const codeHash = await sha256Hex(body.code.trim().toUpperCase());
     const now = Date.now();
@@ -4362,6 +5463,9 @@ var VaultDO = class extends DurableObject3 {
     if (!body.refreshToken || body.refreshToken.length < 16) {
       return errorResponse(400, "INVALID_REQUEST", "refreshToken is required");
     }
+    if (this.isBlocked()) {
+      return this.blockedResponse();
+    }
     const oldHash = await sha256Hex(body.refreshToken);
     const newRefreshToken = randomToken(32);
     const newRefreshHash = await sha256Hex(newRefreshToken);
@@ -4671,8 +5775,8 @@ var VaultDO = class extends DurableObject3 {
       safeLimit + 1
     ).toArray();
     const hasMore = rows.length > safeLimit;
-    const page = hasMore ? rows.slice(0, safeLimit) : rows;
-    const records = page.map((r) => ({
+    const page2 = hasMore ? rows.slice(0, safeLimit) : rows;
+    const records = page2.map((r) => ({
       recordId: r.record_id,
       seq: r.seq,
       ciphertext: r.ciphertext,
@@ -4773,6 +5877,9 @@ var VaultDO = class extends DurableObject3 {
     if (!accountId || !email) {
       return errorResponse(400, "INVALID_REQUEST", "accountId and email are required");
     }
+    if (this.isBlocked()) {
+      return this.blockedResponse();
+    }
     const deviceId = randomId("dev");
     const refreshToken = randomToken(32);
     const refreshTokenHash = await sha256Hex(refreshToken);
@@ -4847,7 +5954,7 @@ var VaultDO = class extends DurableObject3 {
     });
   }
   async handleExportAccount(auth) {
-    const encoder4 = new TextEncoder();
+    const encoder5 = new TextEncoder();
     const exportedAt = Date.now();
     const exportDate = new Date(exportedAt);
     const serverVersion = this.env.SERVER_VERSION?.trim() || DEFAULT_SERVER_VERSION;
@@ -4903,12 +6010,12 @@ var VaultDO = class extends DurableObject3 {
       };
       yield {
         name: "manifest.json",
-        data: encoder4.encode(JSON.stringify(manifest, null, 2)),
+        data: encoder5.encode(JSON.stringify(manifest, null, 2)),
         mtime: exportDate
       };
       yield {
         name: "catalog.json",
-        data: encoder4.encode(JSON.stringify({ vaultSeq, records: catalogRecords }, null, 2)),
+        data: encoder5.encode(JSON.stringify({ vaultSeq, records: catalogRecords }, null, 2)),
         mtime: exportDate
       };
       for (const noteId of noteIds) {
@@ -4943,7 +6050,7 @@ var VaultDO = class extends DurableObject3 {
         const safeNoteName = noteId.replace(/[^a-zA-Z0-9._-]/g, "_");
         yield {
           name: `notes/${safeNoteName}.json`,
-          data: encoder4.encode(
+          data: encoder5.encode(
             JSON.stringify(
               {
                 noteId,
@@ -4964,7 +6071,7 @@ var VaultDO = class extends DurableObject3 {
         const safeBlobName = blob.blob_id.replace(/[^a-zA-Z0-9._-]/g, "_");
         yield {
           name: `blobs/${safeBlobName}.meta.json`,
-          data: encoder4.encode(
+          data: encoder5.encode(
             JSON.stringify(
               {
                 blobId: blob.blob_id,
@@ -5027,6 +6134,20 @@ var VaultDO = class extends DurableObject3 {
     }
     const proofErr = await this.verifyRecoveryProof(request, auth, body.recoveryProof);
     if (proofErr) return proofErr;
+    const extraNoteIds = Array.isArray(body.noteIds) ? body.noteIds : [];
+    const deleted = await this.deleteAllAccountData(auth.accountId, extraNoteIds);
+    const resp = {
+      deleted: true,
+      accountId: auth.accountId,
+      deletedNotes: deleted.deletedNotes,
+      deletedBlobs: deleted.deletedBlobs,
+      deletedBytes: deleted.deletedBytes,
+      serverTime: Date.now()
+    };
+    return jsonResponse(resp);
+  }
+  /** The one account-deletion path: used by the user's own "delete account" and the owner's /admin delete. */
+  async deleteAllAccountData(accountId, extraNoteIds) {
     const noteIds = /* @__PURE__ */ new Set();
     for (const r of this.sql.exec("SELECT note_id FROM known_notes").toArray()) {
       noteIds.add(r.note_id);
@@ -5034,10 +6155,8 @@ var VaultDO = class extends DurableObject3 {
     for (const r of this.sql.exec("SELECT DISTINCT note_id FROM blob_manifests").toArray()) {
       noteIds.add(r.note_id);
     }
-    if (Array.isArray(body.noteIds)) {
-      for (const id of body.noteIds) {
-        if (typeof id === "string" && id.trim().length > 0) noteIds.add(id.trim());
-      }
+    for (const id of extraNoteIds) {
+      if (typeof id === "string" && id.trim().length > 0) noteIds.add(id.trim());
     }
     for (const ws of this.ctx.getWebSockets()) {
       try {
@@ -5047,10 +6166,10 @@ var VaultDO = class extends DurableObject3 {
     }
     const destroyResults = await Promise.allSettled(
       Array.from(noteIds).map(async (noteId) => {
-        const stub = this.env.NOTE_ROOM_DO.get(this.env.NOTE_ROOM_DO.idFromName(`${auth.accountId}:${noteId}`));
+        const stub = this.env.NOTE_ROOM_DO.get(this.env.NOTE_ROOM_DO.idFromName(`${accountId}:${noteId}`));
         const res = await stub.fetch("https://note.internal/internal/destroy", {
           method: "POST",
-          headers: { "X-Account-Id": auth.accountId, "X-Note-Id": noteId }
+          headers: { "X-Account-Id": accountId, "X-Note-Id": noteId }
         });
         if (!res.ok) throw new Error(`Failed to destroy note ${noteId}`);
         return await res.json();
@@ -5065,7 +6184,7 @@ var VaultDO = class extends DurableObject3 {
       }
     }
     const catalogBytes = this.getCatalogBytes();
-    const { deletedBlobs, deletedBytes: deletedBlobBytes } = await this.blobStore.deleteAllForAccount(auth.accountId);
+    const { deletedBlobs, deletedBytes: deletedBlobBytes } = await this.blobStore.deleteAllForAccount(accountId);
     const nextEpochAfterDelete = this.getVaultEpoch() + 1;
     const noteChangeSeqAfterDelete = this.getNoteChangeSeq();
     const deletedAt = Date.now();
@@ -5084,15 +6203,52 @@ var VaultDO = class extends DurableObject3 {
       this.setMeta("deleted_at", String(deletedAt));
       this.setMeta("note_change_seq", String(noteChangeSeqAfterDelete));
     });
-    const resp = {
-      deleted: true,
-      accountId: auth.accountId,
-      deletedNotes,
-      deletedBlobs,
-      deletedBytes: deletedBlobBytes + catalogBytes + deletedNoteBytes,
-      serverTime: Date.now()
-    };
-    return jsonResponse(resp);
+    return { deletedNotes, deletedBlobs, deletedBytes: deletedBlobBytes + catalogBytes + deletedNoteBytes };
+  }
+  async handleAdminSummary() {
+    const devices = this.sql.exec("SELECT device_name FROM devices WHERE revoked_at IS NULL ORDER BY created_at ASC").toArray();
+    const exists = devices.length > 0 && this.getMeta("deleted_at") === null;
+    let usedBytes = 0;
+    if (exists) {
+      const acct = this.getMeta("account_id") ?? "default";
+      usedBytes = await this.blobStore.getTotalBlobBytes(acct) + this.getCatalogBytes() + this.getNoteBytes();
+    }
+    return jsonResponse({
+      exists,
+      blocked: this.isBlocked(),
+      usedBytes,
+      deviceCount: devices.length,
+      deviceNames: devices.map((d) => d.device_name)
+    });
+  }
+  async handleAdminBlock(request) {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+    }
+    if (body.blocked === true) {
+      this.setMeta("blocked_at", String(Date.now()));
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.close(4003, "Account blocked");
+        } catch {
+        }
+      }
+    } else {
+      this.sql.exec("DELETE FROM meta WHERE key = 'blocked_at'");
+    }
+    return jsonResponse({ ok: true, blocked: this.isBlocked() });
+  }
+  async handleAdminDeleteAccount() {
+    const accountId = this.getMeta("account_id");
+    const hasDevices = this.sql.exec("SELECT COUNT(*) AS c FROM devices").toArray()[0].c > 0;
+    if (accountId === null || !hasDevices) {
+      return jsonResponse({ deleted: false, deletedBytes: 0 });
+    }
+    const result = await this.deleteAllAccountData(accountId, []);
+    return jsonResponse({ deleted: true, deletedBytes: result.deletedBytes });
   }
   handleVaultWebSocket(request, auth) {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
@@ -5183,6 +6339,11 @@ var VaultDO = class extends DurableObject3 {
       if (verified.payload.accountId !== expectedAccountId) {
         this.sendWsError(ws, "UNAUTHORIZED", "Token account mismatch", authMsg.reqId);
         ws.close(4003, "Account mismatch");
+        return;
+      }
+      if (this.isBlocked()) {
+        this.sendWsError(ws, "ACCOUNT_BLOCKED", "The owner of this cloud has blocked this account", authMsg.reqId);
+        ws.close(4003, "Account blocked");
         return;
       }
       if (!this.isDeviceActive(verified.payload.deviceId)) {
@@ -5410,7 +6571,7 @@ var BASE_CSS = `
   nav a:hover { text-decoration: underline; }
   footer { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid #dfe3ec; font-size: 0.9rem; color: #5f636e; }
 `;
-function escapeHtml(text) {
+function escapeHtml2(text) {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 function pageShell(title, body) {
@@ -5419,12 +6580,12 @@ function pageShell(title, body) {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${escapeHtml(title)} \u2014 SameSame Cloud</title>
+  <title>${escapeHtml2(title)} \u2014 SameSame Cloud</title>
   <style>${BASE_CSS}</style>
 </head>
 <body>
   <header>
-    <h1>${escapeHtml(title)}</h1>
+    <h1>${escapeHtml2(title)}</h1>
     <nav>
       <a href="/">Home</a>
       <a href="/status">Status</a>
@@ -5442,7 +6603,7 @@ function pageShell(title, body) {
 function renderHostedHomePage(origin) {
   return pageShell(
     "SameSame Cloud",
-    `<p>End-to-end encrypted sync service for SameSame Notes (hosted mode at <code>${escapeHtml(origin)}</code>).</p>
+    `<p>End-to-end encrypted sync service for SameSame Notes (hosted mode at <code>${escapeHtml2(origin)}</code>).</p>
     <div class="card">
       <p><strong>Zero-knowledge storage:</strong> Your notes, ink strokes, attachments, and titles are encrypted on your device before upload. This server stores your Google account email for sign-in and opaque ciphertext only \u2014 never your vault key or note plaintext.</p>
       <p>Sign in with Google via <code>GET /api/auth/google/start</code> (browser PKCE) or <code>POST /api/auth/google/token</code> (Android/AppAuth).</p>
@@ -5514,11 +6675,11 @@ function renderStatusPage(data) {
     "Service Status",
     `<div class="card">
       <p><strong>Status:</strong> ${statusBadge}</p>
-      <p><strong>Mode:</strong> <code>${escapeHtml(data.mode)}</code></p>
-      <p><strong>Server Version:</strong> <code>${escapeHtml(data.serverVersion)}</code> (protocol v${data.protocolVersion})</p>
-      <p><strong>Blob Storage:</strong> <code>${escapeHtml(data.blobStore)}</code></p>
+      <p><strong>Mode:</strong> <code>${escapeHtml2(data.mode)}</code></p>
+      <p><strong>Server Version:</strong> <code>${escapeHtml2(data.serverVersion)}</code> (protocol v${data.protocolVersion})</p>
+      <p><strong>Blob Storage:</strong> <code>${escapeHtml2(data.blobStore)}</code></p>
       ${signupInfo}
-      <p><strong>Server Time (UTC):</strong> <code>${escapeHtml(new Date(data.serverTime).toISOString())}</code></p>
+      <p><strong>Server Time (UTC):</strong> <code>${escapeHtml2(new Date(data.serverTime).toISOString())}</code></p>
     </div>
     <p>Machine-readable JSON health check: <a href="/api/health"><code>GET /api/health</code></a>.</p>`
   );
@@ -5544,8 +6705,8 @@ var PLACEHOLDER_HTML = `<!doctype html>
   <p>Health endpoint: <code>GET /api/health</code>. The server never sees note plaintext or decryption keys.</p>
 </body>
 </html>`;
-function htmlResponse(html, serverVersion, minClientVersion) {
-  return new Response(html, {
+function htmlResponse(html2, serverVersion, minClientVersion) {
+  return new Response(html2, {
     status: 200,
     headers: {
       "Content-Type": "text/html; charset=utf-8",
@@ -5660,6 +6821,83 @@ function withVersionHeaders(res, serverVersion, minClientVersion) {
     headers
   });
 }
+function bootstrapDeviceName(bodyText) {
+  try {
+    const name = JSON.parse(bodyText).deviceName;
+    return typeof name === "string" && name.trim() ? name.trim().slice(0, 120) : null;
+  } catch {
+    return null;
+  }
+}
+async function gateSelfhostVault(env, request, accountId, bodyText) {
+  let setupCode = "";
+  try {
+    const parsed = JSON.parse(bodyText);
+    setupCode = typeof parsed.setupCode === "string" ? parsed.setupCode : "";
+  } catch {
+    return errorResponse(400, "BAD_JSON", "Invalid JSON body");
+  }
+  const expected = env.SETUP_CODE?.trim() ?? "";
+  if (!setupCode || !expected || !timingSafeEqual(setupCode, expected)) {
+    return errorResponse(401, "INVALID_SETUP_CODE", "Invalid setup code");
+  }
+  const policy = createAccessPolicy(env);
+  const decision = policy.decideNewAccount({ email: null });
+  const store = createAccessStore(env);
+  if (!store) {
+    if (decision === "approved") return null;
+    return errorResponse(503, "ACCESS_REGISTRY_MISSING", "This cloud can't take new vaults: access registry missing");
+  }
+  const outcome = await store.requestVaultAccess({
+    accountId,
+    deviceName: bootstrapDeviceName(bodyText) ?? "Unknown device",
+    decision,
+    clientIp: extractClientIp(request, isTrustedProxy(env)),
+    limits: accessLimits(env)
+  });
+  switch (outcome.kind) {
+    case "approved":
+      return null;
+    case "pending":
+      return jsonResponse(
+        {
+          code: "ACCOUNT_PENDING",
+          status: "pending",
+          requestId: accountId,
+          message: "Waiting for the owner to approve this vault. You'll be able to sync once approved."
+        },
+        403
+      );
+    case "blocked":
+      return jsonResponse(
+        { code: "ACCOUNT_BLOCKED", status: "blocked", message: "The owner of this cloud has blocked this vault." },
+        403
+      );
+    case "denied":
+      return jsonResponse(
+        { code: "ACCESS_DENIED", status: "denied", message: "This cloud is private. Ask its owner for access." },
+        403
+      );
+    case "pending_full":
+      return errorResponse(503, "ACCESS_REQUESTS_FULL", "Too many vaults are waiting for approval; try again later");
+    case "rate_limited":
+      return errorResponse(
+        429,
+        "RATE_LIMITED",
+        `Too many access requests; retry after ${outcome.retryAfterSeconds}s`,
+        { retryAfterSeconds: outcome.retryAfterSeconds },
+        { "Retry-After": String(outcome.retryAfterSeconds) }
+      );
+  }
+}
+async function recordApprovedVault(env, accountId, bodyText) {
+  const store = createAccessStore(env);
+  if (!store) return;
+  try {
+    await store.recordApproved({ accountId, kind: "selfhost", deviceName: bootstrapDeviceName(bodyText) });
+  } catch {
+  }
+}
 var index_default = {
   async fetch(request, env, _ctx) {
     const serverVersion = env.SERVER_VERSION?.trim() || DEFAULT_SERVER_VERSION;
@@ -5676,8 +6914,8 @@ var index_default = {
     const path = url.pathname;
     const method = request.method;
     if (method === "GET" && (path === "/" || path === "/index.html")) {
-      const html = hosted ? renderHostedHomePage(env.PUBLIC_ORIGIN?.trim() || url.origin) : PLACEHOLDER_HTML;
-      return htmlResponse(html, serverVersion, minClientVersion);
+      const html2 = hosted ? renderHostedHomePage(env.PUBLIC_ORIGIN?.trim() || url.origin) : PLACEHOLDER_HTML;
+      return htmlResponse(html2, serverVersion, minClientVersion);
     }
     if (hosted && method === "GET" && (path === "/privacy" || path === "/privacy.html")) {
       return htmlResponse(renderPrivacyPolicyPage(), serverVersion, minClientVersion);
@@ -5725,6 +6963,10 @@ var index_default = {
         }
       }
       return jsonResponse(health, 200, versionHeaders(serverVersion, minClientVersion));
+    }
+    if (path === "/admin" || path.startsWith("/admin/") || path === "/api/admin" || path.startsWith("/api/admin/")) {
+      const adminRes = await handleAdminRequest(request, env);
+      if (adminRes) return adminRes;
     }
     const versionError = checkClientVersion(request, minClientVersion, serverVersion);
     if (versionError) {
@@ -5785,9 +7027,20 @@ var index_default = {
       if (!preflightRes.ok) {
         return withVersionHeaders(preflightRes, serverVersion, minClientVersion);
       }
-      const bootRes = await forwardToDO(getVaultStub2(env, accountId), request, "/internal/pair/bootstrap", {
+      const { claimedAccountId } = await preflightRes.json();
+      const bodyText = await request.text();
+      const gated = isDevMultiBootstrap(env) && claimedAccountId !== accountId;
+      if (gated) {
+        const gateRes = await gateSelfhostVault(env, request, accountId, bodyText);
+        if (gateRes) return withVersionHeaders(gateRes, serverVersion, minClientVersion);
+      }
+      const bootRequest = new Request(request.url, { method: "POST", headers: request.headers, body: bodyText });
+      const bootRes = await forwardToDO(getVaultStub2(env, accountId), bootRequest, "/internal/pair/bootstrap", {
         "X-Account-Id": accountId
       });
+      if (bootRes.status === 201) {
+        await recordApprovedVault(env, accountId, bodyText);
+      }
       if (bootRes.status === 201 && !isDevMultiBootstrap(env)) {
         const claimRes = await guardStub.fetch("https://do.internal/internal/bootstrap-guard/claim", {
           method: "POST",
