@@ -72,6 +72,7 @@ internal fun PdfOutlinePanel(
     outlines: Map<String, List<PdfOutlineNode>>,
     onOpenPage: (Int) -> Unit,
     onDismiss: () -> Unit,
+    backgroundImage: ((String) -> androidx.compose.ui.graphics.ImageBitmap?)? = null,
 ) {
     val colors = SameSameTheme.colors
     val hasPdf = PdfOutlineModel.hasPdf(pages)
@@ -107,11 +108,11 @@ internal fun PdfOutlinePanel(
             }
             Box(Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp)) {
                 when (tab) {
-                    OutlineTab.Pages -> PageGrid(pages.indices.toList(), pages, pageLayout, currentIndex, darkTheme, content, onOpenPage)
+                    OutlineTab.Pages -> PageGrid(pages.indices.toList(), pages, pageLayout, currentIndex, darkTheme, content, onOpenPage, backgroundImage)
                     OutlineTab.Bookmarks -> {
                         val marked = PdfOutlineModel.bookmarked(pages)
                         if (marked.isEmpty()) Empty(stringResource(R.string.feature_composer_outline_no_bookmarks))
-                        else PageGrid(marked, pages, pageLayout, currentIndex, darkTheme, content, onOpenPage)
+                        else PageGrid(marked, pages, pageLayout, currentIndex, darkTheme, content, onOpenPage, backgroundImage)
                     }
                     OutlineTab.Contents -> {
                         val media = PdfOutlineModel.pdfMedia(pages)
@@ -154,6 +155,7 @@ private fun PageGrid(
     darkTheme: Boolean,
     content: (String) -> PageContent?,
     onOpenPage: (Int) -> Unit,
+    backgroundImage: ((String) -> androidx.compose.ui.graphics.ImageBitmap?)?,
 ) {
     val colors = SameSameTheme.colors
     val renderer = remember { CanvasStrokeRenderer.create(GrainTextureStore) }
@@ -172,7 +174,7 @@ private fun PageGrid(
                 ) {
                     PageThumbContent(
                         spec, spec.heightOverWidth(pageLayout), spec.copy(rotation = 0).heightOverWidth(pageLayout),
-                        content(spec.id), darkTheme, renderer,
+                        content(spec.id), darkTheme, renderer, backgroundImage,
                     )
                     if (spec.isBookmarked) Icon(
                         AppIcons.BookmarkFilled, null,

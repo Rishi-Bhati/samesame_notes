@@ -1446,6 +1446,13 @@ internal fun ComposerEditor(
             withContext(Dispatchers.IO) { org.samesame.notes.core.ink.media.BoundedBitmaps.decode(bytes)?.asImageBitmap() }
         }
     }
+    // Page tiles (sorter, outline) show PDF pages from their own cache of small bitmaps (about 100 dp wide), so a long PDF
+    // neither thrashes the editor's eight big page bitmaps nor holds full-size ones.
+    val tileBackgrounds = remember(session) {
+        ObjectImageCache(scope, session::loadMediaBytes, maxEntries = 96) { bytes ->
+            withContext(Dispatchers.IO) { org.samesame.notes.core.ink.media.BoundedBitmaps.decode(bytes, maxPixels = 180_000)?.asImageBitmap() }
+        }
+    }
     val createDocument = rememberLauncherForActivityResult(org.samesame.notes.feature.share.CreateTypedDocument()) { uri ->
         val pending = pendingExport
         pendingExport = null
@@ -2981,6 +2988,7 @@ internal fun ComposerEditor(
                 // Copy / Paste use the app clipboard; the locked-note notice covers Share / Save / Copy like the editor's.
                 canPaste = { !locked && session.clipboard.hasPages },
                 onPaste = { afterIndex -> session.clipboard.pages?.let { clip -> scope.launch { session.pastePages(afterIndex, clip) } } },
+                backgroundImage = tileBackgrounds::image,
                 onCopySelected = { ids ->
                     if (locked) lockedSaveNotice = true
                     else scope.launch {
@@ -3023,6 +3031,7 @@ internal fun ComposerEditor(
                     darkTheme = dark,
                     content = { session.content(it) },
                     outlines = outlines,
+                    backgroundImage = tileBackgrounds::image,
                     onOpenPage = { i ->
                         pageScreen = null
                         val r = layout.pageRects.getOrNull(i)

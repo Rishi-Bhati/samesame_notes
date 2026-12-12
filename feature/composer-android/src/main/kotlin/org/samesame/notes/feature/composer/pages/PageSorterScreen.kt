@@ -49,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -113,6 +114,8 @@ internal fun PageSorterScreen(
     /** Tile menu Paste (normal mode, when [canPaste] says the page clipboard holds pages): paste after page [index]. */
     canPaste: () -> Boolean = { false },
     onPaste: (afterIndex: Int) -> Unit = {},
+    /** Decoded PDF page picture for a `media/` path (null while it loads); thumbnails of PDF pages draw it. */
+    backgroundImage: ((String) -> ImageBitmap?)? = null,
 ) {
     val colors = SameSameTheme.colors
     val renderer = remember { CanvasStrokeRenderer.create(GrainTextureStore) }
@@ -185,7 +188,7 @@ internal fun PageSorterScreen(
                             for (col in 0 until 3) {
                                 val cell = rowStart + col
                                 if (cell == visible.size && addTile) {
-                                    AddPageTile(Modifier.width(99.dp), onAddPage)
+                                    AddPageTile(Modifier.width(99.dp), darkTheme, onAddPage)
                                 } else if (cell < visible.size) {
                                     val index = visible[cell]
                                     val spec = pages[index]
@@ -238,6 +241,7 @@ internal fun PageSorterScreen(
                                             showMore = mode == SorterMode.Normal,
                                             canPaste = canPaste,
                                             onPaste = { onPaste(index) },
+                                            backgroundImage = backgroundImage,
                                         )
                                     }
                                 } else {
@@ -403,12 +407,14 @@ private fun HeaderGlyph(
     }
 }
 
-/** "+" tile (#57): 99 x 139.8 dp, #030303 with a 1 px #676767 outline. */
+/** "+" tile (#57): 99 x 139.8 dp, dark #030303 with a #676767 outline, light #EFEFEF with #C4C4C4. */
 @Composable
-private fun AddPageTile(modifier: Modifier, onClick: () -> Unit) {
+private fun AddPageTile(modifier: Modifier, darkTheme: Boolean, onClick: () -> Unit) {
+    // Follows the theme: near-black on dark, a light grey on light (a black tile on a white screen looked like a bug).
     Box(
         modifier.aspectRatio(1f / PageRatio.A4Portrait.heightOverWidth)
-            .background(Color(0xFF030303)).border(0.4.dp, Color(0xFF676767)).clickable(onClick = onClick),
+            .background(if (darkTheme) Color(0xFF030303) else Color(0xFFEFEFEF))
+            .border(0.4.dp, if (darkTheme) Color(0xFF676767) else Color(0xFFC4C4C4)).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(AppIcons.Add, stringResource(R.string.feature_composer_add_page), Modifier.size(24.dp), tint = Color(0xFF8C8C8C))
@@ -444,6 +450,7 @@ private fun PageThumb(
     /** Read when the menu opens, so a copy made in edit mode shows up. */
     canPaste: () -> Boolean = { false },
     onPaste: () -> Unit = {},
+    backgroundImage: ((String) -> ImageBitmap?)? = null,
 ) {
     val colors = SameSameTheme.colors
     var menu by remember { mutableStateOf(false) }
@@ -455,7 +462,7 @@ private fun PageThumb(
                     .clickable(onClick = onOpen)
                     .onSizeChanged { onSize(it) },
             ) {
-                PageThumbContent(spec, heightOverWidth, contentHeightOverWidth, content, darkTheme, renderer)
+                PageThumbContent(spec, heightOverWidth, contentHeightOverWidth, content, darkTheme, renderer, backgroundImage)
             }
             if (checked == null) {
                 // The flag in the top-right corner is the bookmark toggle (outline when off).
@@ -503,6 +510,8 @@ internal fun PageThumbContent(
     content: PageContent?,
     darkTheme: Boolean,
     renderer: CanvasStrokeRenderer,
+    /** Draws an imported PDF page's picture (`TemplateRef.Image`) over the paper; null shows the paper only. */
+    backgroundImage: ((String) -> ImageBitmap?)? = null,
 ) {
     val template = (spec.template as? TemplateRef.Builtin)?.template ?: PageTemplate.Blank
     Canvas(Modifier.fillMaxSize()) {
@@ -529,7 +538,14 @@ internal fun PageThumbContent(
                         translate(-contentSize.width / 2f, -contentSize.height / 2f)
                     }
                 }) {
-                    TemplatePainter.draw(this, template, if (turn != null) contentSize else Size(pageW, pageH), line)
+                    val drawSize = if (turn != null) contentSize else Size(pageW, pageH)
+                    TemplatePainter.draw(this, template, drawSize, line)
+                    // Read inside the draw phase: the cache's version state redraws the tile when the decode lands.
+                    val picture = (spec.template as? TemplateRef.Image)?.media?.let { backgroundImage?.invoke(it) }
+                    if (picture != null) drawImage(
+                        picture, dstSize = IntSize(drawSize.width.toInt(), drawSize.height.toInt()),
+                        filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium,
+                    )
                     content?.elements?.forEach { if (it is InkElement) drawThumbStroke(renderer, it.stroke) }
                 }
             }
