@@ -13,6 +13,8 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -31,8 +33,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,13 +76,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.samesame.notes.core.designsystem.icon.AppIcons
 import org.samesame.notes.core.designsystem.theme.SameSameTheme
 import org.samesame.notes.core.designsystem.theme.cappedSp
 import org.samesame.notes.feature.camera.QrScanner
 import org.samesame.notes.feature.camera.qrCodeBitmap
 import org.samesame.notes.feature.settings.selfhost.ConnectPrompt
+import org.samesame.notes.feature.settings.selfhost.DeployedCloudInfo
 import org.samesame.notes.feature.settings.selfhost.OwnCloudConnection
 import org.samesame.notes.feature.settings.selfhost.PairingState
+import org.samesame.notes.feature.settings.selfhost.SelfHostWizardUiState
 import org.samesame.notes.feature.settings.selfhost.SelfHostWizardViewModel
 import org.samesame.notes.feature.settings.selfhost.deriveOwnCloudConnection
 import org.samesame.notes.sync.api.DeviceInfo
@@ -255,6 +264,177 @@ internal class SyncViewModel @Inject constructor(
 
 private enum class ScanMode { JoinVault, PairBrowser }
 
+private enum class SyncInfoTopic(
+    @param:StringRes val titleRes: Int,
+    @param:StringRes val bodyRes: Int,
+) {
+    ServerAddress(R.string.feature_settings_sync_server_url, R.string.feature_settings_sync_info_server_url_body),
+    VaultId(R.string.feature_settings_sync_vault_id, R.string.feature_settings_sync_info_vault_id_body),
+    CreateVault(R.string.feature_settings_sync_create_vault, R.string.feature_settings_sync_info_create_vault_body),
+    JoinManual(R.string.feature_settings_sync_join_manual, R.string.feature_settings_sync_info_join_manual_body),
+    PairBrowser(R.string.feature_settings_sync_pair_browser, R.string.feature_settings_sync_info_pair_browser_body),
+    AddDevice(R.string.feature_settings_sync_add_device, R.string.feature_settings_sync_info_add_device_body),
+    RecoveryKit(R.string.feature_settings_sync_recovery_section, R.string.feature_settings_sync_info_recovery_kit_body),
+    YourCloud(R.string.feature_settings_sync_your_cloud_section, R.string.feature_settings_sync_info_your_cloud_body),
+    ConnectDevice(R.string.feature_settings_sync_connect_device, R.string.feature_settings_sync_info_connect_device_body),
+    UpdateCloud(R.string.feature_settings_sync_update_cloud, R.string.feature_settings_sync_info_update_cloud_body),
+    RemoveKey(R.string.feature_settings_sync_remove_key, R.string.feature_settings_sync_info_remove_key_body),
+    MoveCloud(R.string.feature_settings_sync_move_another_cloud, R.string.feature_settings_sync_info_move_cloud_body),
+    TurnOff(R.string.feature_settings_sync_turn_off, R.string.feature_settings_sync_info_turn_off_body),
+    DeleteAccount(R.string.feature_settings_sync_delete_account, R.string.feature_settings_sync_info_delete_account_body),
+}
+
+@Composable
+private fun SyncInfoButton(contentDescription: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(36.dp)) {
+        Icon(
+            imageVector = Icons.Outlined.Info,
+            contentDescription = contentDescription,
+            tint = SameSameTheme.colors.textTertiary,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
+private fun ExpandCollapseIcon(expanded: Boolean) {
+    Icon(
+        imageVector = if (expanded) AppIcons.ChevronUp else AppIcons.ChevronDown,
+        contentDescription = stringResource(
+            if (expanded) R.string.feature_settings_sync_collapse_cd else R.string.feature_settings_sync_expand_cd,
+        ),
+        tint = SameSameTheme.colors.textTertiary,
+        modifier = Modifier.padding(end = 8.dp).size(20.dp),
+    )
+}
+
+private fun copyToClipboard(context: Context, label: String, value: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    cm?.setPrimaryClip(ClipData.newPlainText(label, value))
+    Toast.makeText(context, R.string.feature_settings_sync_copied, Toast.LENGTH_SHORT).show()
+}
+
+@Composable
+private fun YourCloudRows(
+    deployedCloud: DeployedCloudInfo,
+    setup: SyncSetup,
+    selfHostState: SelfHostWizardUiState,
+    busy: Boolean,
+    context: Context,
+    onConnectDevice: () -> Unit,
+    onUpdateCloud: () -> Unit,
+    onRemoveKey: () -> Unit,
+    onShowInfo: (SyncInfoTopic) -> Unit,
+) {
+    val connection = deriveOwnCloudConnection(deployedCloud, setup)
+    val connectionLabel = when (connection) {
+        is OwnCloudConnection.Connected -> stringResource(
+            if (connection.asOwner) R.string.feature_settings_sync_paired_owner else R.string.feature_settings_sync_connected,
+        )
+        is OwnCloudConnection.NotConnected -> stringResource(R.string.feature_settings_sync_not_connected)
+    }
+    RowDivider()
+    SettingsRow(
+        title = deployedCloud.url.removePrefix("https://"),
+        summary = buildString {
+            append("Server ${deployedCloud.serverVersion}")
+            append(" · ")
+            append(connectionLabel)
+            if (selfHostState.updateAvailable) append(" · Update available (${selfHostState.bundledVersion})")
+        },
+        onClick = {
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(deployedCloud.url)))
+            } catch (_: ActivityNotFoundException) {
+                Toast.makeText(context, deployedCloud.url, Toast.LENGTH_LONG).show()
+            }
+        },
+        trailing = {
+            SyncInfoButton(
+                contentDescription = stringResource(
+                    R.string.feature_settings_sync_info_cd,
+                    stringResource(R.string.feature_settings_sync_your_cloud_section),
+                ),
+                onClick = { onShowInfo(SyncInfoTopic.YourCloud) },
+            )
+        },
+    )
+    if (connection is OwnCloudConnection.NotConnected) {
+        val pairing = selfHostState.pairingState == PairingState.Pairing
+        val pairingError = selfHostState.pairingError
+        val syncingWith = connection.syncingWith
+        RowDivider()
+        SettingsRow(
+            title = stringResource(
+                if (pairing) R.string.feature_settings_sync_connecting else R.string.feature_settings_sync_connect_device,
+            ),
+            summary = when {
+                pairing -> null
+                selfHostState.pairingState == PairingState.Failed && !pairingError.isNullOrBlank() ->
+                    stringResource(R.string.feature_settings_sync_connect_failed, pairingError)
+                syncingWith != null ->
+                    stringResource(R.string.feature_settings_sync_connect_elsewhere_summary, syncingWith.removePrefix("https://"))
+                connection.cloudHasOwner -> stringResource(R.string.feature_settings_sync_connect_owner_exists_summary)
+                else -> stringResource(R.string.feature_settings_sync_connect_device_summary)
+            },
+            enabled = !busy && !pairing,
+            onClick = onConnectDevice,
+            trailing = {
+                SyncInfoButton(
+                    contentDescription = stringResource(
+                        R.string.feature_settings_sync_info_cd,
+                        stringResource(R.string.feature_settings_sync_connect_device),
+                    ),
+                    onClick = { onShowInfo(SyncInfoTopic.ConnectDevice) },
+                )
+            },
+        )
+    }
+    RowDivider()
+    SettingsRow(
+        title = stringResource(R.string.feature_settings_sync_update_cloud),
+        summary = when {
+            selfHostState.checkingUpdate -> stringResource(R.string.feature_settings_sync_checking_update)
+            selfHostState.updateAvailable && deployedCloud.serverVersion == selfHostState.bundledVersion ->
+                stringResource(R.string.feature_settings_sync_update_code_summary, selfHostState.bundledVersion)
+            selfHostState.updateAvailable -> stringResource(
+                R.string.feature_settings_sync_update_available_summary,
+                selfHostState.bundledVersion,
+            )
+            else -> stringResource(R.string.feature_settings_sync_up_to_date_summary, deployedCloud.serverVersion)
+        },
+        enabled = !busy,
+        onClick = onUpdateCloud,
+        trailing = {
+            SyncInfoButton(
+                contentDescription = stringResource(
+                    R.string.feature_settings_sync_info_cd,
+                    stringResource(R.string.feature_settings_sync_update_cloud),
+                ),
+                onClick = { onShowInfo(SyncInfoTopic.UpdateCloud) },
+            )
+        },
+    )
+    if (selfHostState.hasStoredToken) {
+        RowDivider()
+        SettingsRow(
+            title = stringResource(R.string.feature_settings_sync_remove_key),
+            summary = stringResource(R.string.feature_settings_sync_remove_key_summary),
+            enabled = !busy,
+            onClick = onRemoveKey,
+            trailing = {
+                SyncInfoButton(
+                    contentDescription = stringResource(
+                        R.string.feature_settings_sync_info_cd,
+                        stringResource(R.string.feature_settings_sync_remove_key),
+                    ),
+                    onClick = { onShowInfo(SyncInfoTopic.RemoveKey) },
+                )
+            },
+        )
+    }
+}
+
 private fun defaultDeviceName(): String =
     listOfNotNull(Build.MANUFACTURER?.takeIf { it.isNotBlank() }, Build.MODEL?.takeIf { it.isNotBlank() })
         .joinToString(" ")
@@ -267,6 +447,8 @@ internal fun SyncPage(
     initialPairingUri: String? = null,
     openAddDevice: Boolean = false,
     onConsumedOpenAddDevice: () -> Unit = {},
+    // Slot at the top for the future "SameSame Cloud account (Sign in with Google)" row.
+    accountSection: @Composable () -> Unit = {},
     viewModel: SyncViewModel = hiltViewModel(),
     selfHostViewModel: SelfHostWizardViewModel = hiltViewModel(),
 ) {
@@ -303,6 +485,9 @@ internal fun SyncPage(
     var deviceToRemove by remember { mutableStateOf<DeviceInfo?>(null) }
     var scanMode by rememberSaveable { mutableStateOf<ScanMode?>(null) }
     var pendingScanMode by rememberSaveable { mutableStateOf<ScanMode?>(null) }
+    var otherWaysExpanded by rememberSaveable { mutableStateOf(false) }
+    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
+    var activeInfoTopic by rememberSaveable { mutableStateOf<SyncInfoTopic?>(null) }
 
     LaunchedEffect(initialPairingUri) {
         if (!initialPairingUri.isNullOrBlank() && initialPairingUri != lastConsumedPairingUri) {
@@ -417,261 +602,383 @@ internal fun SyncPage(
                     .verticalScroll(rememberScrollState())
                     .navigationBarsPadding(),
             ) {
-            if (!setup.enabled) {
-                SectionHeader(stringResource(R.string.feature_settings_sync_cloud_section))
-                GroupCard {
-                    SettingsRow(
-                        title = stringResource(R.string.feature_settings_sync_server_url),
-                        summary = serverUrlDraft.ifBlank { stringResource(R.string.feature_settings_sync_server_unset) },
-                        enabled = !ui.busy,
-                        onClick = { showServerDialog = true },
-                    )
-                    RowDivider()
-                    SettingsRow(
-                        title = stringResource(R.string.feature_settings_sync_self_host),
-                        summary = stringResource(R.string.feature_settings_sync_self_host_summary),
-                        enabled = !ui.busy,
-                        onClick = {
-                            selfHostViewModel.startNewWizard()
-                            onOpenSelfHostWizard()
-                        },
-                    )
-                }
+                // Slot at the top for the future "SameSame Cloud account (Sign in with Google)" section.
+                accountSection()
 
-                SectionHeader(stringResource(R.string.feature_settings_sync_setup_section))
-                GroupCard {
-                    SettingsRow(
-                        title = stringResource(R.string.feature_settings_sync_create_vault),
-                        summary = stringResource(R.string.feature_settings_sync_create_vault_summary),
-                        enabled = !ui.busy,
-                        onClick = { showCreateDialog = true },
-                    )
-                    RowDivider()
-                    SettingsRow(
-                        title = stringResource(R.string.feature_settings_sync_scan_qr),
-                        summary = stringResource(R.string.feature_settings_sync_scan_qr_summary),
-                        enabled = !ui.busy,
-                        onClick = { launchScanner(ScanMode.JoinVault) },
-                    )
-                    RowDivider()
-                    SettingsRow(
-                        title = stringResource(R.string.feature_settings_sync_join_manual),
-                        summary = stringResource(R.string.feature_settings_sync_join_manual_summary),
-                        enabled = !ui.busy,
-                        onClick = { showJoinManualDialog = true },
-                    )
-                }
-            } else {
-                if (!setup.recoveryKitConfirmed) {
-                    SectionHeader(stringResource(R.string.feature_settings_sync_recovery_section))
+                val deployedCloud = selfHostState.deployedCloud
+                if (!setup.enabled) {
+                    SectionHeader(stringResource(R.string.feature_settings_sync))
                     GroupCard {
                         SettingsRow(
-                            title = stringResource(R.string.feature_settings_sync_save_recovery_kit),
-                            summary = stringResource(R.string.feature_settings_sync_save_recovery_kit_summary),
+                            title = stringResource(R.string.feature_settings_sync_setup_title),
+                            summary = stringResource(R.string.feature_settings_sync_setup_summary),
                             enabled = !ui.busy,
-                            onClick = viewModel::openPendingRecoveryWords,
+                            onClick = {
+                                selfHostViewModel.startNewWizard()
+                                onOpenSelfHostWizard()
+                            },
+                        )
+                        RowDivider()
+                        SettingsRow(
+                            title = stringResource(R.string.feature_settings_sync_join_device),
+                            summary = stringResource(R.string.feature_settings_sync_join_device_summary),
+                            enabled = !ui.busy,
+                            onClick = { launchScanner(ScanMode.JoinVault) },
                         )
                     }
-                }
 
-                SectionHeader(stringResource(R.string.feature_settings_sync_status_section))
-                GroupCard {
-                    SettingsRow(
-                        title = formatSyncStatus(status),
-                        summary = buildString {
-                            append(setup.serverUrl)
-                            if (!setup.accountId.isNullOrBlank()) {
-                                append(" · ")
-                                append(setup.accountId)
+                    Spacer(Modifier.height(12.dp))
+                    GroupCard {
+                        SettingsRow(
+                            title = stringResource(R.string.feature_settings_sync_other_ways),
+                            summary = stringResource(R.string.feature_settings_sync_other_ways_summary),
+                            onClick = { otherWaysExpanded = !otherWaysExpanded },
+                            trailing = { ExpandCollapseIcon(expanded = otherWaysExpanded) },
+                        )
+                        AnimatedVisibility(visible = otherWaysExpanded) {
+                            Column {
+                                RowDivider()
+                                SettingsRow(
+                                    title = stringResource(R.string.feature_settings_sync_join_manual),
+                                    summary = stringResource(R.string.feature_settings_sync_join_manual_summary),
+                                    enabled = !ui.busy,
+                                    onClick = { showJoinManualDialog = true },
+                                    trailing = {
+                                        SyncInfoButton(
+                                            contentDescription = stringResource(
+                                                R.string.feature_settings_sync_info_cd,
+                                                stringResource(R.string.feature_settings_sync_join_manual),
+                                            ),
+                                            onClick = { activeInfoTopic = SyncInfoTopic.JoinManual },
+                                        )
+                                    },
+                                )
+                                RowDivider()
+                                SettingsRow(
+                                    title = stringResource(R.string.feature_settings_sync_create_vault),
+                                    summary = stringResource(R.string.feature_settings_sync_create_vault_summary),
+                                    enabled = !ui.busy,
+                                    onClick = { showCreateDialog = true },
+                                    trailing = {
+                                        SyncInfoButton(
+                                            contentDescription = stringResource(
+                                                R.string.feature_settings_sync_info_cd,
+                                                stringResource(R.string.feature_settings_sync_create_vault),
+                                            ),
+                                            onClick = { activeInfoTopic = SyncInfoTopic.CreateVault },
+                                        )
+                                    },
+                                )
+                                RowDivider()
+                                SettingsRow(
+                                    title = stringResource(R.string.feature_settings_sync_server_url),
+                                    summary = serverUrlDraft.ifBlank { stringResource(R.string.feature_settings_sync_server_unset) },
+                                    enabled = !ui.busy,
+                                    onClick = { showServerDialog = true },
+                                    trailing = {
+                                        SyncInfoButton(
+                                            contentDescription = stringResource(
+                                                R.string.feature_settings_sync_info_cd,
+                                                stringResource(R.string.feature_settings_sync_server_url),
+                                            ),
+                                            onClick = { activeInfoTopic = SyncInfoTopic.ServerAddress },
+                                        )
+                                    },
+                                )
+                                if (deployedCloud != null) {
+                                    YourCloudRows(
+                                        deployedCloud = deployedCloud,
+                                        setup = setup,
+                                        selfHostState = selfHostState,
+                                        busy = ui.busy,
+                                        context = context,
+                                        onConnectDevice = selfHostViewModel::connectThisDevice,
+                                        onUpdateCloud = {
+                                            selfHostViewModel.startUpdateMyCloud()
+                                            onOpenSelfHostWizard()
+                                        },
+                                        onRemoveKey = {
+                                            selfHostViewModel.removeStoredToken()
+                                            Toast.makeText(
+                                                context,
+                                                resources.getString(R.string.feature_settings_sync_key_removed_toast),
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        },
+                                        onShowInfo = { activeInfoTopic = it },
+                                    )
+                                }
                             }
-                        },
-                    )
-                    RowDivider()
-                    SettingsRow(
-                        title = stringResource(R.string.feature_settings_sync_now),
-                        summary = if (status is SyncStatus.Syncing) stringResource(R.string.feature_settings_sync_in_progress) else null,
-                        enabled = !ui.busy && status !is SyncStatus.Syncing,
-                        onClick = viewModel::syncNow,
-                    )
-                }
-
-                SectionHeader(stringResource(R.string.feature_settings_sync_devices_section))
-                GroupCard {
-                    SettingsRow(
-                        title = stringResource(R.string.feature_settings_sync_pair_browser),
-                        summary = stringResource(R.string.feature_settings_sync_pair_browser_summary),
-                        enabled = !ui.busy,
-                        onClick = { showPairBrowserChoiceDialog = true },
-                    )
-                    RowDivider()
-                    SettingsRow(
-                        title = stringResource(R.string.feature_settings_sync_add_device),
-                        summary = stringResource(R.string.feature_settings_sync_add_device_summary),
-                        enabled = !ui.busy,
-                        onClick = viewModel::createInvite,
-                    )
-                    if (ui.loadingDevices && ui.devices.isEmpty()) {
+                        }
+                    }
+                } else {
+                    SectionHeader(stringResource(R.string.feature_settings_sync_status_section))
+                    GroupCard {
+                        SettingsRow(
+                            title = formatSyncStatus(status),
+                            summary = stringResource(R.string.feature_settings_sync_encrypted_on),
+                        )
                         RowDivider()
-                        SettingsRow(title = stringResource(R.string.feature_settings_sync_devices_loading))
-                    } else {
-                        for (device in ui.devices) {
-                            RowDivider()
-                            val isSelf = device.deviceId == setup.deviceId
-                            val title = if (isSelf) {
-                                stringResource(R.string.feature_settings_sync_device_this, device.deviceName)
-                            } else {
-                                device.deviceName
-                            }
+                        SettingsRow(
+                            title = stringResource(R.string.feature_settings_sync_now),
+                            summary = if (status is SyncStatus.Syncing) stringResource(R.string.feature_settings_sync_in_progress) else null,
+                            enabled = !ui.busy && status !is SyncStatus.Syncing,
+                            onClick = viewModel::syncNow,
+                        )
+                    }
+
+                    if (selfHostState.movedFromPreviousCloud) {
+                        SectionHeader(stringResource(R.string.feature_settings_sync_moved_devices_title))
+                        GroupCard {
                             SettingsRow(
-                                title = title,
-                                summary = stringResource(
-                                    R.string.feature_settings_sync_device_meta,
-                                    platformLabel(device.platform),
-                                    formatTimestamp(device.lastSeenAtMs),
-                                ),
+                                title = stringResource(R.string.feature_settings_sync_moved_add_device),
+                                summary = stringResource(R.string.feature_settings_sync_moved_devices_summary),
                                 enabled = !ui.busy,
-                                onClick = { deviceToRemove = device },
+                                onClick = {
+                                    selfHostViewModel.dismissMovedNotice()
+                                    viewModel.createInvite()
+                                },
+                            )
+                            RowDivider()
+                            SettingsRow(
+                                title = stringResource(R.string.feature_settings_sync_dismiss),
+                                onClick = selfHostViewModel::dismissMovedNotice,
                             )
                         }
                     }
-                }
 
-                if (selfHostState.movedFromPreviousCloud) {
-                    SectionHeader(stringResource(R.string.feature_settings_sync_moved_devices_title))
+                    SectionHeader(stringResource(R.string.feature_settings_sync_devices_section))
                     GroupCard {
                         SettingsRow(
-                            title = stringResource(R.string.feature_settings_sync_moved_add_device),
-                            summary = stringResource(R.string.feature_settings_sync_moved_devices_summary),
+                            title = stringResource(R.string.feature_settings_sync_pair_browser),
+                            summary = stringResource(R.string.feature_settings_sync_pair_browser_summary),
                             enabled = !ui.busy,
-                            onClick = {
-                                selfHostViewModel.dismissMovedNotice()
-                                viewModel.createInvite()
+                            onClick = { showPairBrowserChoiceDialog = true },
+                            trailing = {
+                                SyncInfoButton(
+                                    contentDescription = stringResource(
+                                        R.string.feature_settings_sync_info_cd,
+                                        stringResource(R.string.feature_settings_sync_pair_browser),
+                                    ),
+                                    onClick = { activeInfoTopic = SyncInfoTopic.PairBrowser },
+                                )
                             },
                         )
                         RowDivider()
                         SettingsRow(
-                            title = stringResource(R.string.feature_settings_sync_dismiss),
-                            onClick = selfHostViewModel::dismissMovedNotice,
+                            title = stringResource(R.string.feature_settings_sync_add_device),
+                            summary = stringResource(R.string.feature_settings_sync_add_device_summary),
+                            enabled = !ui.busy,
+                            onClick = viewModel::createInvite,
+                            trailing = {
+                                SyncInfoButton(
+                                    contentDescription = stringResource(
+                                        R.string.feature_settings_sync_info_cd,
+                                        stringResource(R.string.feature_settings_sync_add_device),
+                                    ),
+                                    onClick = { activeInfoTopic = SyncInfoTopic.AddDevice },
+                                )
+                            },
                         )
-                    }
-                }
-
-                SectionHeader(stringResource(R.string.feature_settings_sync_manage_section))
-                GroupCard {
-                    SettingsRow(
-                        title = stringResource(R.string.feature_settings_sync_move_cloud),
-                        summary = stringResource(R.string.feature_settings_sync_move_cloud_summary),
-                        enabled = !ui.busy,
-                        onClick = {
-                            selfHostViewModel.startNewWizard()
-                            onOpenSelfHostWizard()
-                        },
-                    )
-                    RowDivider()
-                    SettingsRow(
-                        title = stringResource(R.string.feature_settings_sync_turn_off),
-                        summary = stringResource(R.string.feature_settings_sync_turn_off_summary),
-                        enabled = !ui.busy,
-                        onClick = { showTurnOffDialog = true },
-                    )
-                    RowDivider()
-                    SettingsRow(
-                        title = stringResource(R.string.feature_settings_sync_delete_account),
-                        summary = stringResource(R.string.feature_settings_sync_delete_account_summary),
-                        enabled = !ui.busy,
-                        onClick = { showDeleteAccountDialog = true },
-                    )
-                }
-            }
-            val deployedCloud = selfHostState.deployedCloud
-            if (deployedCloud != null) {
-                val connection = deriveOwnCloudConnection(deployedCloud, setup)
-                val connectionLabel = when (connection) {
-                    is OwnCloudConnection.Connected -> stringResource(
-                        if (connection.asOwner) R.string.feature_settings_sync_paired_owner else R.string.feature_settings_sync_connected,
-                    )
-                    is OwnCloudConnection.NotConnected -> stringResource(R.string.feature_settings_sync_not_connected)
-                }
-                SectionHeader(stringResource(R.string.feature_settings_sync_your_cloud_section))
-                GroupCard {
-                    SettingsRow(
-                        title = deployedCloud.url.removePrefix("https://"),
-                        summary = buildString {
-                            append("Server ${deployedCloud.serverVersion}")
-                            append(" · ")
-                            append(connectionLabel)
-                            if (selfHostState.updateAvailable) append(" · Update available (${selfHostState.bundledVersion})")
-                        },
-                        onClick = {
-                            try {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(deployedCloud.url)))
-                            } catch (_: ActivityNotFoundException) {
-                                Toast.makeText(context, deployedCloud.url, Toast.LENGTH_LONG).show()
+                        if (ui.loadingDevices && ui.devices.isEmpty()) {
+                            RowDivider()
+                            SettingsRow(title = stringResource(R.string.feature_settings_sync_devices_loading))
+                        } else {
+                            for (device in ui.devices) {
+                                RowDivider()
+                                val isSelf = device.deviceId == setup.deviceId
+                                val title = if (isSelf) {
+                                    stringResource(R.string.feature_settings_sync_device_this, device.deviceName)
+                                } else {
+                                    device.deviceName
+                                }
+                                SettingsRow(
+                                    title = title,
+                                    summary = stringResource(
+                                        R.string.feature_settings_sync_device_meta,
+                                        platformLabel(device.platform),
+                                        formatTimestamp(device.lastSeenAtMs),
+                                    ),
+                                    enabled = !ui.busy,
+                                    onClick = { deviceToRemove = device },
+                                )
                             }
-                        },
-                    )
-                    if (connection is OwnCloudConnection.NotConnected) {
-                        val pairing = selfHostState.pairingState == PairingState.Pairing
-                        val pairingError = selfHostState.pairingError
-                        val syncingWith = connection.syncingWith
-                        RowDivider()
-                        SettingsRow(
-                            title = stringResource(
-                                if (pairing) R.string.feature_settings_sync_connecting else R.string.feature_settings_sync_connect_device,
-                            ),
-                            summary = when {
-                                pairing -> null
-                                selfHostState.pairingState == PairingState.Failed && !pairingError.isNullOrBlank() ->
-                                    stringResource(R.string.feature_settings_sync_connect_failed, pairingError)
-                                syncingWith != null ->
-                                    stringResource(R.string.feature_settings_sync_connect_elsewhere_summary, syncingWith.removePrefix("https://"))
-                                connection.cloudHasOwner -> stringResource(R.string.feature_settings_sync_connect_owner_exists_summary)
-                                else -> stringResource(R.string.feature_settings_sync_connect_device_summary)
-                            },
-                            enabled = !ui.busy && !pairing,
-                            onClick = selfHostViewModel::connectThisDevice,
-                        )
+                        }
                     }
-                    RowDivider()
-                    SettingsRow(
-                        title = stringResource(R.string.feature_settings_sync_update_cloud),
-                        summary = when {
-                            selfHostState.checkingUpdate -> stringResource(R.string.feature_settings_sync_checking_update)
-                            selfHostState.updateAvailable && deployedCloud.serverVersion == selfHostState.bundledVersion ->
-                                stringResource(R.string.feature_settings_sync_update_code_summary, selfHostState.bundledVersion)
-                            selfHostState.updateAvailable -> stringResource(
-                                R.string.feature_settings_sync_update_available_summary,
-                                selfHostState.bundledVersion,
+
+                    SectionHeader(stringResource(R.string.feature_settings_sync_recovery_section))
+                    GroupCard {
+                        if (!setup.recoveryKitConfirmed) {
+                            SettingsRow(
+                                title = stringResource(R.string.feature_settings_sync_save_recovery_kit),
+                                summary = stringResource(R.string.feature_settings_sync_save_recovery_kit_summary),
+                                enabled = !ui.busy,
+                                onClick = viewModel::openPendingRecoveryWords,
+                                trailing = {
+                                    SyncInfoButton(
+                                        contentDescription = stringResource(
+                                            R.string.feature_settings_sync_info_cd,
+                                            stringResource(R.string.feature_settings_sync_recovery_section),
+                                        ),
+                                        onClick = { activeInfoTopic = SyncInfoTopic.RecoveryKit },
+                                    )
+                                },
                             )
-                            else -> stringResource(R.string.feature_settings_sync_up_to_date_summary, deployedCloud.serverVersion)
-                        },
-                        enabled = !ui.busy,
-                        onClick = {
-                            selfHostViewModel.startUpdateMyCloud()
-                            onOpenSelfHostWizard()
-                        },
-                    )
-                    if (selfHostState.hasStoredToken) {
-                        RowDivider()
+                        } else {
+                            SettingsRow(
+                                title = stringResource(R.string.feature_settings_sync_recovery_saved),
+                                summary = stringResource(R.string.feature_settings_sync_recovery_saved_summary),
+                                trailing = {
+                                    SyncInfoButton(
+                                        contentDescription = stringResource(
+                                            R.string.feature_settings_sync_info_cd,
+                                            stringResource(R.string.feature_settings_sync_recovery_section),
+                                        ),
+                                        onClick = { activeInfoTopic = SyncInfoTopic.RecoveryKit },
+                                    )
+                                },
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    GroupCard {
                         SettingsRow(
-                            title = stringResource(R.string.feature_settings_sync_remove_key),
-                            summary = stringResource(R.string.feature_settings_sync_remove_key_summary),
-                            enabled = !ui.busy,
-                            onClick = {
-                                selfHostViewModel.removeStoredToken()
-                                Toast.makeText(
-                                    context,
-                                    resources.getString(R.string.feature_settings_sync_key_removed_toast),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            },
+                            title = stringResource(R.string.feature_settings_sync_advanced),
+                            summary = stringResource(R.string.feature_settings_sync_advanced_summary),
+                            onClick = { advancedExpanded = !advancedExpanded },
+                            trailing = { ExpandCollapseIcon(expanded = advancedExpanded) },
                         )
+                        AnimatedVisibility(visible = advancedExpanded) {
+                            Column {
+                                RowDivider()
+                                SettingsRow(
+                                    title = stringResource(R.string.feature_settings_sync_server_url),
+                                    summary = setup.serverUrl,
+                                    onClick = { copyToClipboard(context, "Server address", setup.serverUrl) },
+                                    trailing = {
+                                        SyncInfoButton(
+                                            contentDescription = stringResource(
+                                                R.string.feature_settings_sync_info_cd,
+                                                stringResource(R.string.feature_settings_sync_server_url),
+                                            ),
+                                            onClick = { activeInfoTopic = SyncInfoTopic.ServerAddress },
+                                        )
+                                    },
+                                )
+                                val accountId = setup.accountId
+                                if (!accountId.isNullOrBlank()) {
+                                    RowDivider()
+                                    SettingsRow(
+                                        title = stringResource(R.string.feature_settings_sync_vault_id),
+                                        summary = accountId,
+                                        onClick = { copyToClipboard(context, "Vault ID", accountId) },
+                                        trailing = {
+                                            SyncInfoButton(
+                                                contentDescription = stringResource(
+                                                    R.string.feature_settings_sync_info_cd,
+                                                    stringResource(R.string.feature_settings_sync_vault_id),
+                                                ),
+                                                onClick = { activeInfoTopic = SyncInfoTopic.VaultId },
+                                            )
+                                        },
+                                    )
+                                }
+                                if (deployedCloud != null) {
+                                    YourCloudRows(
+                                        deployedCloud = deployedCloud,
+                                        setup = setup,
+                                        selfHostState = selfHostState,
+                                        busy = ui.busy,
+                                        context = context,
+                                        onConnectDevice = selfHostViewModel::connectThisDevice,
+                                        onUpdateCloud = {
+                                            selfHostViewModel.startUpdateMyCloud()
+                                            onOpenSelfHostWizard()
+                                        },
+                                        onRemoveKey = {
+                                            selfHostViewModel.removeStoredToken()
+                                            Toast.makeText(
+                                                context,
+                                                resources.getString(R.string.feature_settings_sync_key_removed_toast),
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        },
+                                        onShowInfo = { activeInfoTopic = it },
+                                    )
+                                }
+                                RowDivider()
+                                SettingsRow(
+                                    title = stringResource(R.string.feature_settings_sync_move_another_cloud),
+                                    summary = stringResource(R.string.feature_settings_sync_move_another_cloud_summary),
+                                    enabled = !ui.busy,
+                                    onClick = {
+                                        selfHostViewModel.startNewWizard()
+                                        onOpenSelfHostWizard()
+                                    },
+                                    trailing = {
+                                        SyncInfoButton(
+                                            contentDescription = stringResource(
+                                                R.string.feature_settings_sync_info_cd,
+                                                stringResource(R.string.feature_settings_sync_move_another_cloud),
+                                            ),
+                                            onClick = { activeInfoTopic = SyncInfoTopic.MoveCloud },
+                                        )
+                                    },
+                                )
+                                RowDivider()
+                                SettingsRow(
+                                    title = stringResource(R.string.feature_settings_sync_turn_off),
+                                    summary = stringResource(R.string.feature_settings_sync_turn_off_summary),
+                                    enabled = !ui.busy,
+                                    onClick = { showTurnOffDialog = true },
+                                    trailing = {
+                                        SyncInfoButton(
+                                            contentDescription = stringResource(
+                                                R.string.feature_settings_sync_info_cd,
+                                                stringResource(R.string.feature_settings_sync_turn_off),
+                                            ),
+                                            onClick = { activeInfoTopic = SyncInfoTopic.TurnOff },
+                                        )
+                                    },
+                                )
+                                RowDivider()
+                                SettingsRow(
+                                    title = stringResource(R.string.feature_settings_sync_delete_account),
+                                    summary = stringResource(R.string.feature_settings_sync_delete_account_summary),
+                                    enabled = !ui.busy,
+                                    onClick = { showDeleteAccountDialog = true },
+                                    trailing = {
+                                        SyncInfoButton(
+                                            contentDescription = stringResource(
+                                                R.string.feature_settings_sync_info_cd,
+                                                stringResource(R.string.feature_settings_sync_delete_account),
+                                            ),
+                                            onClick = { activeInfoTopic = SyncInfoTopic.DeleteAccount },
+                                        )
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
-            }
-            Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(24.dp))
             }
         }
+    }
+
+    val infoTopic = activeInfoTopic
+    if (infoTopic != null) {
+        AlertDialog(
+            onDismissRequest = { activeInfoTopic = null },
+            title = { Text(stringResource(infoTopic.titleRes)) },
+            text = { Text(stringResource(infoTopic.bodyRes)) },
+            confirmButton = {
+                TextButton(onClick = { activeInfoTopic = null }) {
+                    Text(stringResource(R.string.feature_settings_sync_ok))
+                }
+            },
+        )
     }
 
     when (selfHostState.connectPrompt) {

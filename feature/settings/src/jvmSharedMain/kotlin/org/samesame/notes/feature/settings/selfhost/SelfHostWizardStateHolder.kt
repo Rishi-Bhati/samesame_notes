@@ -89,6 +89,8 @@ data class SelfHostWizardUiState(
 
     // Address choice
     val addressMode: AddressMode = AddressMode.FreeWorkersDev,
+    val existingAccountSubdomain: String? = null,
+    val loadingAccountSubdomain: Boolean = false,
     val proposedSubdomain: String = "",
     val customSubdomainPrefix: String = "notes",
     val zones: List<ZoneRef> = emptyList(),
@@ -122,6 +124,15 @@ data class SelfHostWizardUiState(
     /** "0.2.0 (a476465e6ba4)" for the "Update available" line. */
     val bundledVersionLabel: String
         get() = bundledBuild?.let { "$bundledVersion ($it)" } ?: bundledVersion
+
+    val hasExistingWorkersDevSubdomain: Boolean
+        get() = !existingAccountSubdomain.isNullOrBlank()
+
+    val freeAddressPreview: String
+        get() = SelfHostWizardStateHolder.formatWorkersDevPreview(
+            existingAccountSubdomain = existingAccountSubdomain,
+            proposedSubdomain = proposedSubdomain,
+        )
 
     val customHostnamePreview: String?
         get() {
@@ -260,6 +271,8 @@ open class SelfHostWizardStateHolder(
                 accounts = emptyList(),
                 selectedAccountId = null,
                 addressMode = AddressMode.FreeWorkersDev,
+                existingAccountSubdomain = null,
+                loadingAccountSubdomain = false,
                 proposedSubdomain = "samesame-${random.newShortId()}",
                 zones = emptyList(),
                 selectedZone = null,
@@ -351,13 +364,15 @@ open class SelfHostWizardStateHolder(
                     }
                     val accounts = result.accounts
                     if (accounts.size == 1) {
+                        val accountId = accounts.single().id
                         _state.update {
                             it.copy(
                                 accounts = accounts,
-                                selectedAccountId = accounts.single().id,
+                                selectedAccountId = accountId,
                                 stage = WizardStage.ChooseAddress,
                             )
                         }
+                        loadAccountSubdomain(accountId)
                         if (_state.value.wantCustomDomainToken) {
                             selectAddressMode(AddressMode.CustomDomain)
                         }
@@ -408,12 +423,45 @@ open class SelfHostWizardStateHolder(
             it.copy(
                 selectedAccountId = accountId,
                 stage = WizardStage.ChooseAddress,
+                existingAccountSubdomain = null,
+                loadingAccountSubdomain = false,
                 zones = emptyList(),
                 selectedZone = null,
             )
         }
+        loadAccountSubdomain(accountId)
         if (_state.value.wantCustomDomainToken) {
             selectAddressMode(AddressMode.CustomDomain)
+        }
+    }
+
+    private fun loadAccountSubdomain(accountId: String) {
+        val token = tokenStore.loadToken() ?: return
+        _state.update { it.copy(loadingAccountSubdomain = true, existingAccountSubdomain = null) }
+        viewModelScope.launch {
+            val foundSubdomain = withContext(ioDispatcher) {
+                val bundle = runCatching { bundleProvider.loadBundle() }.getOrNull() ?: return@withContext null
+                val res = deployer.inspect(
+                    DeployRequest(
+                        token = token,
+                        bundle = bundle,
+                        address = AddressChoice.WorkersDev(null),
+                        workerName = DeployRequest.DEFAULT_WORKER_NAME,
+                        accountId = accountId,
+                    ),
+                )
+                (res as? InspectResult.Found)?.accountSubdomain?.takeIf { it.isNotBlank() }
+            }
+            _state.update { current ->
+                if (current.selectedAccountId != accountId) {
+                    current
+                } else {
+                    current.copy(
+                        loadingAccountSubdomain = false,
+                        existingAccountSubdomain = foundSubdomain,
+                    )
+                }
+            }
         }
     }
 
@@ -472,7 +520,10 @@ open class SelfHostWizardStateHolder(
         }
         val st = _state.value
         val address = when (st.addressMode) {
-            AddressMode.FreeWorkersDev -> AddressChoice.WorkersDev(st.proposedSubdomain.trim().ifEmpty { null })
+            AddressMode.FreeWorkersDev -> AddressChoice.WorkersDev(
+                st.existingAccountSubdomain?.trim()?.ifEmpty { null }
+                    ?: st.proposedSubdomain.trim().ifEmpty { null },
+            )
             AddressMode.CustomDomain -> {
                 val zone = st.selectedZone
                 if (zone == null) {
@@ -796,6 +847,21 @@ open class SelfHostWizardStateHolder(
             if (deployed.serverVersion != bundledVersion) return true
             if (bundledBuild == null) return false
             return deployed.serverBuild != bundledBuild
+        }
+
+        /**
+         * Live preview of the free `workers.dev` URL shown in the address step.
+         * Cloudflare gives each account one `workers.dev` name used for all its Workers, so when the account already
+         * has one ([existingAccountSubdomain]), it always determines the address regardless of [proposedSubdomain].
+         */
+        fun formatWorkersDevPreview(
+            existingAccountSubdomain: String?,
+            proposedSubdomain: String,
+            workerName: String = DeployRequest.DEFAULT_WORKER_NAME,
+        ): String {
+            val sub = existingAccountSubdomain?.trim()?.takeIf { it.isNotEmpty() }
+                ?: proposedSubdomain.trim().ifEmpty { "your-name" }
+            return "https://$workerName.$sub.workers.dev"
         }
 
         const val CLOUDFLARE_SIGNUP_URL = "https://dash.cloudflare.com/sign-up"
