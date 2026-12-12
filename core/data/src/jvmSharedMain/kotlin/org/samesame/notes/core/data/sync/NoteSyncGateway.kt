@@ -39,8 +39,14 @@ interface NoteSyncGateway {
 
     suspend fun meta(id: String): SyncNoteMeta?
 
-    /** True while an editor has the note open (remote changes then wait until it closes). */
+    /** True while an editor has the note open (remote changes use [liveBridge] if attached, else wait until close). */
     fun isOpenInEditor(id: String): Boolean
+
+    /** Live-sync bridge for an open editor, or null if not open or if the editor does not support live updates. */
+    fun liveBridge(id: String): OpenNoteLiveBridge? = null
+
+    /** Writes remote media blobs into the note's working copy without overwriting document/pages (for live open-note merges). */
+    suspend fun writeMedia(id: String, media: Map<String, ByteArray>) {}
 
     /** Content of a plain note, or null when the note is missing or locked. */
     suspend fun readContent(id: String): SyncNoteContent?

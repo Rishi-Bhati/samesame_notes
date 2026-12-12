@@ -309,6 +309,14 @@ class DefaultNoteRepository @Inject constructor(
         if (row != null && !row.isLocked && doc.title != row.title) doc.copy(title = row.title) else doc
     }
 
+    override fun attachLiveSyncBridge(id: NoteId, bridge: org.samesame.notes.core.data.sync.OpenNoteLiveBridge) {
+        editorSessions.attachBridge(id.value, bridge)
+    }
+
+    override fun detachLiveSyncBridge(id: NoteId, bridge: org.samesame.notes.core.data.sync.OpenNoteLiveBridge) {
+        editorSessions.detachBridge(id.value, bridge)
+    }
+
     override suspend fun loadViewState(id: NoteId): ViewState? = viewStateDao.get(id.value)?.let {
         ViewState(it.pageIndex, it.offsetInPage, it.zoom)
     }

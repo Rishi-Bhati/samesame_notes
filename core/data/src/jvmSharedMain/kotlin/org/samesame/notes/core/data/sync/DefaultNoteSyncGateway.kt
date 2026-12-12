@@ -45,6 +45,21 @@ class DefaultNoteSyncGateway @Inject constructor(
 
     override fun isOpenInEditor(id: String): Boolean = repository.editorSessions.isOpen(id)
 
+    override fun liveBridge(id: String): OpenNoteLiveBridge? = repository.editorSessions.liveBridge(id)
+
+    override suspend fun writeMedia(id: String, media: Map<String, ByteArray>) {
+        if (media.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            repository.lockFor(id).withLock {
+                if (documents.isLocked(id) || !documents.exists(id)) return@withLock
+                for ((path, bytes) in media) {
+                    val ext = path.substringAfterLast('.', "bin")
+                    documents.writeMedia(id, bytes, ext)
+                }
+            }
+        }
+    }
+
     override suspend fun readContent(id: String): SyncNoteContent? = withContext(Dispatchers.IO) {
         repository.lockFor(id).withLock {
             val row = noteDao.get(id) ?: return@withLock null
