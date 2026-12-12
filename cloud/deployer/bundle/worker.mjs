@@ -1,3 +1,242 @@
+// src/http.ts
+var DEFAULT_SERVER_VERSION = "0.2.0";
+var DEFAULT_MIN_CLIENT_VERSION = "0.5.0";
+var PROTOCOL_VERSION = 1;
+var CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Account-Id, X-Share-Token, X-Client-Version, X-Pairing-Poll-Token",
+  "Access-Control-Expose-Headers": "X-Server-Version, X-Min-Client-Version, Retry-After"
+};
+function versionHeaders(serverVersion = DEFAULT_SERVER_VERSION, minClientVersion = DEFAULT_MIN_CLIENT_VERSION) {
+  return {
+    "X-Server-Version": serverVersion,
+    "X-Min-Client-Version": minClientVersion
+  };
+}
+function jsonResponse(body, status = 200, extraHeaders) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...CORS_HEADERS,
+      ...extraHeaders
+    }
+  });
+}
+function errorResponse(status, code, message, extra, extraHeaders) {
+  const payload = { code, message };
+  if (typeof extra === "number") {
+    payload.currentSeq = extra;
+  } else if (extra) {
+    if (extra.currentSeq !== void 0) payload.currentSeq = extra.currentSeq;
+    if (extra.retryAfterSeconds !== void 0) payload.retryAfterSeconds = extra.retryAfterSeconds;
+    if (extra.minClientVersion !== void 0) payload.minClientVersion = extra.minClientVersion;
+  }
+  return jsonResponse(payload, status, extraHeaders);
+}
+function isWebSocketUpgrade(request) {
+  return request.headers.get("Upgrade")?.toLowerCase() === "websocket";
+}
+function extractBearerToken(request) {
+  const authHeader = request.headers.get("Authorization");
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    const token = authHeader.slice(7).trim();
+    if (token.length > 0) return token;
+  }
+  return null;
+}
+function extractShareToken(request) {
+  const shareHeader = request.headers.get("X-Share-Token")?.trim();
+  if (shareHeader && shareHeader.length > 0) return shareHeader;
+  const authHeader = request.headers.get("Authorization");
+  if (authHeader && authHeader.startsWith("Share ")) {
+    const token = authHeader.slice(6).trim();
+    if (token.length > 0) return token;
+  }
+  if (!isWebSocketUpgrade(request)) return null;
+  const url = new URL(request.url);
+  const queryShare = url.searchParams.get("shareToken")?.trim();
+  if (queryShare && queryShare.length > 0) return queryShare;
+  return null;
+}
+function extractAccountId(request, fallback = "default") {
+  const header = request.headers.get("X-Account-Id")?.trim();
+  if (header && /^[a-zA-Z0-9._-]{1,64}$/.test(header)) {
+    return header;
+  }
+  const url = new URL(request.url);
+  const qp = url.searchParams.get("accountId")?.trim();
+  if (qp && /^[a-zA-Z0-9._-]{1,64}$/.test(qp)) {
+    return qp;
+  }
+  return fallback;
+}
+function extractClientIp(request, trustedProxy = false) {
+  const cfIp = request.headers.get("CF-Connecting-IP")?.trim();
+  if (cfIp) return cfIp;
+  if (trustedProxy) {
+    const xff = request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim();
+    if (xff) return xff;
+  }
+  return "local";
+}
+function parseSemver(ver) {
+  const clean = ver.trim().replace(/^v/i, "").split("-")[0];
+  const parts = clean.split(".");
+  if (parts.length < 2 || parts.length > 3) return null;
+  const nums = parts.map((p) => Number(p));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0)) return null;
+  return [nums[0], nums[1], nums[2] ?? 0];
+}
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return null;
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
+function checkClientVersion(request, minClientVersion, serverVersion) {
+  const clientVer = request.headers.get("X-Client-Version")?.trim();
+  if (!clientVer) return null;
+  const cmp = compareSemver(clientVer, minClientVersion);
+  if (cmp === null) {
+    return errorResponse(
+      400,
+      "INVALID_CLIENT_VERSION",
+      `Unparseable X-Client-Version header: ${clientVer}`,
+      { minClientVersion },
+      versionHeaders(serverVersion, minClientVersion)
+    );
+  }
+  if (cmp < 0) {
+    return errorResponse(
+      426,
+      "CLIENT_UPGRADE_REQUIRED",
+      `Client version ${clientVer} is below minimum supported version ${minClientVersion}`,
+      { minClientVersion },
+      versionHeaders(serverVersion, minClientVersion)
+    );
+  }
+  return null;
+}
+
+// src/assets.ts
+var WEB_APP_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data: blob:",
+  "connect-src 'self' https: wss: ws: data: blob:",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "frame-ancestors 'none'"
+].join("; ");
+var MIME_BY_EXT = {
+  html: "text/html; charset=utf-8",
+  htm: "text/html; charset=utf-8",
+  wasm: "application/wasm",
+  js: "application/javascript; charset=utf-8",
+  mjs: "application/javascript; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  json: "application/json; charset=utf-8",
+  webmanifest: "application/manifest+json; charset=utf-8",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  svg: "image/svg+xml",
+  ico: "image/x-icon",
+  webp: "image/webp",
+  woff2: "font/woff2",
+  woff: "font/woff",
+  ttf: "font/ttf",
+  ssnote: "application/zip",
+  txt: "text/plain; charset=utf-8"
+};
+var CONTENT_HASHED_ASSET = /\/[0-9a-f]{16,}(?:\.[^/]+)?\.(?:wasm|js|mjs|css|png|svg|woff2?)$/i;
+function contentTypeForPath(pathname) {
+  if (pathname === "/" || pathname.endsWith("/")) return MIME_BY_EXT.html;
+  const lastSegment = pathname.slice(pathname.lastIndexOf("/") + 1);
+  const dot = lastSegment.lastIndexOf(".");
+  if (dot <= 0 || dot === lastSegment.length - 1) return null;
+  const ext = lastSegment.slice(dot + 1).toLowerCase();
+  return MIME_BY_EXT[ext] ?? null;
+}
+function cacheControlForPath(pathname) {
+  if (pathname === "/" || pathname === "/index.html" || pathname === "/sw.js" || pathname === "/precache.json" || pathname === "/manifest.webmanifest") {
+    return "no-cache";
+  }
+  if (CONTENT_HASHED_ASSET.test(pathname)) {
+    return "public, max-age=31536000, immutable";
+  }
+  if (pathname.startsWith("/icons/")) {
+    return "public, max-age=86400";
+  }
+  return "no-cache";
+}
+function hasFileExtension(pathname) {
+  const lastSegment = pathname.slice(pathname.lastIndexOf("/") + 1);
+  const dot = lastSegment.lastIndexOf(".");
+  return dot > 0 && dot < lastSegment.length - 1;
+}
+function decorateAssetResponse(res, effectivePath, method, serverVersion, minClientVersion) {
+  const headers = new Headers(res.headers);
+  const mime = contentTypeForPath(effectivePath);
+  if (mime) {
+    headers.set("Content-Type", mime);
+  }
+  headers.set("Cache-Control", cacheControlForPath(effectivePath));
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "no-referrer");
+  if (effectivePath === "/sw.js") {
+    headers.set("Service-Worker-Allowed", "/");
+  }
+  const isHtml = effectivePath === "/" || effectivePath === "/index.html" || effectivePath.endsWith(".html") || effectivePath.endsWith(".htm");
+  if (isHtml) {
+    headers.set("Content-Security-Policy", WEB_APP_CSP);
+    for (const [k, v] of Object.entries(versionHeaders(serverVersion, minClientVersion))) {
+      headers.set(k, v);
+    }
+  }
+  return new Response(method === "HEAD" ? null : res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers
+  });
+}
+async function serveStaticAsset(request, env, serverVersion, minClientVersion) {
+  if (!env.ASSETS) return null;
+  const method = request.method;
+  if (method !== "GET" && method !== "HEAD") return null;
+  const url = new URL(request.url);
+  const path = url.pathname;
+  if (path === "/api" || path.startsWith("/api/") || path === "/ws" || path.startsWith("/ws/")) {
+    return null;
+  }
+  const assetUrl = path === "/" ? new URL("/index.html", url.origin) : url;
+  const assetReq = new Request(assetUrl.toString(), { method, headers: request.headers });
+  const res = await env.ASSETS.fetch(assetReq);
+  if (res.status !== 404) {
+    const effectivePath = path === "/" ? "/index.html" : path;
+    return decorateAssetResponse(res, effectivePath, method, serverVersion, minClientVersion);
+  }
+  if (!hasFileExtension(path)) {
+    const indexReq = new Request(new URL("/index.html", url.origin).toString(), {
+      method,
+      headers: request.headers
+    });
+    const indexRes = await env.ASSETS.fetch(indexReq);
+    if (indexRes.status !== 404) {
+      return decorateAssetResponse(indexRes, "/index.html", method, serverVersion, minClientVersion);
+    }
+  }
+  return null;
+}
+
 // src/crypto/token.ts
 var encoder = new TextEncoder();
 var decoder = new TextDecoder();
@@ -191,131 +430,6 @@ function parseNonNegativeInt(raw, fallback) {
 function parseCsvList(raw) {
   if (!raw) return [];
   return raw.split(",").map((s) => s.trim()).filter((s) => s.length > 0);
-}
-
-// src/http.ts
-var DEFAULT_SERVER_VERSION = "0.2.0";
-var DEFAULT_MIN_CLIENT_VERSION = "0.5.0";
-var PROTOCOL_VERSION = 1;
-var CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Account-Id, X-Share-Token, X-Client-Version, X-Pairing-Poll-Token",
-  "Access-Control-Expose-Headers": "X-Server-Version, X-Min-Client-Version, Retry-After"
-};
-function versionHeaders(serverVersion = DEFAULT_SERVER_VERSION, minClientVersion = DEFAULT_MIN_CLIENT_VERSION) {
-  return {
-    "X-Server-Version": serverVersion,
-    "X-Min-Client-Version": minClientVersion
-  };
-}
-function jsonResponse(body, status = 200, extraHeaders) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      ...CORS_HEADERS,
-      ...extraHeaders
-    }
-  });
-}
-function errorResponse(status, code, message, extra, extraHeaders) {
-  const payload = { code, message };
-  if (typeof extra === "number") {
-    payload.currentSeq = extra;
-  } else if (extra) {
-    if (extra.currentSeq !== void 0) payload.currentSeq = extra.currentSeq;
-    if (extra.retryAfterSeconds !== void 0) payload.retryAfterSeconds = extra.retryAfterSeconds;
-    if (extra.minClientVersion !== void 0) payload.minClientVersion = extra.minClientVersion;
-  }
-  return jsonResponse(payload, status, extraHeaders);
-}
-function isWebSocketUpgrade(request) {
-  return request.headers.get("Upgrade")?.toLowerCase() === "websocket";
-}
-function extractBearerToken(request) {
-  const authHeader = request.headers.get("Authorization");
-  if (authHeader && authHeader.startsWith("Bearer ")) {
-    const token = authHeader.slice(7).trim();
-    if (token.length > 0) return token;
-  }
-  return null;
-}
-function extractShareToken(request) {
-  const shareHeader = request.headers.get("X-Share-Token")?.trim();
-  if (shareHeader && shareHeader.length > 0) return shareHeader;
-  const authHeader = request.headers.get("Authorization");
-  if (authHeader && authHeader.startsWith("Share ")) {
-    const token = authHeader.slice(6).trim();
-    if (token.length > 0) return token;
-  }
-  if (!isWebSocketUpgrade(request)) return null;
-  const url = new URL(request.url);
-  const queryShare = url.searchParams.get("shareToken")?.trim();
-  if (queryShare && queryShare.length > 0) return queryShare;
-  return null;
-}
-function extractAccountId(request, fallback = "default") {
-  const header = request.headers.get("X-Account-Id")?.trim();
-  if (header && /^[a-zA-Z0-9._-]{1,64}$/.test(header)) {
-    return header;
-  }
-  const url = new URL(request.url);
-  const qp = url.searchParams.get("accountId")?.trim();
-  if (qp && /^[a-zA-Z0-9._-]{1,64}$/.test(qp)) {
-    return qp;
-  }
-  return fallback;
-}
-function extractClientIp(request, trustedProxy = false) {
-  const cfIp = request.headers.get("CF-Connecting-IP")?.trim();
-  if (cfIp) return cfIp;
-  if (trustedProxy) {
-    const xff = request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim();
-    if (xff) return xff;
-  }
-  return "local";
-}
-function parseSemver(ver) {
-  const clean = ver.trim().replace(/^v/i, "").split("-")[0];
-  const parts = clean.split(".");
-  if (parts.length < 2 || parts.length > 3) return null;
-  const nums = parts.map((p) => Number(p));
-  if (nums.some((n) => !Number.isInteger(n) || n < 0)) return null;
-  return [nums[0], nums[1], nums[2] ?? 0];
-}
-function compareSemver(a, b) {
-  const pa = parseSemver(a);
-  const pb = parseSemver(b);
-  if (!pa || !pb) return null;
-  for (let i = 0; i < 3; i++) {
-    if (pa[i] !== pb[i]) return pa[i] - pb[i];
-  }
-  return 0;
-}
-function checkClientVersion(request, minClientVersion, serverVersion) {
-  const clientVer = request.headers.get("X-Client-Version")?.trim();
-  if (!clientVer) return null;
-  const cmp = compareSemver(clientVer, minClientVersion);
-  if (cmp === null) {
-    return errorResponse(
-      400,
-      "INVALID_CLIENT_VERSION",
-      `Unparseable X-Client-Version header: ${clientVer}`,
-      { minClientVersion },
-      versionHeaders(serverVersion, minClientVersion)
-    );
-  }
-  if (cmp < 0) {
-    return errorResponse(
-      426,
-      "CLIENT_UPGRADE_REQUIRED",
-      `Client version ${clientVer} is below minimum supported version ${minClientVersion}`,
-      { minClientVersion },
-      versionHeaders(serverVersion, minClientVersion)
-    );
-  }
-  return null;
 }
 
 // src/auth/googleOidc.ts
@@ -5675,10 +5789,6 @@ var index_default = {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
-    if (method === "GET" && (path === "/" || path === "/index.html")) {
-      const html = hosted ? renderHostedHomePage(env.PUBLIC_ORIGIN?.trim() || url.origin) : PLACEHOLDER_HTML;
-      return htmlResponse(html, serverVersion, minClientVersion);
-    }
     if (hosted && method === "GET" && (path === "/privacy" || path === "/privacy.html")) {
       return htmlResponse(renderPrivacyPolicyPage(), serverVersion, minClientVersion);
     }
@@ -5704,6 +5814,19 @@ var index_default = {
         serverVersion,
         minClientVersion
       );
+    }
+    if (env.ASSETS && (method === "GET" || method === "HEAD") && path !== "/api" && !path.startsWith("/api/") && path !== "/ws" && !path.startsWith("/ws/")) {
+      const assetResponse = await serveStaticAsset(request, env, serverVersion, minClientVersion);
+      if (assetResponse) return assetResponse;
+      return withVersionHeaders(
+        errorResponse(404, "NOT_FOUND", `No asset for ${method} ${path}`),
+        serverVersion,
+        minClientVersion
+      );
+    }
+    if (method === "GET" && (path === "/" || path === "/index.html")) {
+      const html = hosted ? renderHostedHomePage(env.PUBLIC_ORIGIN?.trim() || url.origin) : PLACEHOLDER_HTML;
+      return htmlResponse(html, serverVersion, minClientVersion);
     }
     if (method === "GET" && path === "/api/health") {
       const health = {

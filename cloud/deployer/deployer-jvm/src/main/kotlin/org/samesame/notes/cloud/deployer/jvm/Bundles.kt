@@ -31,6 +31,10 @@ object Bundles {
             ?: error("bundle.json is missing 'moduleName'")
         val moduleFile = File(dir, moduleName)
         require(moduleFile.isFile) { "Missing $moduleName next to ${manifestFile.absolutePath}" }
-        return BundleParser.parse(manifestText, moduleFile.readBytes())
+        return BundleParser.parse(manifestText, moduleFile.readBytes()) { relPath ->
+            val assetFile = File(dir, relPath)
+            require(assetFile.isFile) { "Missing bundled web asset $relPath in ${dir.absolutePath}" }
+            assetFile.readBytes()
+        }
     }
 }

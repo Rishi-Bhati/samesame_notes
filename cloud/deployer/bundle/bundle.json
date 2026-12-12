@@ -1,6 +1,6 @@
 {
   "version": "0.2.0",
-  "build": "b0d0b6636835",
+  "build": "bb3e6ef86df4",
   "minClientVersion": "0.5.0",
   "compatibilityDate": "2025-09-01",
   "moduleName": "worker.mjs",
@@ -34,10 +34,11 @@
     }
   ],
   "esbuildVersion": "0.28.1",
-  "moduleSha256": "c736816e0c951a723a2679fe85bef15f59b3ad497491435b87ba5256597cf65e",
-  "sourceHash": "b0d0b663683507379f340f51826161f85733ee46a33b31ae88b9effcb644ef89",
+  "moduleSha256": "d53328180bc618496e28d6ba4c603f1db7cd7833050eb13a73a257f38eb97e4c",
+  "sourceHash": "9573d2d527d21bae515b70879fbce4625f2c872082899f1e4e4a4d92f91beea6",
   "sources": [
     "cloud/deployer/tools/bundle.mjs",
+    "cloud/worker/src/assets.ts",
     "cloud/worker/src/auth/googleOidc.ts",
     "cloud/worker/src/auth/hostedHandlers.ts",
     "cloud/worker/src/crypto/token.ts",
@@ -53,5 +54,102 @@
     "cloud/worker/src/storage/R2BlobStore.ts",
     "cloud/worker/src/storage/SqliteBlobStore.ts",
     "cloud/worker/wrangler.jsonc"
-  ]
+  ],
+  "assets": {
+    "directory": "web",
+    "assetsHash": "5816da6cfc6fe4244db745979f26c12adb28d4e2ca97c89a3c564112ff494aaa",
+    "files": [
+      {
+        "path": "/633.js",
+        "hash": "bfa0a684e19c1a1842b41c08da10a1e3",
+        "size": 328996,
+        "sha256": "ac4750c109bfd3d5a623e402f8d656b2992fb740f6da0c76050e00e1b586383a",
+        "contentType": "application/javascript; charset=utf-8"
+      },
+      {
+        "path": "/658820f72b4617efb380.wasm",
+        "hash": "a3b3e531e33e29a8b01c8c0abeb50707",
+        "size": 8648883,
+        "sha256": "08e904ec38a6a81a4809a853acf68022f83905286827e804e88b262c37f2954d",
+        "contentType": "application/wasm"
+      },
+      {
+        "path": "/6e216c1d631606ce8386.wasm",
+        "hash": "7205f76a829cb10ff795154ff48357ed",
+        "size": 5866426,
+        "sha256": "060e4f693a52489e0d610ce30d07494992cb99ad61ad08e73b7a45e934d18fe4",
+        "contentType": "application/wasm"
+      },
+      {
+        "path": "/bf425a4ddfc652bab553.mjs",
+        "hash": "d3e4926f1c38024e73cb181254378d4f",
+        "size": 1315711,
+        "sha256": "7037015f937c17d2bfb5679c92d8b1f2e3423144855a5c6b37285b1c2ee4e73e",
+        "contentType": "application/javascript; charset=utf-8"
+      },
+      {
+        "path": "/ec5a4941c7057e462192.module.wasm",
+        "hash": "43af51f555937ae4b547a1e7fe9a6234",
+        "size": 4575417,
+        "sha256": "9b34e1ced44fbfb4c3d2e3349de1947479a28a584b01c072f0cb0461e1438d30",
+        "contentType": "application/wasm"
+      },
+      {
+        "path": "/icons/icon-192.png",
+        "hash": "4a642edba1b33a1643053d9d8f730035",
+        "size": 41377,
+        "sha256": "229e7416a21184d4b01913be4592be0cdbaf5a21a35af0c76ddf95433f0ed6d3",
+        "contentType": "image/png"
+      },
+      {
+        "path": "/icons/icon-512.png",
+        "hash": "ee99f57feaacd1bccbf85bbf3d7e184b",
+        "size": 231940,
+        "sha256": "b8c5977352b79b07326dd961c299c503cc59c4e8f4e4b5d207f559638ae163b7",
+        "contentType": "image/png"
+      },
+      {
+        "path": "/index.html",
+        "hash": "14ff79d49a35ede1c9553970fbdde394",
+        "size": 3521,
+        "sha256": "2d04dd3f3a4a8750c3b46d2170f19b5ea7e5a4efdcb2f4f8a0e958052245b3d9",
+        "contentType": "text/html; charset=utf-8"
+      },
+      {
+        "path": "/manifest.webmanifest",
+        "hash": "f03bf35b370f0fa74950ac37ead51e2a",
+        "size": 568,
+        "sha256": "df9775620e37977c8119c166816d2aa82b41d199d27a311c23522984299b7e7c",
+        "contentType": "application/manifest+json; charset=utf-8"
+      },
+      {
+        "path": "/precache.json",
+        "hash": "2ac4ba3a439f3ab29d836794e7858b17",
+        "size": 249,
+        "sha256": "0dc5783a39192331245ccc8d9ba1359d75e03b06a53c8787f42750e7205cd340",
+        "contentType": "application/json; charset=utf-8"
+      },
+      {
+        "path": "/samesame.js",
+        "hash": "6c803e9ef241cb4c6926eaf03a3e0e33",
+        "size": 693466,
+        "sha256": "57f68fdd603e6c5b5886386c29ffe7c9eddd5e49a6257c80ab156742c995ffc6",
+        "contentType": "application/javascript; charset=utf-8"
+      },
+      {
+        "path": "/sample.ssnote",
+        "hash": "3ae98fc2dfff5894c6a83f131695e287",
+        "size": 15777,
+        "sha256": "20db286fc1d12977d018078f2d86d24c146fc4f2a0215042b19f3ece971aa4df",
+        "contentType": "application/zip"
+      },
+      {
+        "path": "/sw.js",
+        "hash": "e8e03132d68c8ebf84d923e5d18fa462",
+        "size": 2376,
+        "sha256": "370d1a388ccecfecf3bf4546cc6c9bdd4072a27f84a762cd431a9c252b0b16cd",
+        "contentType": "application/javascript; charset=utf-8"
+      }
+    ]
+  }
 }

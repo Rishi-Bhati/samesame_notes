@@ -39,6 +39,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -359,6 +360,47 @@ private fun YourCloudRows(
             )
         },
     )
+    val webAppUrl = deployedCloud.webAppUrl
+    if (webAppUrl.isNotEmpty()) {
+        val webAppLabel = stringResource(R.string.feature_settings_sync_your_web_app)
+        RowDivider()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "$webAppLabel: $webAppUrl",
+                fontSize = cappedSp(14.5f),
+                fontWeight = FontWeight.Medium,
+                color = SameSameTheme.colors.textPrimary,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = { copyToClipboard(context, webAppLabel, webAppUrl) },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.feature_settings_sync_web_app_copy))
+                }
+                OutlinedButton(
+                    onClick = {
+                        try {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(webAppUrl)))
+                        } catch (_: ActivityNotFoundException) {
+                            Toast.makeText(context, webAppUrl, Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.feature_settings_sync_web_app_open))
+                }
+            }
+        }
+    }
     if (connection is OwnCloudConnection.NotConnected) {
         val pairing = selfHostState.pairingState == PairingState.Pairing
         val pairingError = selfHostState.pairingError

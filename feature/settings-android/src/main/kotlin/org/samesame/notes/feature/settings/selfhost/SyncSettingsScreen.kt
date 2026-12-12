@@ -247,7 +247,11 @@ internal fun SelfHostWizardPage(
                 WizardStage.Deploying -> DeployingStep(state = state)
                 WizardStage.Done -> DoneStep(
                     state = state,
-                    onOpenCloud = { state.deployedUrl?.let { openUrl(context, it) } },
+                    onOpenWebApp = { webUrl -> openUrl(context, webUrl) },
+                    onCopyWebAppUrl = { webUrl ->
+                        copyToClipboard(context, "SameSame web app", webUrl)
+                        Toast.makeText(context, R.string.feature_settings_sync_web_app_copied_toast, Toast.LENGTH_SHORT).show()
+                    },
                     onCopySetupCode = { code ->
                         copyToClipboard(context, "SameSame setup code", code)
                         Toast.makeText(context, "Setup code copied", Toast.LENGTH_SHORT).show()
@@ -671,7 +675,8 @@ private fun DeployingStep(state: SelfHostWizardUiState) {
 @Composable
 private fun DoneStep(
     state: SelfHostWizardUiState,
-    onOpenCloud: () -> Unit,
+    onOpenWebApp: (String) -> Unit,
+    onCopyWebAppUrl: (String) -> Unit,
     onCopySetupCode: (String) -> Unit,
     onRetryPairing: () -> Unit,
     onAddDevice: () -> Unit,
@@ -679,6 +684,7 @@ private fun DoneStep(
 ) {
     val colors = SameSameTheme.colors
     val url = state.deployedUrl ?: state.deployedCloud?.url.orEmpty()
+    val webAppUrl = formatWebAppUrl(url)
 
     GroupCard {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -686,6 +692,41 @@ private fun DoneStep(
             Text(url.removePrefix("https://"), fontSize = cappedSp(17f), fontWeight = FontWeight.Bold, color = colors.textPrimary)
             state.serverVersion?.let { v ->
                 Text("Server $v", fontSize = cappedSp(13f), color = colors.textTertiary)
+            }
+        }
+    }
+
+    if (webAppUrl.isNotEmpty()) {
+        GroupCard {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Your web app: $webAppUrl",
+                    fontSize = cappedSp(15f),
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                )
+                Text(
+                    "Open this address in any browser to view and edit your notes.",
+                    fontSize = cappedSp(13f),
+                    color = colors.textSecondary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { onCopyWebAppUrl(webAppUrl) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.feature_settings_sync_web_app_copy))
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenWebApp(webAppUrl) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.feature_settings_sync_web_app_open))
+                    }
+                }
             }
         }
     }
@@ -769,11 +810,6 @@ private fun DoneStep(
         PairingState.Idle -> Unit
     }
 
-    if (url.isNotBlank()) {
-        OutlinedButton(onClick = onOpenCloud, modifier = Modifier.fillMaxWidth()) {
-            Text("Open my cloud")
-        }
-    }
     Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) {
         Text("Done")
     }

@@ -1,4 +1,5 @@
 import type { HealthResponse } from "../../protocol/generated/ts/protocol.js";
+import { serveStaticAsset } from "./assets.js";
 import {
   deleteHostedAccountMapping,
   getHostedRegistryStatus,
@@ -225,12 +226,7 @@ export default {
     const path = url.pathname;
     const method = request.method;
 
-    // Static pages
-    if (method === "GET" && (path === "/" || path === "/index.html")) {
-      const html = hosted ? renderHostedHomePage(env.PUBLIC_ORIGIN?.trim() || url.origin) : PLACEHOLDER_HTML;
-      return htmlResponse(html, serverVersion, minClientVersion);
-    }
-
+    // Hosted legal & status pages keep precedence in hosted mode.
     if (hosted && method === "GET" && (path === "/privacy" || path === "/privacy.html")) {
       return htmlResponse(renderPrivacyPolicyPage(), serverVersion, minClientVersion);
     }
@@ -260,6 +256,30 @@ export default {
         serverVersion,
         minClientVersion
       );
+    }
+
+    // Serve the bundled Compose Web PWA from Workers Static Assets for non-API/WS GET/HEAD routes.
+    if (
+      env.ASSETS &&
+      (method === "GET" || method === "HEAD") &&
+      path !== "/api" &&
+      !path.startsWith("/api/") &&
+      path !== "/ws" &&
+      !path.startsWith("/ws/")
+    ) {
+      const assetResponse = await serveStaticAsset(request, env, serverVersion, minClientVersion);
+      if (assetResponse) return assetResponse;
+      return withVersionHeaders(
+        errorResponse(404, "NOT_FOUND", `No asset for ${method} ${path}`),
+        serverVersion,
+        minClientVersion
+      );
+    }
+
+    // Fallback landing page when static web assets are not attached.
+    if (method === "GET" && (path === "/" || path === "/index.html")) {
+      const html = hosted ? renderHostedHomePage(env.PUBLIC_ORIGIN?.trim() || url.origin) : PLACEHOLDER_HTML;
+      return htmlResponse(html, serverVersion, minClientVersion);
     }
 
     if (method === "GET" && path === "/api/health") {

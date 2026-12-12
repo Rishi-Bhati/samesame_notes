@@ -49,6 +49,19 @@ class FakeCloudflare(
         var hasTokenSecret: Boolean = false,
         var tokenSecret: String? = null,
         var workersDevEnabled: Boolean = false,
+        var assetsManifest: Map<String, String> = emptyMap(),
+        var assetsConfig: JsonObject? = null,
+    )
+
+    class UploadedAsset(val hash: String, val contentType: String, val bytes: ByteArray)
+
+    private class AssetSession(
+        val accountId: String,
+        val worker: String,
+        val uploadJwt: String,
+        val completionJwt: String,
+        val manifest: Map<String, String>,
+        val pendingHashes: MutableSet<String>,
     )
 
     class Domain(val hostname: String, val zoneName: String, val worker: String, val accountId: String)
@@ -58,6 +71,13 @@ class FakeCloudflare(
     val domains: MutableList<Domain> = mutableListOf()
     val scripts: MutableMap<String, Script> = linkedMapOf()
     val subdomains: MutableMap<String, String> = mutableMapOf()
+    val uploadedAssets: MutableMap<String, UploadedAsset> = linkedMapOf()
+    var assetBucketSize: Int = 2
+    var assetSessionCalls: Int = 0
+    var assetUploadCalls: Int = 0
+    private var assetSessionSeq: Int = 0
+    private val assetSessions: MutableMap<String, AssetSession> = mutableMapOf()
+    private val completedAssetSessions: MutableMap<String, AssetSession> = mutableMapOf()
 
     /** Every request this fake received, in order (dry runs print this list). */
     val requests: MutableList<HttpRequest> = mutableListOf()
@@ -194,6 +214,19 @@ class FakeCloudflare(
         // The deployed Worker itself (health check), not the API.
         if (path == "/api/health") return health(host)
 
+        val parts = path.trim('/').split('/')
+        // everything is under /client/v4
+        val rest = if (parts.take(2) == listOf("client", "v4")) parts.drop(2) else parts
+
+        // Static assets bucket upload authenticates with the short-lived upload JWT from assets-upload-session,
+        // NOT the Cloudflare account API token.
+        if (rest.size == 5 && rest[0] == "accounts" && rest[2] == "workers" && rest[3] == "assets" && rest[4] == "upload" && request.method == "POST") {
+            if (host != "api.cloudflare.com" && !host.startsWith("127.0.0.1") && !host.startsWith("localhost")) {
+                return error(404, 7003, "No route for the URI ($host)")
+            }
+            return uploadAssetBucket(request, rest[1], query)
+        }
+
         if (invalidToken || !request.header("Authorization").orEmpty().removePrefix("Bearer ").let { it == token }) {
             return error(401, 10000, "Authentication error")
         }
@@ -202,10 +235,6 @@ class FakeCloudflare(
         }
 
         accountBlocked?.let { return error(it.status, it.code, it.message) }
-
-        val parts = path.trim('/').split('/')
-        // everything is under /client/v4
-        val rest = if (parts.take(2) == listOf("client", "v4")) parts.drop(2) else parts
 
         return when {
             rest == listOf("accounts") && request.method == "GET" -> accounts()
@@ -229,6 +258,8 @@ class FakeCloudflare(
             tail == listOf("scripts") && request.method == "GET" -> listScripts(accountId)
             tail.size == 3 && tail[0] == "scripts" && tail[2] == "secrets" && request.method == "GET" ->
                 listSecrets(accountId, tail[1])
+            tail.size == 3 && tail[0] == "scripts" && tail[2] == "assets-upload-session" && request.method == "POST" ->
+                createAssetsUploadSession(request, accountId, tail[1])
             tail.size == 2 && tail[0] == "scripts" && request.method == "PUT" ->
                 upload(request, accountId, tail[1])
             tail.size == 3 && tail[0] == "scripts" && tail[2] == "subdomain" && request.method == "POST" ->
@@ -349,6 +380,25 @@ class FakeCloudflare(
             return error(400, 10021, "The upload would remove the TOKEN_SECRET secret (send keep_bindings or the secret)")
         }
 
+        val assetsObj = metadata["assets"] as? JsonObject
+        var attachedSession: AssetSession? = null
+        if (assetsObj != null) {
+            val hasAssetsBinding = bindings.orEmpty().any { b ->
+                val o = b as? JsonObject ?: return@any false
+                (o["type"] as? JsonPrimitive)?.content == "assets" && (o["name"] as? JsonPrimitive)?.content == "ASSETS"
+            }
+            if (!hasAssetsBinding) {
+                return error(400, 10021, "metadata.assets requires an ASSETS binding")
+            }
+            val completionJwt = (assetsObj["jwt"] as? JsonPrimitive)?.content.orEmpty()
+            val session = completedAssetSessions[completionJwt]
+                ?: return error(400, 10021, "Invalid or incomplete assets completion JWT")
+            if (session.accountId != accountId || session.worker != worker) {
+                return error(400, 10021, "Assets completion JWT does not match this account/worker")
+            }
+            attachedSession = session
+        }
+
         if (existing != null) {
             previousBuild = plainVar(worker, "CLOUD_BUILD")
             staleBuildAnswersLeft = healthBuildLag
@@ -361,12 +411,141 @@ class FakeCloudflare(
         script.setupCode = if (setupSecret != null) (setupSecret["text"] as? JsonPrimitive)?.content else script.setupCode
         script.hasTokenSecret = hasTokenNow
         script.tokenSecret = if (tokenSecret != null) (tokenSecret["text"] as? JsonPrimitive)?.content else script.tokenSecret
+        if (attachedSession != null) {
+            script.assetsManifest = attachedSession.manifest
+            script.assetsConfig = assetsObj?.get("config") as? JsonObject
+        }
         scripts[key(accountId, worker)] = script
         return ok(buildJsonObject {
             put("id", worker)
             put("etag", "fake-etag")
             put("migration_tag", newTag)
         })
+    }
+
+    private fun createAssetsUploadSession(request: HttpRequest, accountId: String, worker: String): HttpResponse {
+        deny("Workers Scripts: Edit")?.let { return it }
+        assetSessionCalls++
+        val body = request.json()
+        val manifestObj = body["manifest"] as? JsonObject
+            ?: return error(400, 10021, "Missing manifest object")
+        val manifest = linkedMapOf<String, String>()
+        val missingHashes = linkedSetOf<String>()
+        for ((path, entryEl) in manifestObj) {
+            val entry = entryEl as? JsonObject ?: return error(400, 10021, "Invalid manifest entry for $path")
+            val hash = (entry["hash"] as? JsonPrimitive)?.content.orEmpty()
+            if (hash.length != 32) return error(400, 10021, "Asset hash for $path must be 32 hex chars")
+            manifest[path] = hash
+            if (hash !in uploadedAssets) missingHashes += hash
+        }
+        assetSessionSeq++
+        val uploadJwt = "fake-upload-jwt-$assetSessionSeq"
+        val completionJwt = "fake-completion-jwt-$assetSessionSeq"
+        val session = AssetSession(
+            accountId = accountId,
+            worker = worker,
+            uploadJwt = uploadJwt,
+            completionJwt = completionJwt,
+            manifest = manifest,
+            pendingHashes = missingHashes.toMutableSet(),
+        )
+        if (missingHashes.isEmpty()) {
+            completedAssetSessions[completionJwt] = session
+            return ok(buildJsonObject {
+                put("jwt", completionJwt)
+                put("buckets", JsonArray(emptyList()))
+            })
+        }
+        assetSessions[uploadJwt] = session
+        val buckets = missingHashes.toList().chunked(assetBucketSize.coerceAtLeast(1)).map { chunk ->
+            JsonArray(chunk.map { JsonPrimitive(it) })
+        }
+        return ok(buildJsonObject {
+            put("jwt", uploadJwt)
+            put("buckets", JsonArray(buckets))
+        })
+    }
+
+    private fun uploadAssetBucket(request: HttpRequest, accountId: String, query: Map<String, String>): HttpResponse {
+        assetUploadCalls++
+        val bearer = request.header("Authorization").orEmpty().removePrefix("Bearer ").trim()
+        val session = assetSessions[bearer]
+            ?: return error(401, 10000, "Invalid asset upload JWT")
+        if (session.accountId != accountId) {
+            return error(403, 9109, "Upload JWT does not belong to account $accountId")
+        }
+        if (query["base64"] != "true") {
+            return error(400, 10021, "Query parameter base64=true is required")
+        }
+        val contentType = request.header("Content-Type").orEmpty()
+        val form = MultipartForm.parse(contentType, request.body ?: ByteArray(0))
+            ?: return error(400, 10021, "Malformed multipart asset upload body")
+        if (form.isEmpty()) return error(400, 10021, "Empty asset upload bucket")
+        for (part in form) {
+            val decoded = decodeBase64Bytes(part.content.decodeToString())
+                ?: return error(400, 10021, "Invalid base64 for asset ${part.name}")
+            uploadedAssets[part.name] = UploadedAsset(part.name, part.contentType, decoded)
+            session.pendingHashes.remove(part.name)
+        }
+        return if (session.pendingHashes.isEmpty()) {
+            completedAssetSessions[session.completionJwt] = session
+            HttpResponse(
+                201,
+                buildJsonObject {
+                    put("success", true)
+                    put("errors", JsonArray(emptyList()))
+                    put("messages", JsonArray(emptyList()))
+                    put("result", buildJsonObject { put("jwt", session.completionJwt) })
+                }.toString().encodeToByteArray(),
+                mapOf("Content-Type" to "application/json"),
+            )
+        } else {
+            HttpResponse(
+                202,
+                buildJsonObject {
+                    put("success", true)
+                    put("errors", JsonArray(emptyList()))
+                    put("messages", JsonArray(emptyList()))
+                    put("result", buildJsonObject { put("jwt", JsonNull) })
+                }.toString().encodeToByteArray(),
+                mapOf("Content-Type" to "application/json"),
+            )
+        }
+    }
+
+    private fun decodeBase64Bytes(raw: String): ByteArray? {
+        val clean = raw.filter { !it.isWhitespace() }
+        if (clean.isEmpty()) return ByteArray(0)
+        if (clean.length % 4 != 0) return null
+        fun value(c: Char): Int = when (c) {
+            in 'A'..'Z' -> c.code - 'A'.code
+            in 'a'..'z' -> c.code - 'a'.code + 26
+            in '0'..'9' -> c.code - '0'.code + 52
+            '+' -> 62
+            '/' -> 63
+            else -> -1
+        }
+        val padding = when {
+            clean.endsWith("==") -> 2
+            clean.endsWith("=") -> 1
+            else -> 0
+        }
+        val out = ByteArray((clean.length / 4) * 3 - padding)
+        var o = 0
+        var i = 0
+        while (i < clean.length) {
+            val c0 = value(clean[i])
+            val c1 = value(clean[i + 1])
+            val c2 = if (clean[i + 2] == '=') 0 else value(clean[i + 2])
+            val c3 = if (clean[i + 3] == '=') 0 else value(clean[i + 3])
+            if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) return null
+            val v = (c0 shl 18) or (c1 shl 12) or (c2 shl 6) or c3
+            if (o < out.size) out[o++] = ((v ushr 16) and 0xFF).toByte()
+            if (o < out.size) out[o++] = ((v ushr 8) and 0xFF).toByte()
+            if (o < out.size) out[o++] = (v and 0xFF).toByte()
+            i += 4
+        }
+        return out
     }
 
     private fun setScriptSubdomain(request: HttpRequest, accountId: String, worker: String): HttpResponse {

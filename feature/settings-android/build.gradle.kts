@@ -67,6 +67,41 @@ abstract class VerifyCloudWorkerBundle : DefaultTask() {
         val moduleSha = MessageDigest.getInstance("SHA-256").digest(module.readBytes()).joinToString("") { "%02x".format(it) }
         if (moduleSha != str("moduleSha256")) stale("${module.name} does not match moduleSha256 in bundle.json")
 
+        val assetsObj = manifest["assets"] as? Map<*, *>
+        if (assetsObj != null) {
+            val assetsDirName = assetsObj["directory"] as? String ?: "web"
+            val assetsDir = bundle.resolve(assetsDirName)
+            if (!assetsDir.isDirectory) stale("assets directory '$assetsDirName' is missing")
+            val files = assetsObj["files"] as? List<*> ?: stale("bundle.json assets has no 'files'")
+            val expectedAssetsHash = assetsObj["assetsHash"] as? String ?: stale("bundle.json assets has no 'assetsHash'")
+            val assetsDigest = MessageDigest.getInstance("SHA-256")
+            val maxBytes = 25L * 1024L * 1024L
+            for (raw in files) {
+                val entry = raw as? Map<*, *> ?: stale("invalid asset entry in bundle.json")
+                val urlPath = entry["path"] as? String ?: stale("asset entry missing path")
+                val relPath = urlPath.removePrefix("/")
+                if (relPath.endsWith(".map") || relPath.endsWith(".LICENSE.txt")) {
+                    stale("stripped file '$relPath' must not be in bundle assets")
+                }
+                val f = assetsDir.resolve(relPath)
+                if (!f.isFile) stale("asset '$relPath' is missing from $assetsDirName/")
+                val bytes = f.readBytes()
+                if (bytes.size.toLong() > maxBytes) stale("asset '$relPath' exceeds Cloudflare's 25 MiB per-file limit")
+                val expectedSize = (entry["size"] as? Number)?.toInt()
+                if (expectedSize != null && bytes.size != expectedSize) stale("asset '$relPath' size mismatch")
+                val fileSha = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+                if (fileSha != entry["sha256"]) stale("asset '$relPath' does not match sha256 in bundle.json")
+                assetsDigest.update(urlPath.toByteArray(Charsets.UTF_8))
+                assetsDigest.update(0)
+                assetsDigest.update(fileSha.toByteArray(Charsets.UTF_8))
+                assetsDigest.update(0)
+            }
+            val actualAssetsHash = assetsDigest.digest().joinToString("") { "%02x".format(it) }
+            if (actualAssetsHash != expectedAssetsHash) {
+                stale("web assets changed (assetsHash ${expectedAssetsHash.take(12)} -> ${actualAssetsHash.take(12)})")
+            }
+        }
+
         stamp.get().asFile.writeText("build ${str("build")}\n")
     }
 }
@@ -89,7 +124,7 @@ val copyCloudWorkerBundle = tasks.register<Copy>("copyCloudWorkerBundle") {
     description = "Packages the bundled SameSame Cloud Worker (cloud/deployer/bundle/) into Android assets."
     dependsOn(verifyCloudWorkerBundle)
     from(rootProject.file("cloud/deployer/bundle")) {
-        include("bundle.json", "worker.mjs")
+        include("bundle.json", "worker.mjs", "web/**")
     }
     into(generatedCloudBundleAssetsDir.map { it.dir("cloud-deployer") })
 }
