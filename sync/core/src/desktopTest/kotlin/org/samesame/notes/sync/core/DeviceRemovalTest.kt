@@ -148,7 +148,7 @@ class DeviceRemovalTest {
     }
 
     @Test
-    fun turnOffRemovesTheDeviceOnTheServerThenForgetsTheSession() = runBlocking {
+    fun turnOffRemovesTheDeviceOnTheServerThenForgetsTheSession() = runBlocking<Unit> {
         val server = Server()
         val s = enabledController(server)
         try {
@@ -165,7 +165,7 @@ class DeviceRemovalTest {
     }
 
     @Test
-    fun turnOffOfflineStillSignsOutAndQueuesTheRemoval() = runBlocking {
+    fun turnOffOfflineStillSignsOutAndQueuesTheRemoval() = runBlocking<Unit> {
         val server = Server().apply { failWith = SyncTransportException(message = "offline", isTransient = true) }
         val s = enabledController(server)
         try {
@@ -187,7 +187,7 @@ class DeviceRemovalTest {
     }
 
     @Test
-    fun aQueuedRemovalStaysQueuedWhileStillOffline() = runBlocking {
+    fun aQueuedRemovalStaysQueuedWhileStillOffline() = runBlocking<Unit> {
         val server = Server().apply { failWith = SyncTransportException(httpStatus = 503, message = "down", isTransient = true) }
         val keyStore = InMemoryKeyStore()
         val r = removal(keyStore, server)
@@ -203,7 +203,7 @@ class DeviceRemovalTest {
     }
 
     @Test
-    fun aDeviceTheServerNoLongerKnowsIsNotQueued() = runBlocking {
+    fun aDeviceTheServerNoLongerKnowsIsNotQueued() = runBlocking<Unit> {
         for (failure in listOf(
             SyncTransportException(httpStatus = 401, errorCode = "DEVICE_REVOKED", message = "revoked"),
             SyncTransportException(httpStatus = 404, message = "no such device"),
@@ -217,7 +217,7 @@ class DeviceRemovalTest {
     }
 
     @Test
-    fun aServerThatNeverAnswersDoesNotBlockSigningOut() = runBlocking {
+    fun aServerThatNeverAnswersDoesNotBlockSigningOut() = runBlocking<Unit> {
         val server = Server().apply { hang = CompletableDeferred() }
         val keyStore = InMemoryKeyStore()
         val started = System.nanoTime()
@@ -230,7 +230,7 @@ class DeviceRemovalTest {
     }
 
     @Test
-    fun aFailingTransportFactoryIsQueuedNotThrown() = runBlocking {
+    fun aFailingTransportFactoryIsQueuedNotThrown() = runBlocking<Unit> {
         val keyStore = InMemoryKeyStore()
         val r = DeviceRemoval(keyStore, createTransport = { _, _ -> error("no network stack") })
         assertThat(r.removeOrQueue(session)).isFalse()
@@ -238,7 +238,7 @@ class DeviceRemovalTest {
     }
 
     @Test
-    fun removingYourOwnDeviceThroughRemoveDeviceRevokesOnlyOnce() = runBlocking {
+    fun removingYourOwnDeviceThroughRemoveDeviceRevokesOnlyOnce() = runBlocking<Unit> {
         val server = Server()
         val s = enabledController(server)
         try {
@@ -253,7 +253,7 @@ class DeviceRemovalTest {
     }
 
     @Test
-    fun startRetriesAQueuedRemoval() = runBlocking {
+    fun startRetriesAQueuedRemoval() = runBlocking<Unit> {
         val server = Server()
         val s = enabledController(server)
         try {
@@ -273,7 +273,7 @@ class DeviceRemovalTest {
     // ---- recovery-word unlock ordering (item 3) ----
 
     @Test
-    fun wrongOrBrokenWordsLeaveSyncAndTheCurrentVaultUntouched() = runBlocking {
+    fun wrongOrBrokenWordsLeaveSyncAndTheCurrentVaultUntouched() = runBlocking<Unit> {
         val server = Server()
         val s = enabledController(server)
         try {
@@ -304,7 +304,7 @@ class DeviceRemovalTest {
     }
 
     @Test
-    fun verifiedWordsSwitchVaultAndRemoveTheDeviceFromTheOldOne() = runBlocking {
+    fun verifiedWordsSwitchVaultAndRemoveTheDeviceFromTheOldOne() = runBlocking<Unit> {
         val server = Server()
         val s = enabledController(server)
         try {
@@ -328,7 +328,7 @@ class DeviceRemovalTest {
     }
 
     @Test
-    fun sealedFileKeyStoreKeepsTheQueuedRemovalAcrossRestartsAndSignOut() = runBlocking {
+    fun sealedFileKeyStoreKeepsTheQueuedRemovalAcrossRestartsAndSignOut() = runBlocking<Unit> {
         val file = File(tmp.root, "keys.bin")
         val store = SealedFileKeyStore(file, FakeSealer())
         store.saveSession(session)
