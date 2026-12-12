@@ -31,8 +31,19 @@ pre-release alpha versions.
 
 - End-to-end encrypted save sync (`Settings > Sync`): notes, folders, attachments, and locked notes are encrypted on
   your device before syncing.
+- Live sync: changes made on one device arrive on the others while the app is open, and an open note updates in place
+  without interrupting what you are typing.
+- A sync status indicator in the notes toolbar shows when the last sync finished, when notes are waiting, and when
+  a sync fails; tap it to open `Settings > Sync`.
+- Locked notes sync as locked notes. They stay encrypted end to end and are only unlocked on a device when you enter
+  the lock password there.
+- Sign in with Google to use the hosted SameSame Cloud (when that cloud has sign-in configured). New hosted accounts
+  are approved by the owner of the cloud before they can create a vault.
 - Set up a vault on a SameSame Cloud server with a setup code, save your 24-word recovery kit (shown once until you
   confirm by typing 3 of the words), and run manual sync with `Sync now`.
+- The recovery kit unlocks your encrypted notes on a new device. On the hosted cloud you sign in with the same Google
+  account and enter the words; on your own cloud you also need a pairing code from a device that is still connected,
+  because the words alone cannot bring a self-hosted vault back when every device is lost.
 - Add another phone or device (`Add another device`) with a one-time QR code or pairing code, or join manually using a
   pairing code and your 24 recovery words.
 - Pair a browser (`Pair a browser`) by scanning the web app's QR code, pasting its `samesame://pair` link, or opening
@@ -63,6 +74,9 @@ pre-release alpha versions.
 - Pair with your phone via QR code or `Copy link`, with `Remember this browser` (on by default) and optional Passkey
   unlock (`Enable Passkey unlock (PRF)` / `Unlock with Passkey`) on supported browsers; removing the browser from your
   phone wipes its synced notes and keys.
+- Locked notes stay locked in your account and open in the browser with the note's lock password.
+- `About and licences` in the sidebar explains what the browser stores and lists every open-source component in the
+  web build.
 
 ### Backup
 
@@ -77,8 +91,10 @@ pre-release alpha versions.
 
 ### Notes
 
+- Swipe left on the notes home screen to open Files.
 - `Settings > Notes > Hide locked notes` (shown once a lock password is set) hides locked notes from `All notes` and
   excludes them from the `All notes` count while keeping them in `Locked notes`.
+- `Settings > About` now lists every open-source component in the app, with its licence.
 
 ## 0.4.1-alpha (2026-11-29)
 

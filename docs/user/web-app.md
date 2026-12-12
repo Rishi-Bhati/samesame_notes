@@ -33,6 +33,14 @@ Once paired, your notes sync down and decrypt in your browser. On supported brow
 
 To check sync or disconnect, click **Sync** / **Account** in the web app, use **Sync now**, or click **Unpair this browser**. If you remove the browser from **Settings** > **Sync** on your phone, the web app clears its synced notes and keys and shows **This browser was removed from your notes**.
 
+## Sign in with Google (hosted SameSame Cloud)
+
+If you use the hosted SameSame Cloud and it has Google sign-in configured, the pairing screen offers **Sign in with
+Google**. After signing in, unlock the vault with your 24 recovery words, or pair this browser from your phone.
+
+New hosted accounts need the cloud owner's approval. Until it is approved, the screen says the account is waiting for
+approval and no vault is created.
+
 ## What works offline
 
 After the first visit, the browser caches the app files and saves imported or synced notes locally in browser storage (OPFS). While offline, you can:
@@ -48,4 +56,9 @@ Pulling new changes from your phone requires an internet connection.
 
 - **Note viewing only**: notes open as **Read-only**. You can view typed text, Markdown, handwritten ink, images, floating text boxes, and attachments, but you cannot edit text, draw ink, or annotate PDFs in the web app yet.
 - **No sync back to your phone**: the web app only pulls synced notes from the cloud; it does not send edits, folder moves, favourites, or deletes back to your phone.
-- **Locked notes**: locked notes are shown in the list with a **Locked** badge, but they cannot be decrypted or opened in the web viewer yet.
+- **Locked notes** stay locked in your account. Tap one and enter the note's lock password to read it in the browser. A note deleted in the web app is gone after its Undo window, because the web app has no Trash yet.
+
+## About and licences
+
+At the bottom of the sidebar, **About and licences** explains what the browser stores and lists every open-source
+component in the web build, with its licence.
