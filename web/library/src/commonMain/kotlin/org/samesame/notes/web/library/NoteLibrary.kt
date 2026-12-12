@@ -41,6 +41,13 @@ interface NoteLibrary {
     /** Opens and decodes a stored note bundle by catalog [id]. */
     suspend fun openNote(id: String): NoteBundle
 
+    /** Whether opening [id] needs the lock password first (a synced locked note). */
+    fun requiresUnlock(id: String): Boolean = false
+
+    /** Opens a locked note with its lock password; the password and the decrypted bundle stay in memory. */
+    suspend fun openLockedNote(id: String, password: CharArray): NoteBundle =
+        throw NoteBundleException("Locked notes cannot be opened here")
+
     /** Returns the raw `.ssnote` archive bytes if stored verbatim, or null if it must be packed from [NoteBundle]. */
     suspend fun readRawBundle(id: String): ByteArray? = null
 

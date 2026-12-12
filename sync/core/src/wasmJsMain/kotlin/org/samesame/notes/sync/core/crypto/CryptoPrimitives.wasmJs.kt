@@ -70,6 +70,25 @@ private fun jsHkdfSha256(ikm: JsAny, salt: JsAny, info: JsAny, lengthBits: Int):
   })()
 """)
 
+private fun jsPbkdf2Sha256(password: String, salt: JsAny, iterations: Int, lengthBits: Int): Promise<JsAny?> = js("""
+  (async () => {
+    const enc = new TextEncoder();
+    const keyMaterial = await globalThis.crypto.subtle.importKey(
+      "raw",
+      enc.encode(password),
+      "PBKDF2",
+      false,
+      ["deriveBits"]
+    );
+    const bits = await globalThis.crypto.subtle.deriveBits(
+      { name: "PBKDF2", salt, iterations, hash: "SHA-256" },
+      keyMaterial,
+      lengthBits
+    );
+    return new Uint8Array(bits);
+  })()
+""")
+
 private fun jsAesGcmEncrypt(key: JsAny, iv: JsAny, plaintext: JsAny, aad: JsAny?): Promise<JsAny?> = js("""
   (async () => {
     const cryptoKey = await globalThis.crypto.subtle.importKey(
@@ -164,6 +183,22 @@ actual object CryptoPrimitives {
             ikm = ikm.toJsUint8Array(),
             salt = salt.toJsUint8Array(),
             info = info.toJsUint8Array(),
+            lengthBits = lengthBytes * 8,
+        ).await<JsAny?>()!!.toKotlinByteArray()
+    }
+
+    actual suspend fun pbkdf2Sha256(
+        password: CharArray,
+        salt: ByteArray,
+        iterations: Int,
+        lengthBytes: Int,
+    ): ByteArray {
+        require(iterations > 0) { "PBKDF2 iterations must be > 0" }
+        require(lengthBytes in 1..1024) { "Invalid PBKDF2 output length: $lengthBytes" }
+        return jsPbkdf2Sha256(
+            password = password.concatToString(),
+            salt = salt.toJsUint8Array(),
+            iterations = iterations,
             lengthBits = lengthBytes * 8,
         ).await<JsAny?>()!!.toKotlinByteArray()
     }

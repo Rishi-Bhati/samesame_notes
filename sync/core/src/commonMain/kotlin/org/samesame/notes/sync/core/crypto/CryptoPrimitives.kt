@@ -28,6 +28,8 @@ expect object CryptoPrimitives {
     suspend fun sha256(data: ByteArray): ByteArray
     suspend fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray
     suspend fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray, lengthBytes: Int = 32): ByteArray
+    /** PBKDF2-HMAC-SHA256, matching `javax.crypto` on Android (`samesame.lock` password wraps). */
+    suspend fun pbkdf2Sha256(password: CharArray, salt: ByteArray, iterations: Int, lengthBytes: Int = 32): ByteArray
     suspend fun aesGcmEncrypt(key: ByteArray, iv: ByteArray, plaintext: ByteArray, aad: ByteArray? = null): ByteArray
     suspend fun aesGcmDecrypt(key: ByteArray, iv: ByteArray, ciphertextWithTag: ByteArray, aad: ByteArray? = null): ByteArray
     suspend fun generateEcdhP256KeyPair(): EcdhKeyPair

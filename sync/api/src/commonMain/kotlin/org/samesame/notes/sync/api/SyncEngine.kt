@@ -19,6 +19,14 @@ data class CatalogEntry(
     val deleted: Boolean = false,
     val wrappedNoteKey: WrappedKey? = null,
     val updatedAtMs: Long = 0L,
+    /**
+     * Portable lock-vault config (Base64 URL-safe): the password-wrapped master key, its salt, iterations and key tag,
+     * never the device seal or biometric wrap. The entry itself is encrypted with the sync vault key, so the server
+     * never sees it (LOCK-SYNC). Null on entries from before sharing or when no lock password exists.
+     */
+    val lockVault: String? = null,
+    /** When [lockVault] was written on the device that set the password; readers take the newest. */
+    val lockVaultUpdatedAtMs: Long = 0L,
 )
 
 /**

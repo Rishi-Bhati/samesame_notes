@@ -9,13 +9,17 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.samesame.notes.core.data.repository.LockRepository
 import org.samesame.notes.core.data.sync.NoteSyncGateway
 import org.samesame.notes.core.data.sync.SyncNoteMeta
+import org.samesame.notes.core.security.SharedLockVault
 import org.samesame.notes.sync.api.CatalogEntry
+import org.samesame.notes.sync.core.crypto.Encoding
 import org.samesame.notes.sync.api.SyncEngine
 import org.samesame.notes.sync.api.SyncStatus
 import java.util.logging.Level
@@ -54,6 +58,8 @@ class SyncCoordinator(
     /** Typing pause before a push: the editor autosaves 400 ms after typing stops, so an edit leaves in ~1.4 s. */
     private val quietMs: Long = 1_000L,
     private val backgroundGraceMs: Long = 10_000L,
+    /** Shares the lock-vault config with the other devices through the encrypted catalog (LOCK-SYNC). */
+    private val lock: LockRepository? = null,
 ) {
     private val work = Mutex()
     private var started = false
@@ -103,6 +109,16 @@ class SyncCoordinator(
                 batcher.add(listOf(id))
                 batcher.flushNow()
                 applyPending(engine)
+            }
+        }
+        // A password was created or changed, or a shared config was adopted: push it out on the locked notes now.
+        launch {
+            lock?.lockConfigUpdated?.drop(1)?.collect {
+                val locked = gateway.observeCatalog().first().filter { it.locked }.map { it.id }.toSet()
+                if (locked.isNotEmpty()) {
+                    batcher.add(locked)
+                    batcher.flushNow()
+                }
             }
         }
         launch { store.pendingChanged.debounce(PENDING_QUIET_MS).collect { applyPending(engine) } }
@@ -169,17 +185,44 @@ class SyncCoordinator(
 
     private suspend fun changedSincePublished(catalog: Map<String, SyncNoteMeta>): Set<String> {
         val out = LinkedHashSet<String>()
-        for ((id, meta) in catalog) if (store.publishedModifiedAt(id) != meta.modifiedAt) out += id
+        // Notes locked before config sharing existed have no `lockVault` in their synced entry yet: republish them
+        // once (no unlock needed, the portable wrap is read straight from `lock.bin`) so they work on other devices.
+        val hasLockPassword = lock?.hasPassword?.first() == true
+        // Retry adopting the newest stored config. A device whose own vault predates sharing can only match the key
+        // tag after one successful password check, and the pull cursor will not deliver the entry again.
+        if (hasLockPassword) {
+            store.newestRemoteLockConfig()?.let { (config, at) -> lock?.importSharedConfig(config, at) }
+        }
+        for ((id, meta) in catalog) {
+            // `modifiedAt` covers edits; lock and Recycle bin changes do not bump it (`NoteDao.setLocked`), so the
+            // catalog facts are compared too, otherwise locking with sync off was never published.
+            val entry = store.loadCatalogEntry(id)
+            if (store.publishedModifiedAt(id) != meta.modifiedAt ||
+                entry == null || entry.locked != meta.locked || entry.deleted != meta.trashed ||
+                entry.title != meta.title || entry.folderId != meta.folderId || entry.pinned != meta.favorite ||
+                (meta.locked && hasLockPassword && entry.lockVault == null)
+            ) {
+                out += id
+            }
+        }
         // Deleted for good while sync was not running.
         for (entry in store.listCatalogEntries()) if (!entry.deleted && entry.recordId !in catalog) out += entry.recordId
+        // A newer local lock config (created or changed password, or a shared one adopted) has to reach the other
+        // devices: every locked note republishes its catalog entry with it. Bounded by the number of locked notes.
+        val localConfigAt = lock?.lockConfigUpdatedAtMs() ?: 0L
+        if (localConfigAt > 0 && localConfigAt > store.newestRemoteLockConfigAt()) {
+            for ((id, meta) in catalog) if (meta.locked) out += id
+        }
         return out
     }
 
     /** Pushes the local state of [ids] (content first, then the catalog facts). */
     internal suspend fun publish(engine: SyncEngine, ids: Set<String>) = work.withLock {
+        // Read the portable lock config once per batch: opening the device seal is a Keystore operation.
+        val shared = lock?.exportSharedConfig()
         for (id in ids) {
             try {
-                publishOne(engine, id)
+                publishOne(engine, id, shared)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -190,7 +233,7 @@ class SyncCoordinator(
         runCatching { engine.flushOutbox() }
     }
 
-    private suspend fun publishOne(engine: SyncEngine, id: String) {
+    private suspend fun publishOne(engine: SyncEngine, id: String, shared: SharedLockVault?) {
         val meta = gateway.meta(id)
         if (meta == null) {
             val entry = store.loadCatalogEntry(id)
@@ -199,12 +242,16 @@ class SyncCoordinator(
         }
         // Catalog facts first, so the entry the engine makes for a new note keeps folder and favourite.
         val existing = store.loadCatalogEntry(id)
+        // Every entry carries the portable lock config, so a note locked on this device can be unlocked with the
+        // same password on another phone and in the browser. The engine encrypts it with the catalog key.
         val wanted = (existing ?: CatalogEntry(recordId = id)).copy(
             title = meta.title,
             folderId = meta.folderId,
             pinned = meta.favorite,
             locked = meta.locked,
             deleted = meta.trashed,
+            lockVault = shared?.let { Encoding.toBase64Url(it.config) } ?: existing?.lockVault,
+            lockVaultUpdatedAtMs = shared?.updatedAtMs ?: existing?.lockVaultUpdatedAtMs ?: 0L,
         )
         if (existing == null || !existing.sameFacts(wanted)) engine.enqueueCatalogChange(wanted.copy(updatedAtMs = nowMs()))
         if (meta.locked) {
@@ -258,6 +305,7 @@ class SyncCoordinator(
 
         fun CatalogEntry.sameFacts(other: CatalogEntry) =
             title == other.title && folderId == other.folderId && pinned == other.pinned && locked == other.locked &&
-                deleted == other.deleted
+                deleted == other.deleted && lockVault == other.lockVault &&
+                lockVaultUpdatedAtMs == other.lockVaultUpdatedAtMs
     }
 }

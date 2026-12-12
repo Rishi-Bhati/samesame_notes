@@ -62,8 +62,8 @@ class LockHardeningTest {
         val sealer = FakeSealer()
         val vault = LockVault(storage, iterations = 2_000, deviceSealer = sealer)
         assertThat(vault.verifyPassword("abcd".toCharArray()).use { it.masterKey() }).isEqualTo(master)
-        // Re-wrapped: version 2, the current iteration count, device-bound; same master key.
-        assertThat(versionOf(storage.bytes!!)).isEqualTo(2)
+        // Re-wrapped: version 3, the current iteration count, device-bound; same master key.
+        assertThat(versionOf(storage.bytes!!)).isEqualTo(3)
         assertThat(iterationsOf(storage.bytes!!)).isEqualTo(2_000)
         val again = LockVault(storage, iterations = 2_000, deviceSealer = sealer)
         assertThat(again.verifyPassword("abcd".toCharArray()).use { it.masterKey() }).isEqualTo(master)

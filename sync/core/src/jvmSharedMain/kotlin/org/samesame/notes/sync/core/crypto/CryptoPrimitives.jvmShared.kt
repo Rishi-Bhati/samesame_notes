@@ -15,7 +15,9 @@ import java.security.spec.PKCS8EncodedKeySpec
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.Mac
+import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 actual object CryptoPrimitives {
@@ -69,6 +71,22 @@ actual object CryptoPrimitives {
             counter += 1
         }
         return out
+    }
+
+    actual suspend fun pbkdf2Sha256(
+        password: CharArray,
+        salt: ByteArray,
+        iterations: Int,
+        lengthBytes: Int,
+    ): ByteArray {
+        require(iterations > 0) { "PBKDF2 iterations must be > 0" }
+        require(lengthBytes in 1..1024) { "Invalid PBKDF2 output length: $lengthBytes" }
+        val spec = PBEKeySpec(password, salt, iterations, lengthBytes * 8)
+        try {
+            return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
     }
 
     actual suspend fun aesGcmEncrypt(

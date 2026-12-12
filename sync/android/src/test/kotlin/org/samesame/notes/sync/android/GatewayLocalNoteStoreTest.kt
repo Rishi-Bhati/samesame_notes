@@ -146,6 +146,25 @@ class GatewayLocalNoteStoreTest {
     }
 
     @Test
+    fun lockVaultConfigTravelsWithCatalogEntriesAndNewestWins() = runBlocking {
+        val store = newStore(FakeNoteSyncGateway())
+        assertThat(store.newestRemoteLockConfigAt()).isEqualTo(0L)
+        store.saveCatalogEntry(
+            CatalogEntry(recordId = "note-1", title = "Old", locked = true, lockVault = "AA", lockVaultUpdatedAtMs = 10L),
+        )
+        store.saveCatalogEntry(
+            CatalogEntry(recordId = "note-2", title = "New", locked = true, lockVault = "BB", lockVaultUpdatedAtMs = 20L),
+        )
+        store.saveCatalogEntry(CatalogEntry(recordId = "note-3", title = "Plain"))
+        assertThat(store.newestRemoteLockConfigAt()).isEqualTo(20L)
+        assertThat(store.newestRemoteLockConfig()?.second).isEqualTo(20L)
+        // The config round-trips as part of the entry (it is encrypted by the engine, not here).
+        assertThat(store.loadCatalogEntry("note-2")?.lockVault).isEqualTo("BB")
+        assertThat(store.newestRemoteLockConfig()?.first)
+            .isEqualTo(org.samesame.notes.sync.core.crypto.Encoding.fromBase64Url("BB"))
+    }
+
+    @Test
     fun conflictCopyCreatesNoteWithConflictSuffix() = runBlocking {
         val gw = FakeNoteSyncGateway()
         val store = newStore(gw, "nodeA")
