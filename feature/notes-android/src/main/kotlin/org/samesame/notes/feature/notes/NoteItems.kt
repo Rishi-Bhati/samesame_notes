@@ -52,6 +52,7 @@ import org.samesame.notes.core.designsystem.theme.SameSameTheme
 import org.samesame.notes.core.designsystem.theme.capped
 import org.samesame.notes.core.model.Folder
 import org.samesame.notes.core.model.Note
+import org.samesame.notes.core.model.cardPreview
 import org.samesame.notes.core.model.ViewMode
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -127,7 +128,7 @@ internal fun NoteGridItem(
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else Text(
-                    text = highlighted(note.previewText, highlight),
+                    text = highlighted(note.previewText.cardPreview(), highlight),
                     style = SameSameText.CardBody,
                     color = colors.textPrimary,
                     overflow = TextOverflow.Clip,
@@ -213,7 +214,7 @@ internal fun NoteListItem(
             Row(Modifier.padding(start = 3.8.dp, top = 12.1.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (note.isLocked) Icon(AppIcons.Lock, null, tint = colors.textSecondary, modifier = Modifier.padding(end = 6.dp).size(16.dp))
                 Text(
-                    (if (note.isLocked) "" else note.previewText).ifBlank { noteDisplayTitle(note) },
+                    (if (note.isLocked) "" else note.previewText.cardPreview()).ifBlank { noteDisplayTitle(note) },
                     style = SameSameText.ListBody.capped(), color = colors.textPrimary,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
@@ -260,13 +261,13 @@ internal fun NoteSimpleItem(
                     alignment = Alignment.TopCenter,
                     modifier = Modifier.fillMaxSize(),
                 )
-            } else Text(note.previewText, fontSize = 5.sp, lineHeight = 6.sp, color = colors.textPrimary, overflow = TextOverflow.Clip, modifier = Modifier.padding(6.dp))
+            } else Text(note.previewText.cardPreview(), fontSize = 5.sp, lineHeight = 6.sp, color = colors.textPrimary, overflow = TextOverflow.Clip, modifier = Modifier.padding(6.dp))
             SelectionFade(selecting) { fade -> SelectionCircle(selected, Modifier.align(Alignment.Center).then(fade)) }
         }
         Column(Modifier.padding(start = 20.8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    (if (note.isLocked) "" else note.title.ifBlank { note.previewText.lineSequence().firstOrNull().orEmpty() }).ifBlank { noteDisplayTitle(note) },
+                    (if (note.isLocked) "" else note.title.ifBlank { note.previewText.cardPreview().lineSequence().firstOrNull().orEmpty() }).ifBlank { noteDisplayTitle(note) },
                     style = SameSameText.ListTitle, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
