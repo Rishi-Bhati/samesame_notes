@@ -117,8 +117,10 @@ class OpenNoteLiveReloadTest {
         advanceTimeBy(Autosaver.DEBOUNCE_MS + 50L)
         advanceUntilIdle()
         assertThat(s.hasUnsavedChanges()).isFalse()
-        assertThat(storage.savedDocs.last().body.text).isEqualTo("Base local remote")
-        assertThat(storage.pages["p1"]?.elements?.map { it.id.value }).containsExactly(1L, 2L)
+        assertThat(storage.saved.last().document.body.text).isEqualTo("Base local remote")
+        assertThat(
+            storage.saved.last().dirtyPages.first { it.pageId == "p1" }.elements.map { it.id.value },
+        ).containsExactly(1L, 2L)
     }
 
     @Test
@@ -165,7 +167,7 @@ class OpenNoteLiveReloadTest {
     @Test
     fun inkSelectionPreservedForSurvivingElementsAndClearedForDeletedPage() = runTest {
         val existing = fakeElement(10L)
-        storage.pages["p1"] = PageContent("p1", listOf(existing), 0L)
+        storage.pageFiles["p1"] = PageContent("p1", listOf(existing), 0L)
         val s = session(pages = arrayOf("p1", "p2"))
         runCurrent()
         s.selection.select("p1", listOf(existing))
