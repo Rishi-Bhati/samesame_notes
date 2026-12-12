@@ -119,6 +119,8 @@ fun App() {
         val revoked = syncController.restoreRevokedState()
         library.load()
         publishText("ready", "1")
+        // A sign-out that couldn't reach the server last time: finish removing this browser from it.
+        launch { retryPendingBrowserRemoval(keyStore) }
         if (!revoked) {
             launch { syncController.startIfPaired() }
         }
@@ -151,6 +153,7 @@ fun App() {
             initialPreferences = initialPrefs,
             onPreferencesChange = ::saveViewerPreferences,
             nowMs = ::nowMs,
+            epochMs = ::epochMs,
             syncConnected = syncConnected,
             syncRevoked = syncRevoked,
             syncStatusLabel = syncStatusLabel,

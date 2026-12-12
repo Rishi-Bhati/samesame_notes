@@ -11,11 +11,13 @@ class NoteDeletePromptTest {
     fun importedNoteAsksToDeleteFromThisBrowserByName() {
         val scope = NoteDeleteScope.ThisBrowserOnly
         assertTrue(NoteDeletePrompt.canDelete(scope))
-        assertEquals("Delete note?", NoteDeletePrompt.title(scope))
+        assertEquals("Move note to Trash?", NoteDeletePrompt.title(scope))
         val msg = NoteDeletePrompt.message("Physics", scope)
         assertTrue("“Physics”" in msg)
         assertTrue("this browser" in msg)
         assertTrue("no other device" in msg)
+        assertTrue("Trash" in msg)
+        assertTrue("30 days" in msg)
     }
 
     @Test
@@ -31,7 +33,7 @@ class NoteDeletePromptTest {
     @Test
     fun undoWindowIsAboutSixSeconds() {
         assertEquals(6_000L, NoteDeletePrompt.UNDO_WINDOW_MS)
-        assertEquals("Note deleted", NoteDeletePrompt.DONE)
+        assertEquals("Note moved to Trash", NoteDeletePrompt.DONE)
         assertEquals("Undo", NoteDeletePrompt.UNDO)
     }
 }

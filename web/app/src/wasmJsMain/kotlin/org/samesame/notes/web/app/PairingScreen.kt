@@ -505,6 +505,7 @@ fun PairingScreen(
                     Spacer(Modifier.height(4.dp))
                     OutlinedButton(onClick = {
                         scope.launch {
+                            removeBrowserFromServer(keyStore)
                             keyStore.clearVaultKey()
                             keyStore.clearSession()
                             passkeyUnlock.clear()

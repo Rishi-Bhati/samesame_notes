@@ -55,13 +55,22 @@ interface NoteLibrary {
     fun deleteScope(id: String): NoteDeleteScope = NoteDeleteScope.ThisBrowserOnly
 
     /**
-     * Removes a note's bundle and catalog entry. Returns what was removed so the caller can offer Undo with
+     * Moves a note to Trash (30 days, like the app). Returns what was moved so the caller can offer Undo with
      * [restoreNote], or null when nothing was deleted (unknown id, or a read-only synced note).
      */
     suspend fun deleteNote(id: String): DeletedNote?
 
     /** Puts back a note removed by [deleteNote]. Returns false when it can't (its id is in use again). */
     suspend fun restoreNote(deleted: DeletedNote): Boolean = false
+
+    /** Puts the trashed note [id] back in its folder. Returns false when it isn't in Trash or its id is in use. */
+    suspend fun restoreFromTrash(id: String): Boolean = false
+
+    /** Removes the trashed note [id] for good. Returns false when it isn't in Trash. */
+    suspend fun deleteForever(id: String): Boolean = false
+
+    /** Removes every trashed note for good and returns how many went. */
+    suspend fun emptyTrash(): Int = 0
 
     /** Toggles the favourite flag of note [id]. */
     suspend fun toggleFavourite(id: String)
@@ -126,6 +135,7 @@ class BlobNoteLibrary(
                     _catalog.value = decoded
                 }
             }
+            purgeExpiredLocked()
         }
     }
 
@@ -185,7 +195,7 @@ class BlobNoteLibrary(
         val pdfText = (parsed as? ParsedImport.Unlocked)?.let { PdfSearchText.of(it.bundle, pdfTextExtractor) }
 
         mutex.withLock {
-            val existingIds = _catalog.value.notes.map { it.id }.toSet()
+            val existingIds = (_catalog.value.notes.map { it.id } + _catalog.value.trash.map { it.entry.id }).toSet()
             val finalId = if (entry.id !in existingIds) {
                 entry.id
             } else {
@@ -217,28 +227,99 @@ class BlobNoteLibrary(
     override suspend fun deleteNote(id: String): DeletedNote? = mutex.withLock {
         val notes = _catalog.value.notes
         val index = notes.indexOfFirst { it.id == id }
+        if (index < 0) return@withLock null
         val bytes = store.read(noteKey(id))
+        if (bytes == null) {
+            // A catalog entry whose file is gone: nothing to keep, just drop the entry.
+            pdfTexts.remove(id)
+            store.delete(textKey(id))
+            saveCatalogLocked(_catalog.value.copy(notes = notes.filterNot { it.id == id }))
+            return@withLock null
+        }
         val searchText = pdfTexts.remove(id)
+        // Trash first, then the live copy, so a failure in between never loses the note.
+        store.write(trashKey(id), bytes)
+        searchText?.let { store.write(trashTextKey(id), it.encodeToByteArray()) }
         store.delete(noteKey(id))
         store.delete(textKey(id))
-        if (index < 0) return@withLock null
-        saveCatalogLocked(_catalog.value.copy(notes = notes.filterNot { it.id == id }))
-        if (bytes == null) null else DeletedNote(entry = notes[index], bytes = bytes, position = index, searchText = searchText)
+        val trashed = TrashedNote(entry = notes[index], trashedAtMs = clock(), position = index)
+        saveCatalogLocked(
+            _catalog.value.copy(notes = notes.filterNot { it.id == id }, trash = listOf(trashed) + _catalog.value.trash),
+        )
+        DeletedNote(entry = notes[index], bytes = bytes, position = index, searchText = searchText)
     }
 
-    override suspend fun restoreNote(deleted: DeletedNote): Boolean = mutex.withLock {
+    override suspend fun restoreNote(deleted: DeletedNote): Boolean {
+        if (restoreFromTrash(deleted.entry.id)) return true
+        return mutex.withLock {
+            val notes = _catalog.value.notes
+            if (notes.any { it.id == deleted.entry.id }) return@withLock false
+            store.write(noteKey(deleted.entry.id), deleted.bytes)
+            deleted.searchText?.let {
+                writeTextLocked(deleted.entry.id, it)
+                _searchIndexRevision.value++
+            }
+            val folderOk = deleted.entry.folderId?.let { fid -> _catalog.value.folders.any { it.id == fid } } ?: true
+            val entry = if (folderOk) deleted.entry else deleted.entry.copy(folderId = null)
+            val at = deleted.position.coerceIn(0, notes.size)
+            saveCatalogLocked(_catalog.value.copy(notes = notes.take(at) + entry + notes.drop(at)))
+            true
+        }
+    }
+
+    override suspend fun restoreFromTrash(id: String): Boolean = mutex.withLock {
+        val trashed = _catalog.value.trash.firstOrNull { it.entry.id == id } ?: return@withLock false
         val notes = _catalog.value.notes
-        if (notes.any { it.id == deleted.entry.id }) return@withLock false
-        store.write(noteKey(deleted.entry.id), deleted.bytes)
-        deleted.searchText?.let {
-            writeTextLocked(deleted.entry.id, it)
+        if (notes.any { it.id == id }) return@withLock false
+        val bytes = store.read(trashKey(id)) ?: return@withLock false
+        store.write(noteKey(id), bytes)
+        store.read(trashTextKey(id))?.let {
+            writeTextLocked(id, it.decodeToString())
             _searchIndexRevision.value++
         }
-        val folderOk = deleted.entry.folderId?.let { fid -> _catalog.value.folders.any { it.id == fid } } ?: true
-        val entry = if (folderOk) deleted.entry else deleted.entry.copy(folderId = null)
-        val at = deleted.position.coerceIn(0, notes.size)
-        saveCatalogLocked(_catalog.value.copy(notes = notes.take(at) + entry + notes.drop(at)))
+        store.delete(trashKey(id))
+        store.delete(trashTextKey(id))
+        val folderOk = trashed.entry.folderId?.let { fid -> _catalog.value.folders.any { it.id == fid } } ?: true
+        val entry = if (folderOk) trashed.entry else trashed.entry.copy(folderId = null)
+        val at = trashed.position.coerceIn(0, notes.size)
+        saveCatalogLocked(
+            _catalog.value.copy(
+                notes = notes.take(at) + entry + notes.drop(at),
+                trash = _catalog.value.trash.filterNot { it.entry.id == id },
+            ),
+        )
         true
+    }
+
+    override suspend fun deleteForever(id: String): Boolean = mutex.withLock {
+        if (_catalog.value.trash.none { it.entry.id == id }) return@withLock false
+        store.delete(trashKey(id))
+        store.delete(trashTextKey(id))
+        saveCatalogLocked(_catalog.value.copy(trash = _catalog.value.trash.filterNot { it.entry.id == id }))
+        true
+    }
+
+    override suspend fun emptyTrash(): Int = mutex.withLock {
+        val gone = _catalog.value.trash
+        if (gone.isEmpty()) return@withLock 0
+        for (t in gone) {
+            store.delete(trashKey(t.entry.id))
+            store.delete(trashTextKey(t.entry.id))
+        }
+        saveCatalogLocked(_catalog.value.copy(trash = emptyList()))
+        gone.size
+    }
+
+    /** Drops notes that sat in Trash for the whole retention period. Caller holds [mutex]. */
+    private suspend fun purgeExpiredLocked() {
+        val now = clock()
+        val (expired, kept) = _catalog.value.trash.partition { it.isExpired(now) }
+        if (expired.isEmpty()) return
+        for (t in expired) {
+            store.delete(trashKey(t.entry.id))
+            store.delete(trashTextKey(t.entry.id))
+        }
+        saveCatalogLocked(_catalog.value.copy(trash = kept))
     }
 
     override suspend fun toggleFavourite(id: String) {
@@ -298,8 +379,10 @@ class BlobNoteLibrary(
     override fun query(search: String, filter: LibraryFilter, sort: LibrarySort): List<CatalogEntry> {
         val snap = _catalog.value
         val folderNames = snap.folders.associate { it.id to it.name }
-        val filtered = snap.notes.filter { entry ->
+        val pool = if (filter == LibraryFilter.Trash) snap.trash.map { it.entry } else snap.notes
+        val filtered = pool.filter { entry ->
             when (filter) {
+                LibraryFilter.Trash -> true
                 LibraryFilter.All -> true
                 LibraryFilter.Favourites -> entry.favourite
                 LibraryFilter.Locked -> entry.locked
@@ -370,5 +453,7 @@ class BlobNoteLibrary(
         private const val MAX_PREVIEW_CHARS = 160
         fun noteKey(id: String): String = "notes/$id.ssnote"
         fun textKey(id: String): String = "index/$id.txt"
+        fun trashKey(id: String): String = "trash/$id.ssnote"
+        fun trashTextKey(id: String): String = "trash-index/$id.txt"
     }
 }

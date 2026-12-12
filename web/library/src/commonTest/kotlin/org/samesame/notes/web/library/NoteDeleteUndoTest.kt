@@ -70,14 +70,15 @@ class NoteDeleteUndoTest {
     }
 
     @Test
-    fun undoRefusesWhenTheIdIsInUseAgain() = runTest {
+    fun importingTheSameIdWhileTheNoteIsInTrashGetsACopyIdSoUndoStillWorks() = runTest {
         val lib = libraryWithThreeNotes()
         val deleted = assertNotNull(lib.deleteNote("a"))
-        lib.importBundle(bundleBytes("a", "Alpha again"), "a.ssnote")
+        val again = lib.importBundle(bundleBytes("a", "Alpha again"), "a.ssnote")
+        assertEquals("a-copy-2", again.id)
 
-        assertFalse(lib.restoreNote(deleted))
-        assertEquals(1, lib.catalog.value.notes.count { it.id == "a" })
-        assertEquals("Alpha again", lib.catalog.value.notes.first { it.id == "a" }.title)
+        assertTrue(lib.restoreNote(deleted))
+        assertEquals("Alpha", lib.catalog.value.notes.first { it.id == "a" }.title)
+        assertEquals("Alpha again", lib.catalog.value.notes.first { it.id == "a-copy-2" }.title)
     }
 
     @Test

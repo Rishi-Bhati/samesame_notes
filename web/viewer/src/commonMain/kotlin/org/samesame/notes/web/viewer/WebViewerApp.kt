@@ -119,6 +119,8 @@ import org.samesame.notes.web.library.sync.LockAttemptsExceededException
 import org.samesame.notes.web.library.sync.WrongLockPasswordException
 import org.samesame.notes.web.library.ui.FolderDeletePrompt
 import org.samesame.notes.web.library.ui.NoteDeletePrompt
+import org.samesame.notes.web.library.ui.TrashPrompt
+import org.samesame.notes.web.library.TrashedNote
 import org.samesame.notes.web.library.DeletedNote
 import org.samesame.notes.web.library.NoteDeleteScope
 import org.samesame.notes.web.library.import.ImportQueue
@@ -181,6 +183,8 @@ fun WebViewerApp(
     initialPreferences: ViewerPreferences = ViewerPreferences(),
     onPreferencesChange: (ViewerPreferences) -> Unit = {},
     nowMs: () -> Double = { 0.0 },
+    /** Wall-clock epoch millis, for the Trash's "days left". */
+    epochMs: () -> Long = { 0L },
     syncConnected: Boolean = false,
     syncRevoked: Boolean = false,
     syncStatusLabel: String? = null,
@@ -215,6 +219,8 @@ fun WebViewerApp(
     val importingFiles = pendingImports > 0 && passwordRequest == null
     var pendingNoteDelete by remember { mutableStateOf<CatalogEntry?>(null) }
     var undoDelete by remember { mutableStateOf<DeletedNote?>(null) }
+    var pendingForeverDelete by remember { mutableStateOf<CatalogEntry?>(null) }
+    var confirmEmptyTrash by remember { mutableStateOf(false) }
     var unlockRequest by remember { mutableStateOf<UnlockRequest?>(null) }
 
     fun updateDarkTheme(next: Boolean) {
@@ -368,6 +374,27 @@ fun WebViewerApp(
         }
     }
 
+    fun restoreFromTrash(entry: CatalogEntry) {
+        scope.launch {
+            val ok = runCatching { library.restoreFromTrash(entry.id) }.getOrDefault(false)
+            statusBanner = if (ok) TrashPrompt.restoredBanner(entry.title) else TrashPrompt.RESTORE_FAILED
+        }
+    }
+
+    fun deleteForever(entry: CatalogEntry) {
+        scope.launch {
+            val ok = runCatching { library.deleteForever(entry.id) }.getOrDefault(false)
+            statusBanner = if (ok) TrashPrompt.deletedForeverBanner(entry.title) else "Couldn\u2019t delete \u201C${entry.title}\u201D"
+        }
+    }
+
+    fun emptyTrash() {
+        scope.launch {
+            val count = runCatching { library.emptyTrash() }.getOrDefault(0)
+            statusBanner = TrashPrompt.emptiedBanner(count)
+        }
+    }
+
     fun deleteFolder(folderId: String) {
         val snapshot = catalog
         val folder = snapshot.folders.firstOrNull { it.id == folderId } ?: return
@@ -433,7 +460,7 @@ fun WebViewerApp(
         val colors = SameSameTheme.colors
         val displayedNotes = remember(catalog, searchQuery, filter, sort, searchIndexRevision, hideLocked) {
             val results = library.query(search = searchQuery, filter = filter, sort = sort)
-            if (hideLocked && filter !is LibraryFilter.Locked) results.filterNot { it.locked } else results
+            if (hideLocked && filter !is LibraryFilter.Locked && filter !is LibraryFilter.Trash) results.filterNot { it.locked } else results
         }
 
         // Tooltips, menus, and dialogs are drawn in-window (no Popup/Dialog layer) so the browser accessibility tree
@@ -458,6 +485,30 @@ fun WebViewerApp(
                         deleteNote(entry)
                     },
                     onDismiss = { pendingNoteDelete = null },
+                )
+            }
+            pendingForeverDelete?.let { entry ->
+                TrashConfirmDialog(
+                    title = TrashPrompt.DELETE_TITLE,
+                    message = TrashPrompt.deleteMessage(entry.title),
+                    confirmLabel = TrashPrompt.CONFIRM_DELETE,
+                    onConfirm = {
+                        pendingForeverDelete = null
+                        deleteForever(entry)
+                    },
+                    onDismiss = { pendingForeverDelete = null },
+                )
+            }
+            if (confirmEmptyTrash) {
+                TrashConfirmDialog(
+                    title = TrashPrompt.EMPTY_CONFIRM_TITLE,
+                    message = TrashPrompt.emptyMessage(catalog.trash.size),
+                    confirmLabel = TrashPrompt.CONFIRM_EMPTY,
+                    onConfirm = {
+                        confirmEmptyTrash = false
+                        emptyTrash()
+                    },
+                    onDismiss = { confirmEmptyTrash = false },
                 )
             }
             val unlock = unlockRequest
@@ -609,6 +660,11 @@ fun WebViewerApp(
                                     onDeleteNote = { id ->
                                         pendingNoteDelete = catalog.notes.firstOrNull { it.id == id }
                                     },
+                                    trashed = catalog.trash,
+                                    nowMs = epochMs(),
+                                    onRestoreFromTrash = ::restoreFromTrash,
+                                    onDeleteForever = { entry -> pendingForeverDelete = entry },
+                                    onEmptyTrash = { confirmEmptyTrash = true },
                                 )
                             }
                         }
@@ -757,6 +813,14 @@ private fun WebSidebar(
                     onClick = { onPickFilter(LibraryFilter.Locked) },
                 )
             }
+
+            SidebarRow(
+                icon = AppIcons.Trash,
+                label = TrashPrompt.HEADING,
+                count = catalog.trash.size,
+                selected = filter is LibraryFilter.Trash,
+                onClick = { onPickFilter(LibraryFilter.Trash) },
+            )
 
             DottedDivider(Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 8.dp))
 
@@ -1013,6 +1077,11 @@ private fun NotesListScreen(
     onToggleFavourite: (String) -> Unit,
     onMoveNote: (String, String?) -> Unit,
     onDeleteNote: (String) -> Unit,
+    trashed: List<TrashedNote>,
+    nowMs: Long,
+    onRestoreFromTrash: (CatalogEntry) -> Unit,
+    onDeleteForever: (CatalogEntry) -> Unit,
+    onEmptyTrash: () -> Unit,
 ) {
     val colors = SameSameTheme.colors
     var sortMenuOpen by remember { mutableStateOf(false) }
@@ -1021,6 +1090,7 @@ private fun NotesListScreen(
         LibraryFilter.All -> "All notes"
         LibraryFilter.Favourites -> "Favourites"
         LibraryFilter.Locked -> "Locked notes"
+        LibraryFilter.Trash -> TrashPrompt.HEADING
         is LibraryFilter.Folder -> catalog.folders.firstOrNull { it.id == filter.folderId }?.name ?: "Folder"
     }
 
@@ -1148,7 +1218,7 @@ private fun NotesListScreen(
                 )
             }
             Spacer(Modifier.weight(1f))
-            if (filter !is LibraryFilter.Locked && catalog.notes.any { it.locked }) {
+            if (filter !is LibraryFilter.Locked && filter !is LibraryFilter.Trash && catalog.notes.any { it.locked }) {
                 Text(
                     text = if (hideLocked) "Show locked" else "Hide locked",
                     fontSize = 12.sp,
@@ -1247,7 +1317,17 @@ private fun NotesListScreen(
             }
         }
 
-        if (notes.isEmpty()) {
+        if (filter is LibraryFilter.Trash) {
+            TrashContent(
+                notes = notes,
+                trashed = trashed,
+                nowMs = nowMs,
+                searching = searchQuery.isNotBlank(),
+                onRestore = onRestoreFromTrash,
+                onDeleteForever = onDeleteForever,
+                onEmptyTrash = onEmptyTrash,
+            )
+        } else if (notes.isEmpty()) {
             Column(
                 Modifier.fillMaxSize().padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -2042,6 +2122,139 @@ private fun PdfPasswordDialog(
                         shape = RoundedCornerShape(16.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                     ) { Text("Unlock", fontSize = 13.sp) }
+                }
+            }
+        }
+    }
+}
+
+/** The Trash view body: one row per trashed note with Restore / Delete forever, plus Empty trash on top. */
+@Composable
+private fun TrashContent(
+    notes: List<CatalogEntry>,
+    trashed: List<TrashedNote>,
+    nowMs: Long,
+    searching: Boolean,
+    onRestore: (CatalogEntry) -> Unit,
+    onDeleteForever: (CatalogEntry) -> Unit,
+    onEmptyTrash: () -> Unit,
+) {
+    val colors = SameSameTheme.colors
+    if (notes.isEmpty()) {
+        Column(
+            Modifier.fillMaxSize().padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = if (searching) "No matching notes in Trash" else TrashPrompt.EMPTY_TITLE,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textPrimary,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(TrashPrompt.EMPTY_HINT, fontSize = 14.sp, color = colors.textSecondary)
+        }
+        return
+    }
+    val byId = remember(trashed) { trashed.associateBy { it.entry.id } }
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                TrashPrompt.EMPTY_HINT,
+                fontSize = 12.sp,
+                color = colors.textSecondary,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(
+                onClick = onEmptyTrash,
+                shape = RoundedCornerShape(18.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) { Text(TrashPrompt.EMPTY_TRASH, fontSize = 12.sp, color = Color(0xFFB3261E), maxLines = 1) }
+        }
+        LazyColumn(
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            items(notes, key = { it.id }) { entry ->
+                val daysLeft = byId[entry.id]?.daysLeft(nowMs)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.card,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, colors.divider, RoundedCornerShape(14.dp)),
+                ) {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(entry.title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (daysLeft != null) {
+                            Text(TrashPrompt.daysLeft(daysLeft), fontSize = 12.sp, color = colors.textSecondary)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onRestore(entry) },
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                                shape = RoundedCornerShape(16.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            ) { Text(TrashPrompt.RESTORE, fontSize = 13.sp) }
+                            OutlinedButton(
+                                onClick = { onDeleteForever(entry) },
+                                shape = RoundedCornerShape(16.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            ) { Text(TrashPrompt.DELETE_FOREVER, fontSize = 13.sp, color = Color(0xFFB3261E)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Confirmation for the two permanent Trash actions (Delete forever, Empty trash). */
+@Composable
+private fun TrashConfirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = SameSameTheme.colors
+    WebDialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = colors.card,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 380.dp)
+                .border(1.dp, colors.divider, RoundedCornerShape(22.dp)),
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(title, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                Text(message, fontSize = 14.sp, color = colors.textSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    ) { Text(TrashPrompt.CANCEL, fontSize = 13.sp) }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = onConfirm,
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E)),
+                    ) { Text(confirmLabel, fontSize = 13.sp) }
                 }
             }
         }

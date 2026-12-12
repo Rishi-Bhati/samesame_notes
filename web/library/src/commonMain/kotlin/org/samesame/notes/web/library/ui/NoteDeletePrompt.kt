@@ -1,5 +1,6 @@
 package org.samesame.notes.web.library.ui
 
+import org.samesame.notes.core.model.Limits
 import org.samesame.notes.web.library.NoteDeleteScope
 
 /**
@@ -8,10 +9,10 @@ import org.samesame.notes.web.library.NoteDeleteScope
  * phone's notes, so the web app can't delete them (see `NoteLibrary.deleteScope`).
  */
 object NoteDeletePrompt {
-    const val CONFIRM = "Delete"
+    const val CONFIRM = "Move to Trash"
     const val CANCEL = "Cancel"
     const val OK = "OK"
-    const val DONE = "Note deleted"
+    const val DONE = "Note moved to Trash"
     const val UNDO = "Undo"
     const val UNDO_FAILED = "Couldn't undo: a note with the same id was added again"
 
@@ -19,14 +20,14 @@ object NoteDeletePrompt {
     const val UNDO_WINDOW_MS = 6_000L
 
     fun title(scope: NoteDeleteScope): String = when (scope) {
-        NoteDeleteScope.ThisBrowserOnly -> "Delete note?"
+        NoteDeleteScope.ThisBrowserOnly -> "Move note to Trash?"
         NoteDeleteScope.SyncedReadOnly -> "Can't delete a synced note here"
     }
 
     fun message(noteTitle: String, scope: NoteDeleteScope): String = when (scope) {
         NoteDeleteScope.ThisBrowserOnly ->
-            "“$noteTitle” will be deleted from this browser. It was imported here, so no other device " +
-                "is affected. You can undo for a few seconds."
+            "“$noteTitle” will move to Trash on this browser and stay there for ${Limits.TRASH_RETENTION_DAYS} days. " +
+                "It was imported here, so no other device is affected. You can undo for a few seconds."
         NoteDeleteScope.SyncedReadOnly ->
             "“$noteTitle” comes from your phone through SameSame Cloud. This browser has a read-only " +
                 "copy, so it can't delete it. Delete it on your phone and it disappears here at the next sync."

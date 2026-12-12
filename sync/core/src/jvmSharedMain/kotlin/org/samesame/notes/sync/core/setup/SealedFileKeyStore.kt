@@ -35,6 +35,7 @@ class SealedFileKeyStore(
         val retiredVaultKeys: List<String> = emptyList(),
         val session: AuthSession? = null,
         val noteKeys: Map<String, WrappedKey> = emptyMap(),
+        val pendingDeviceRemoval: AuthSession? = null,
     )
 
     private val json = Json {
@@ -83,6 +84,10 @@ class SealedFileKeyStore(
     override suspend fun loadSession(): AuthSession? = mutex.withLock { read().session }
     override suspend fun saveSession(session: AuthSession) = update { it.copy(session = session) }
     override suspend fun clearSession() = update { it.copy(session = null) }
+
+    override suspend fun loadPendingDeviceRemoval(): AuthSession? = mutex.withLock { read().pendingDeviceRemoval }
+    override suspend fun savePendingDeviceRemoval(session: AuthSession) = update { it.copy(pendingDeviceRemoval = session) }
+    override suspend fun clearPendingDeviceRemoval() = update { it.copy(pendingDeviceRemoval = null) }
 
     override suspend fun loadWrappedNoteKey(noteId: String): WrappedKey? = mutex.withLock { read().noteKeys[noteId] }
     override suspend fun saveWrappedNoteKey(noteId: String, wrapped: WrappedKey) =

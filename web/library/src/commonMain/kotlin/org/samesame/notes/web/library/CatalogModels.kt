@@ -1,6 +1,7 @@
 package org.samesame.notes.web.library
 
 import kotlinx.serialization.Serializable
+import org.samesame.notes.core.model.Limits
 
 /** One note's metadata stored in the web catalog (`catalog.json`), small enough to keep in memory for instant search. */
 @Serializable
@@ -35,9 +36,32 @@ data class LibraryCatalog(
     val version: Int = CURRENT_VERSION,
     val notes: List<CatalogEntry> = emptyList(),
     val folders: List<CatalogFolder> = emptyList(),
+    /** Notes moved to Trash, newest first. Their bytes live under `trash/<id>.ssnote`. Absent in older catalogs. */
+    val trash: List<TrashedNote> = emptyList(),
 ) {
     companion object {
         const val CURRENT_VERSION = 1
+    }
+}
+
+/** A note in the web Trash: kept [Limits.TRASH_RETENTION_DAYS] days like the app's Trash, then purged. */
+@Serializable
+data class TrashedNote(
+    val entry: CatalogEntry,
+    val trashedAtMs: Long,
+    /** Index the entry had in the catalog, so Restore puts it back where it was. */
+    val position: Int = 0,
+) {
+    /** Whole days left before the note is purged. */
+    fun daysLeft(now: Long): Int {
+        val elapsed = ((now - trashedAtMs) / DAY_MS).toInt()
+        return (Limits.TRASH_RETENTION_DAYS - elapsed).coerceAtLeast(0)
+    }
+
+    fun isExpired(now: Long): Boolean = now - trashedAtMs >= Limits.TRASH_RETENTION_DAYS * DAY_MS
+
+    private companion object {
+        const val DAY_MS = 24L * 60 * 60 * 1000
     }
 }
 
@@ -46,6 +70,7 @@ sealed interface LibraryFilter {
     data object All : LibraryFilter
     data object Favourites : LibraryFilter
     data object Locked : LibraryFilter
+    data object Trash : LibraryFilter
     data class Folder(val folderId: String) : LibraryFilter
 }
 

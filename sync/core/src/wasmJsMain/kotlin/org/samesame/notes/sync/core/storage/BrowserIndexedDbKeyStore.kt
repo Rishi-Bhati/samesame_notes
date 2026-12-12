@@ -22,6 +22,7 @@ private const val WRAPPING_KEYS_STORE = "wrapping_keys"
 private const val WRAPPING_KEY_ID = "vault-wrap-v1"
 private const val VAULT_RECORD_KEY = "vault-key-wrapped"
 private const val SESSION_RECORD_KEY = "auth-session"
+private const val PENDING_REMOVAL_RECORD_KEY = "pending-device-removal"
 private const val NOTE_KEYS_RECORD_KEY = "wrapped-note-keys"
 private const val RETIRED_KEYS_RECORD_KEY = "retired-vault-keys-wrapped"
 private const val VAULT_KEY_AAD = "samesame-browser-vault-v1"
@@ -415,6 +416,37 @@ class BrowserIndexedDbKeyStore(
         }
     }
 
+    /**
+     * Queued "remove this browser from the server" (sign-out while offline). Always persisted, unlike the session:
+     * it has to survive the reload that follows signing out, and it only lets the session remove its own device.
+     */
+    private var memoryPendingRemoval: AuthSession? = null
+
+    override suspend fun loadPendingDeviceRemoval(): AuthSession? {
+        memoryPendingRemoval?.let { return it }
+        if (!jsHasIndexedDb()) return null
+        val raw = runCatching {
+            jsIdbGetString(dbName, PENDING_REMOVAL_RECORD_KEY).await<JsString?>()?.toString()
+        }.getOrNull() ?: return null
+        val decoded = runCatching { json.decodeFromString(AuthSession.serializer(), raw) }.getOrNull()
+        memoryPendingRemoval = decoded
+        return decoded
+    }
+
+    override suspend fun savePendingDeviceRemoval(session: AuthSession) {
+        memoryPendingRemoval = session
+        if (!jsHasIndexedDb()) return
+        val encoded = json.encodeToString(AuthSession.serializer(), session)
+        runCatching { jsIdbPutString(dbName, PENDING_REMOVAL_RECORD_KEY, encoded).await<JsAny?>() }
+    }
+
+    override suspend fun clearPendingDeviceRemoval() {
+        memoryPendingRemoval = null
+        if (jsHasIndexedDb()) {
+            runCatching { jsIdbDelete(dbName, "kv", PENDING_REMOVAL_RECORD_KEY).await<JsAny?>() }
+        }
+    }
+
     override suspend fun loadWrappedNoteKey(noteId: String): WrappedKey? {
         ensureNoteKeysLoaded()
         return memoryWrappedNoteKeys[noteId]
@@ -476,6 +508,11 @@ class BrowserIndexedDbKeyStore(
         runCatching { indexedDb.clearStore(dbName, KV_STORE) }
         runCatching { indexedDb.clearStore(dbName, WRAPPING_KEYS_STORE) }
         runCatching { indexedDb.deleteDatabase(dbName) }
+        // A queued "remove this browser from the server" must outlive the wipe: it holds no vault key or note key.
+        memoryPendingRemoval?.let { pending ->
+            val encoded = json.encodeToString(AuthSession.serializer(), pending)
+            runCatching { jsIdbPutString(dbName, PENDING_REMOVAL_RECORD_KEY, encoded).await<JsAny?>() }
+        }
     }
 
     private suspend fun persistVaultKey(key: ByteArray) {

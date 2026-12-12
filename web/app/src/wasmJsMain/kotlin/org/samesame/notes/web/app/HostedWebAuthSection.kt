@@ -344,6 +344,7 @@ internal fun HostedWebAuthSection(
                                 recoveryWordsInput = ""
                                 // The new session was never stored unless it came from storage; drop only that one.
                                 if (keyStore.loadSession()?.deviceId == st.session.deviceId) {
+                                    removeBrowserFromServer(keyStore)
                                     keyStore.clearSession()
                                     onUnpaired()
                                 }
@@ -392,10 +393,13 @@ internal fun HostedWebAuthSection(
                         enabled = !busy,
                         onClick = {
                             scope.launch {
+                                busy = true
+                                removeBrowserFromServer(keyStore)
                                 keyStore.clearSession()
                                 keyStore.clearVaultKey()
                                 stateMachine.onSignedOut()
                                 onUnpaired()
+                                busy = false
                             }
                         },
                     ) {

@@ -107,6 +107,9 @@ class WebSyncedNoteLibrary(
         if (syncStore.hasSyncedNote(id)) null else local.deleteNote(id)
 
     override suspend fun restoreNote(deleted: DeletedNote): Boolean = local.restoreNote(deleted)
+    override suspend fun restoreFromTrash(id: String): Boolean = local.restoreFromTrash(id)
+    override suspend fun deleteForever(id: String): Boolean = local.deleteForever(id)
+    override suspend fun emptyTrash(): Int = local.emptyTrash()
     override suspend fun toggleFavourite(id: String) = local.toggleFavourite(id)
     override suspend fun moveNote(id: String, folderId: String?) = local.moveNote(id, folderId)
     override suspend fun createFolder(name: String, colorArgb: Long): CatalogFolder = local.createFolder(name, colorArgb)
@@ -122,8 +125,10 @@ class WebSyncedNoteLibrary(
     override fun query(search: String, filter: LibraryFilter, sort: LibrarySort): List<CatalogEntry> {
         val snap = _catalog.value
         val folderNames = snap.folders.associate { it.id to it.name }
-        val filtered = snap.notes.filter { entry ->
+        val pool = if (filter == LibraryFilter.Trash) snap.trash.map { it.entry } else snap.notes
+        val filtered = pool.filter { entry ->
             when (filter) {
+                LibraryFilter.Trash -> true
                 LibraryFilter.All -> true
                 LibraryFilter.Favourites -> entry.favourite
                 LibraryFilter.Locked -> entry.locked

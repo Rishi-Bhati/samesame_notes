@@ -32,4 +32,13 @@ interface KeyStore {
     suspend fun loadRetiredVaultKeys(): List<ByteArray> = emptyList()
     suspend fun addRetiredVaultKey(key: ByteArray) {}
     suspend fun clearRetiredVaultKeys() {}
+
+    /**
+     * A device session this app still has to remove from the server: sign-out or turn-off ran while offline, so the
+     * server still lists the device. Kept apart from [loadSession] (which signing out clears) and retried later.
+     * Stores that can't keep it just lose the queued removal; the user can still remove the device from another one.
+     */
+    suspend fun loadPendingDeviceRemoval(): AuthSession? = null
+    suspend fun savePendingDeviceRemoval(session: AuthSession) {}
+    suspend fun clearPendingDeviceRemoval() {}
 }

@@ -76,6 +76,13 @@ class DefaultSyncController(
     private var transport: SyncTransport? = null
     private var statusJob: Job? = null
 
+    /** Removes this device from the server on sign-out / turn-off, or queues it when the server can't be reached. */
+    private val deviceRemoval = DeviceRemoval(
+        keyStore = keyStore,
+        createTransport = { s, ks -> transportFactory.create(s.serverUrl, s.accountId, ks) },
+    )
+    private var removalRetryJob: Job? = null
+
     /** The coroutine running `engine.start()`; stopped with the engine so a late start can't revive it. */
     private var startJob: Job? = null
     private var loaded = false
@@ -99,7 +106,14 @@ class DefaultSyncController(
         )
     }
 
+    /** Runs a device removal that was queued while offline; in the background, once at a time, never throws. */
+    private fun retryPendingRemovalInBackground() {
+        if (removalRetryJob?.isActive == true) return
+        removalRetryJob = scope.launch { runCatching { deviceRemoval.retryPending() } }
+    }
+
     override suspend fun start() {
+        retryPendingRemovalInBackground()
         mutex.withLock {
             ensureLoaded()
             if (!_setup.value.enabled || _engine.value != null) return
@@ -364,6 +378,10 @@ class DefaultSyncController(
             transport = t
             refreshSetup()
             launchEngineLocked()
+            // The words opened the new vault, so the old one is really being left: remove this device from it.
+            if (oldSession != null && oldSession.deviceId != normalizedSession.deviceId) {
+                deviceRemoval.removeOrQueue(oldSession)
+            }
         }
     }
 
@@ -506,7 +524,8 @@ class DefaultSyncController(
             throw mapError(e, SyncSetupError.Other)
         }
         if (deviceId == self) {
-            turnOff()
+            // Already removed from the server by the call above.
+            leaveVault(removeFromServer = false)
         } else {
             // Revoking another device bumps vaultEpoch on the server; refresh our session token immediately
             // so the next listDevices() / sync call succeeds without a stale-epoch 401.
@@ -543,17 +562,25 @@ class DefaultSyncController(
         } catch (e: Exception) {
             throw mapError(e, SyncSetupError.Other)
         }
-        turnOff()
+        // The account is gone from the server: nothing to remove.
+        leaveVault(removeFromServer = false)
     }
 
     override suspend fun syncNow() {
+        retryPendingRemovalInBackground()
         val engine = mutex.withLock { ensureLoaded(); _engine.value } ?: return
         runCatching { engine.syncNow() }
     }
 
-    override suspend fun turnOff() = mutex.withLock {
+    override suspend fun turnOff() = leaveVault(removeFromServer = true)
+
+    private suspend fun leaveVault(removeFromServer: Boolean) = mutex.withLock {
         ensureLoaded()
+        val session = if (removeFromServer) keyStore.loadSession() else null
         stopEngineLocked()
+        // Server first, then forget locally: forgetting drops the credentials the server call needs. Bounded by a
+        // short timeout, never throws, and queues the removal when offline, so it can't keep the user from signing out.
+        if (session != null) withContext(NonCancellable) { deviceRemoval.removeOrQueue(session) }
         forgetLocked()
         refreshSetup()
     }

@@ -185,7 +185,8 @@ internal class HostedAccountViewModel @Inject constructor(
             _busy.value = true
             _statusNote.value = null
             try {
-                if (controller.setup.value.enabled) controller.turnOff()
+                // Nothing changes until the words open the vault: the controller checks them first, keeps the current
+                // vault if they don't, and only then leaves the old one (removing this device from it).
                 controller.joinHostedWithRecoveryWords(current.session, words)
                 stateMachine.onVaultUnlocked(
                     accountId = current.session.accountId,

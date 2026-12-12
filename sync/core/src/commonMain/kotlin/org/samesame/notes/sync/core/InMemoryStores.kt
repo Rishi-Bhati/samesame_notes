@@ -13,6 +13,7 @@ class InMemoryKeyStore : KeyStore {
     private var vaultKey: ByteArray? = null
     private val retiredVaultKeys = ArrayList<ByteArray>()
     private var session: AuthSession? = null
+    private var pendingRemoval: AuthSession? = null
     private val wrappedKeys = LinkedHashMap<String, WrappedKey>()
 
     override suspend fun loadVaultKey(): ByteArray? = vaultKey?.copyOf()
@@ -43,6 +44,15 @@ class InMemoryKeyStore : KeyStore {
 
     override suspend fun clearSession() {
         session = null
+    }
+
+    override suspend fun loadPendingDeviceRemoval(): AuthSession? = pendingRemoval
+    override suspend fun savePendingDeviceRemoval(session: AuthSession) {
+        pendingRemoval = session
+    }
+
+    override suspend fun clearPendingDeviceRemoval() {
+        pendingRemoval = null
     }
 
     override suspend fun loadWrappedNoteKey(noteId: String): WrappedKey? = wrappedKeys[noteId]
