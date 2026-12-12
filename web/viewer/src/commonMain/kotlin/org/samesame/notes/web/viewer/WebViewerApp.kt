@@ -68,6 +68,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -107,6 +110,7 @@ import org.samesame.notes.web.library.LibraryCatalog
 import org.samesame.notes.web.library.LibraryFilter
 import org.samesame.notes.web.library.LibrarySort
 import org.samesame.notes.web.library.NoteLibrary
+import org.samesame.notes.web.library.PdfSearchText
 import org.samesame.notes.web.library.export.DefaultNoteExporter
 import org.samesame.notes.web.library.export.ExportOptions
 import org.samesame.notes.web.library.export.ExportedFile
@@ -511,6 +515,7 @@ fun WebViewerApp(
                                 pdfPageRenderer = pdfPageRenderer,
                                 noteExporter = resolvedExporter,
                                 onReadRawBundle = { library.readRawBundle(latestEntry.id) },
+                                onLoadPageTexts = { library.pageTexts(it) },
                                 onDownloadFile = onDownloadFile,
                                 onBack = { openBundle = null },
                                 onToggleDark = { updateDarkTheme(!darkTheme) },
@@ -1561,6 +1566,8 @@ private fun ReadOnlyNoteScreen(
     pdfPageRenderer: PdfPageRenderer,
     noteExporter: NoteExporter,
     onReadRawBundle: suspend () -> ByteArray?,
+    /** The text of each page (the search index's text), loaded when the in-note search is first used. */
+    onLoadPageTexts: suspend (NoteBundle) -> List<String>,
     onDownloadFile: (ExportedFile) -> Unit,
     onBack: () -> Unit,
     onToggleDark: () -> Unit,
@@ -1585,6 +1592,28 @@ private fun ReadOnlyNoteScreen(
         page.pdf != null ||
             page.template is TemplateRef.Image ||
             bundle.layer(page.id).isNotEmpty()
+    }
+
+    // In-note search (Ctrl+F or the search button) over the PDF text: Enter / the arrows step through the matches, the
+    // pages that hold one are outlined and the current one is scrolled into view.
+    val searchable = pages.any { it.pdf != null }
+    var searchOpen by remember(bundle.noteId) { mutableStateOf(false) }
+    var searchQuery by remember(bundle.noteId) { mutableStateOf("") }
+    var currentMatch by remember(bundle.noteId) { mutableIntStateOf(0) }
+    var pageTexts by remember(bundle) { mutableStateOf<List<String>?>(null) }
+    val searchFocus = remember { FocusRequester() }
+    LaunchedEffect(searchOpen, bundle) {
+        if (searchOpen && pageTexts == null) pageTexts = onLoadPageTexts(bundle)
+    }
+    val matchCounts = remember(pageTexts, searchQuery) {
+        pageTexts?.let { PdfSearchText.matchCounts(it, searchQuery) }.orEmpty()
+    }
+    val matchTotal = matchCounts.sum()
+    val matchIndex = if (matchTotal == 0) -1 else currentMatch.coerceIn(0, matchTotal - 1)
+    val matchPage = if (matchIndex < 0) -1 else ViewerSearch.pageOfMatch(matchCounts, matchIndex)
+    fun stepMatch(forward: Boolean) {
+        if (matchTotal == 0) return
+        currentMatch = ViewerSearch.step(matchIndex, matchTotal, forward)
     }
 
     DisposableEffect(bundle.noteId, subscribeZoomWheel) {
@@ -1657,7 +1686,20 @@ private fun ReadOnlyNoteScreen(
     }
     LaunchedEffect(selectedPage) {
         listState.scrollToItem(0)
-        focusBody()
+        if (searchOpen) runCatching { searchFocus.requestFocus() } else focusBody()
+    }
+    LaunchedEffect(searchOpen) {
+        if (searchOpen) runCatching { searchFocus.requestFocus() } else focusBody()
+    }
+    // Bring the current match's page into view (in single-page mode, switch to that page).
+    LaunchedEffect(searchOpen, searchQuery, matchIndex, matchPage) {
+        if (!searchOpen || matchPage < 0) return@LaunchedEffect
+        if (selectedPage in pages.indices) {
+            if (selectedPage != matchPage) selectedPage = matchPage
+        } else {
+            val lead = (if (markdownText.isNotEmpty()) 1 else 0) + (if (bodyText.isNotEmpty()) 1 else 0)
+            listState.animateScrollToItem(lead + matchPage)
+        }
     }
 
     // Keyed on the bundle itself: a live refresh (SYNC-LIVE) brings a new bundle with the same id and maybe new media.
@@ -1673,7 +1715,13 @@ private fun ReadOnlyNoteScreen(
             .background(colors.background)
             // Focus sits on a chip or toolbar button: scroll keys still scroll the note (Space keeps pressing buttons).
             .onPreviewKeyEvent { ev ->
-                ev.type == KeyEventType.KeyDown && handleScrollKey(ev.key, includeSpace = false)
+                if (ev.type == KeyEventType.KeyDown && ev.key == Key.F && (ev.isCtrlPressed || ev.isMetaPressed) && searchable) {
+                    searchOpen = true
+                    runCatching { searchFocus.requestFocus() }
+                    true
+                } else {
+                    ev.type == KeyEventType.KeyDown && handleScrollKey(ev.key, includeSpace = false)
+                }
             },
     ) {
         // Full-window note top bar; adapts cleanly to narrow (390px) viewports without overflow.
@@ -1712,6 +1760,14 @@ private fun ReadOnlyNoteScreen(
                 }
                 if (!compact) {
                     ZoomControls(zoom = zoom, onZoom = { zoom = it; focusBody() })
+                }
+                if (searchable) {
+                    ChromeIconButton(
+                        icon = AppIcons.Search,
+                        contentDescription = "Search in note",
+                        onClick = { searchOpen = !searchOpen },
+                        tint = if (searchOpen) colors.accent else colors.textPrimary,
+                    )
                 }
                 ChromeIconButton(
                     icon = if (entry.favourite) AppIcons.StarFilled else AppIcons.Star,
@@ -1754,6 +1810,57 @@ private fun ReadOnlyNoteScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        if (searchOpen) {
+            val status = when {
+                searchQuery.isBlank() -> ""
+                pageTexts == null -> "Reading…"
+                pageTexts.orEmpty().isEmpty() -> "No searchable text"
+                matchTotal == 0 -> "No matches"
+                else -> "${matchIndex + 1} of $matchTotal · page ${matchPage + 1}"
+            }
+            Surface(color = colors.card, shadowElevation = 1.dp) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = if (compact) 8.dp else 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it; currentMatch = 0 },
+                        placeholder = { Text("Find in this note…") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(searchFocus)
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when (ev.key) {
+                                    Key.Enter -> { stepMatch(forward = !ev.isShiftPressed); true }
+                                    Key.Escape -> { searchOpen = false; true }
+                                    else -> false
+                                }
+                            },
+                    )
+                    if (status.isNotEmpty()) {
+                        Text(status, fontSize = 12.sp, color = colors.textSecondary, maxLines = 1, modifier = Modifier.padding(horizontal = 6.dp))
+                    }
+                    ChromeIconButton(
+                        icon = AppIcons.ChevronUp, contentDescription = "Previous match",
+                        onClick = { stepMatch(forward = false) }, enabled = matchTotal > 0, tint = colors.textPrimary,
+                    )
+                    ChromeIconButton(
+                        icon = AppIcons.ChevronDown, contentDescription = "Next match",
+                        onClick = { stepMatch(forward = true) }, enabled = matchTotal > 0, tint = colors.textPrimary,
+                    )
+                    ChromeIconButton(
+                        icon = AppIcons.Close, contentDescription = "Close search",
+                        onClick = { searchOpen = false }, tint = colors.textPrimary,
+                    )
                 }
             }
         }
@@ -1916,7 +2023,16 @@ private fun ReadOnlyNoteScreen(
                                 pageIndex = idx,
                                 darkTheme = darkTheme,
                                 pdfPageRenderer = pdfPageRenderer,
-                                modifier = Modifier.widthIn(max = contentMaxWidth),
+                                modifier = Modifier.widthIn(max = contentMaxWidth).then(
+                                    if (searchOpen && matchCounts.getOrElse(idx) { 0 } > 0) {
+                                        val here = idx == matchPage
+                                        Modifier.border(
+                                            if (here) 3.dp else 2.dp,
+                                            if (here) colors.accent else colors.accent.copy(alpha = 0.4f),
+                                            RoundedCornerShape(4.dp),
+                                        )
+                                    } else Modifier,
+                                ),
                             )
                         }
                     }
@@ -2473,3 +2589,20 @@ private fun LibrarySort.label(): String = when (this) {
 
 /** Coalesces the catalog, content and media writes of one remote change into a single re-read of the open note. */
 private const val LIVE_REFRESH_QUIET_MS = 150L
+
+/** Pure bits of the in-note search, unit-tested. */
+internal object ViewerSearch {
+    /** The page index that holds match number [match] (0-based, in page order) given [counts] matches per page; -1 when out of range. */
+    fun pageOfMatch(counts: List<Int>, match: Int): Int {
+        var left = match
+        for ((page, n) in counts.withIndex()) {
+            if (left < n) return page
+            left -= n
+        }
+        return -1
+    }
+
+    /** The match after / before [current] among [total], wrapping round. */
+    fun step(current: Int, total: Int, forward: Boolean): Int =
+        if (total <= 0) 0 else ((current + if (forward) 1 else -1) % total + total) % total
+}

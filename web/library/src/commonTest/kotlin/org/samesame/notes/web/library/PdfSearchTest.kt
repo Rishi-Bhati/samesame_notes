@@ -70,4 +70,30 @@ class PdfSearchTest {
 
         assertEquals(listOf("a"), library.hits("scan"))
     }
+
+    @Test
+    fun pageTextsAreKeptPerPageForInNoteSearch() = runTest {
+        val library = BlobNoteLibrary(InMemoryBlobStore(), extractor) { 1L }
+        library.load()
+        val bundle = pdfNote("a")
+
+        val texts = library.pageTexts(bundle)
+
+        assertEquals(listOf("the quick brown fox", "jumps over"), texts)
+        assertEquals(listOf(1, 0), PdfSearchText.matchCounts(texts, "Quick  BROWN"))
+        assertEquals(listOf(0, 1), PdfSearchText.matchCounts(texts, "over"))
+        assertEquals(listOf(0, 0), PdfSearchText.matchCounts(texts, ""))
+    }
+
+    @Test
+    fun matchCountsCountEveryOccurrenceOnAPage() {
+        assertEquals(listOf(3, 0), PdfSearchText.matchCounts(listOf("a b a b a", "zzz"), "a"))
+        assertEquals(listOf(2), PdfSearchText.matchCounts(listOf("aaaa"), "aa"))
+    }
+
+    @Test
+    fun anUnreadablePdfHasNoPageTexts() = runTest {
+        val library = BlobNoteLibrary(InMemoryBlobStore(), PdfTextExtractor { error("broken") }) { 1L }
+        assertEquals(emptyList(), library.pageTexts(pdfNote("a")))
+    }
 }

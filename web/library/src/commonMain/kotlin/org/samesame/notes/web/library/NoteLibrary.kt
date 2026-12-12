@@ -81,6 +81,12 @@ interface NoteLibrary {
     /** Makes the PDF text of the opened note [id] searchable, for notes imported before the text was indexed. */
     suspend fun indexPdfText(id: String, bundle: NoteBundle)
 
+    /**
+     * The searchable text of each page of the open note ([bundle]), page 1 first, for finding a word inside the note;
+     * empty when the note has no readable PDF text.
+     */
+    suspend fun pageTexts(bundle: NoteBundle): List<String> = emptyList()
+
     /** Filters and sorts [catalog] entries client-side. */
     fun query(
         search: String = "",
@@ -284,6 +290,8 @@ class BlobNoteLibrary(
             _searchIndexRevision.value++
         }
     }
+
+    override suspend fun pageTexts(bundle: NoteBundle): List<String> = PdfSearchText.perPage(bundle, pdfTextExtractor)
 
     internal suspend fun extractPdfText(bundle: NoteBundle): String? = PdfSearchText.of(bundle, pdfTextExtractor)
 

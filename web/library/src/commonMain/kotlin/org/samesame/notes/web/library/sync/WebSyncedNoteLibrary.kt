@@ -119,6 +119,8 @@ class WebSyncedNoteLibrary(
         if (syncedTexts.put(id, text) != text) _searchIndexRevision.value++
     }
 
+    override suspend fun pageTexts(bundle: NoteBundle): List<String> = local.pageTexts(bundle)
+
     override fun query(search: String, filter: LibraryFilter, sort: LibrarySort): List<CatalogEntry> {
         val snap = _catalog.value
         val folderNames = snap.folders.associate { it.id to it.name }
