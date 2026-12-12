@@ -508,6 +508,28 @@ class SyncSetupTest {
         }
     }
 
+    /** ACCESS-GATE: a vault the cloud's owner hasn't approved (or blocked) gets its own error, not "other". */
+    @Test
+    fun accessGateRefusalsMapToTheirOwnErrors(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val cases = mapOf(
+                "ACCOUNT_PENDING" to SyncSetupError.AwaitingApproval,
+                "ACCOUNT_BLOCKED" to SyncSetupError.AccessRefused,
+                "ACCESS_DENIED" to SyncSetupError.AccessRefused,
+            )
+            for ((code, expected) in cases) {
+                val controller = controllerWith(scope) { it.bootstrapError = SyncTransportException(403, code, "no") }
+                val ex = assertThrows(SyncSetupException::class.java) {
+                    runBlocking { controller.createVault("https://own.example.com", "SETUP-1", "Pixel") }
+                }
+                assertThat(ex.error).isEqualTo(expected)
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
     /** INT7: a refused setup code (owner exists, wrong code, offline) must not wipe this device's working sync. */
     @Test
     fun refusedBootstrapKeepsThePreviousSessionSettingsAndVaultKey(): Unit = runBlocking {

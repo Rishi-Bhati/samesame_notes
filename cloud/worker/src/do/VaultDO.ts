@@ -2208,6 +2208,8 @@ export class VaultDO extends DurableObject<Env> {
     const now = Date.now();
     const createdAt = typeof body.createdAt === "number" && body.createdAt > 0 ? body.createdAt : now;
     const vaultEpoch = this.getVaultEpoch();
+    // ACCESS-GATE: an account approved after a pending wait has its vault made on this first registration.
+    const firstRegistration = this.getMeta("account_created_at") === null;
 
     this.ctx.storage.transactionSync(() => {
       this.setMeta("account_id", accountId);
@@ -2246,7 +2248,7 @@ export class VaultDO extends DurableObject<Env> {
       vaultEpoch,
       serverTime: now,
     };
-    return jsonResponse(resp, 201);
+    return jsonResponse({ ...resp, firstRegistration }, 201);
   }
 
   private async handleGetAccount(request: Request, auth: VerifiedDevice): Promise<Response> {

@@ -215,14 +215,17 @@ async function signInAndRegisterDevice(
     return { ok: false, response: vaultRes };
   }
 
-  const pairResp = (await vaultRes.json()) as PairCompleteResponse;
+  const { firstRegistration, ...pairResp } = (await vaultRes.json()) as PairCompleteResponse & {
+    firstRegistration?: boolean;
+  };
   return {
     ok: true,
     data: {
       ...pairResp,
       email: accountInfo.email,
       displayName: accountInfo.displayName,
-      isNewAccount: accountInfo.isNewAccount,
+      // An account approved after waiting is "existing" in the registry but its vault is made now.
+      isNewAccount: accountInfo.isNewAccount || firstRegistration === true,
     },
   };
 }
@@ -420,8 +423,15 @@ export async function handleGoogleAuthCallback(
 
   if (!signIn.ok) {
     if (signIn.refused) {
+      // Not "access_denied": Google itself uses that for a cancelled consent screen.
+      const fragmentError =
+        signIn.refused.code === "ACCOUNT_PENDING"
+          ? "account_pending"
+          : signIn.refused.code === "ACCOUNT_BLOCKED"
+            ? "account_blocked"
+            : "account_not_allowed";
       return redirectWithFragment(stored.redirectUri, {
-        error: signIn.refused.code.toLowerCase(),
+        error: fragmentError,
         email: signIn.refused.email,
         error_description: signIn.refused.message,
       });

@@ -60,6 +60,8 @@ private data class HostedSignInSuccessWire(
 private data class SignupCapReachedWire(
     val code: String = "",
     val message: String = "",
+    /** ACCESS-GATE refusals carry the signed-in email. */
+    val email: String? = null,
     val waitlisted: Boolean = false,
     val position: Int = 0,
     val activeAccounts: Int = 0,
@@ -310,6 +312,13 @@ class HostedAccountClientImpl(
                     activeAccounts = cap.activeAccounts,
                     maxAccounts = cap.maxAccounts,
                     message = cap.message.ifBlank { "Hosted sign-up cap reached; you have been added to the waitlist." },
+                )
+            }
+            when (cap?.code) {
+                "ACCOUNT_PENDING" -> return HostedSignInResult.PendingApproval(email = cap.email.orEmpty())
+                "ACCOUNT_BLOCKED", "ACCESS_DENIED" -> return HostedSignInResult.AccessRefused(
+                    email = cap.email,
+                    message = cap.message.ifBlank { "The owner of this cloud has not given this account access." },
                 )
             }
         }

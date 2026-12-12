@@ -44,6 +44,10 @@ enum class SyncSetupError {
     WrongVault,
     /** Not a SameSame pairing QR. */
     InvalidInvite,
+    /** The cloud's owner must approve this new vault first (server `ACCOUNT_PENDING`); try again once approved. */
+    AwaitingApproval,
+    /** The cloud's owner blocked this vault or account (`ACCOUNT_BLOCKED` / `ACCESS_DENIED`). */
+    AccessRefused,
     /** Anything else (server error, bad response). */
     Other,
 }

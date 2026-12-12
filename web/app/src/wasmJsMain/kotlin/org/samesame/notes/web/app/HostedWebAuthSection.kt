@@ -131,6 +131,14 @@ internal fun HostedWebAuthSection(
                     stateMachine.onWaitlisted(position = parsed.position, message = parsed.message)
                     return@LaunchedEffect
                 }
+                is GoogleAuthCallbackResult.PendingApproval -> {
+                    stateMachine.onPendingApproval(parsed.email)
+                    return@LaunchedEffect
+                }
+                is GoogleAuthCallbackResult.AccessRefused -> {
+                    stateMachine.onAccessRefused(parsed.email, parsed.message)
+                    return@LaunchedEffect
+                }
                 is GoogleAuthCallbackResult.Error -> {
                     stateMachine.onError(parsed.description)
                     return@LaunchedEffect
@@ -144,7 +152,10 @@ internal fun HostedWebAuthSection(
                     runCatching { client.exchangeOAuthCode(targetServer, parsed.code) }
                         .onSuccess { res ->
                             when (res) {
-                                is HostedSignInResult.Waitlisted -> {
+                                is HostedSignInResult.Waitlisted,
+                                is HostedSignInResult.PendingApproval,
+                                is HostedSignInResult.AccessRefused,
+                                -> {
                                     stateMachine.onSignInResult(res, vaultReady = false)
                                 }
                                 is HostedSignInResult.Success -> {
@@ -208,6 +219,19 @@ internal fun HostedWebAuthSection(
         }
     }
 
+    val startGoogleSignIn: () -> Unit = {
+        val chosen = PairingServerDefault.normalize(serverUrl) ?: "https://notes.rishibhati.in"
+        jsSaveHostedPendingServer(chosen)
+        jsMarkHostedSignInPending()
+        val startUrl = WebPkceHelpers.buildGoogleAuthStartUrl(
+            serverUrl = chosen,
+            redirectUri = jsCurrentRedirectBase().ifBlank { chosen },
+            deviceName = "Web Browser",
+            platform = "web",
+        )
+        jsNavigateTo(startUrl)
+    }
+
     Column(
         Modifier
             .fillMaxWidth()
@@ -234,18 +258,7 @@ internal fun HostedWebAuthSection(
                 )
                 Button(
                     enabled = !busy,
-                    onClick = {
-                        val chosen = PairingServerDefault.normalize(serverUrl) ?: "https://notes.rishibhati.in"
-                        jsSaveHostedPendingServer(chosen)
-                        jsMarkHostedSignInPending()
-                        val startUrl = WebPkceHelpers.buildGoogleAuthStartUrl(
-                            serverUrl = chosen,
-                            redirectUri = jsCurrentRedirectBase().ifBlank { chosen },
-                            deviceName = "Web Browser",
-                            platform = "web",
-                        )
-                        jsNavigateTo(startUrl)
-                    },
+                    onClick = startGoogleSignIn,
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B1B1B)),
                     shape = RoundedCornerShape(20.dp),
                 ) {
@@ -262,6 +275,43 @@ internal fun HostedWebAuthSection(
                     "Sign-ups are currently full (position #${st.position}). ${st.message}",
                     fontSize = 12.sp,
                     color = Color(0xFF8A4B08),
+                )
+                OutlinedButton(onClick = { stateMachine.onSignedOut() }) {
+                    Text("Back", fontSize = 12.sp)
+                }
+            }
+
+            is HostedAccountState.PendingApproval -> {
+                Text(
+                    pendingApprovalMessage(st.email),
+                    fontSize = 12.sp,
+                    color = Color(0xFF1B1B1B),
+                )
+                Text(
+                    "You can keep using this browser's notes meanwhile; they stay here until sync is on.",
+                    fontSize = 12.sp,
+                    color = Color(0xFF5A5A5A),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = !busy,
+                        onClick = startGoogleSignIn,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B1B1B)),
+                        shape = RoundedCornerShape(20.dp),
+                    ) {
+                        Text("Retry", fontSize = 12.sp)
+                    }
+                    OutlinedButton(onClick = { stateMachine.onSignedOut() }) {
+                        Text("Cancel", fontSize = 12.sp)
+                    }
+                }
+            }
+
+            is HostedAccountState.AccessRefused -> {
+                Text(
+                    st.message,
+                    fontSize = 12.sp,
+                    color = Color(0xFFB3261E),
                 )
                 OutlinedButton(onClick = { stateMachine.onSignedOut() }) {
                     Text("Back", fontSize = 12.sp)
@@ -483,4 +533,10 @@ private fun formatWebBytes(bytes: Long): String {
         bytes >= kb -> "${(bytes / kb).toLong()} KB"
         else -> "$bytes B"
     }
+}
+
+/** ACCESS-GATE: what a signed-in person waiting for the owner's approval reads. */
+internal fun pendingApprovalMessage(email: String): String {
+    val who = email.ifBlank { "this account" }
+    return "Waiting for the owner to approve $who. You'll be able to sync once approved."
 }

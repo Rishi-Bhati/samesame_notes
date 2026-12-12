@@ -1812,6 +1812,8 @@ private fun errorMessage(error: SyncSetupError, detail: String?): String = when 
     SyncSetupError.RecoveryWords -> stringResource(R.string.feature_settings_sync_err_recovery_words)
     SyncSetupError.WrongVault -> stringResource(R.string.feature_settings_sync_err_wrong_vault)
     SyncSetupError.InvalidInvite -> stringResource(R.string.feature_settings_sync_err_invalid_invite)
+    SyncSetupError.AwaitingApproval -> stringResource(R.string.feature_settings_sync_err_awaiting_approval)
+    SyncSetupError.AccessRefused -> stringResource(R.string.feature_settings_sync_err_access_refused)
     SyncSetupError.Other -> detail?.takeIf { it.isNotBlank() } ?: stringResource(R.string.feature_settings_sync_err_other)
 }
 

@@ -138,4 +138,28 @@ class HostedAccountStateMachineTest {
         sm.onSignedOut()
         assertIs<HostedAccountState.SignedOut>(sm.state.value)
     }
+
+    @Test
+    fun pendingApprovalAndRefusalAreTheirOwnStates() {
+        val sm = HostedAccountStateMachine()
+        sm.beginSignIn()
+        sm.onSignInResult(HostedSignInResult.PendingApproval(email = "friend@example.com"), vaultReady = false)
+        assertEquals("friend@example.com", assertIs<HostedAccountState.PendingApproval>(sm.state.value).email)
+
+        // Retrying while still pending stays pending; once approved the next sign-in succeeds normally.
+        sm.beginSignIn()
+        sm.onSignInResult(HostedSignInResult.PendingApproval(email = "friend@example.com"), vaultReady = false)
+        assertIs<HostedAccountState.PendingApproval>(sm.state.value)
+
+        sm.onSignInResult(HostedSignInResult.AccessRefused(email = "x@example.com", message = "Blocked"), vaultReady = false)
+        val refused = assertIs<HostedAccountState.AccessRefused>(sm.state.value)
+        assertEquals("Blocked", refused.message)
+        sm.clearError()
+        assertIs<HostedAccountState.SignedOut>(sm.state.value)
+
+        sm.onPendingApproval("web@example.com")
+        assertEquals("web@example.com", assertIs<HostedAccountState.PendingApproval>(sm.state.value).email)
+        sm.onAccessRefused(null, "Private cloud")
+        assertIs<HostedAccountState.AccessRefused>(sm.state.value)
+    }
 }

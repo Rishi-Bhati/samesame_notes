@@ -38,6 +38,12 @@ sealed interface HostedSignInResult {
         val maxAccounts: Int,
         val message: String,
     ) : HostedSignInResult
+
+    /** The cloud's owner has not approved this account yet (server `403 ACCOUNT_PENDING`); no vault exists yet. */
+    data class PendingApproval(val email: String) : HostedSignInResult
+
+    /** The owner blocked this account, or the cloud only lets listed emails in (`ACCOUNT_BLOCKED` / `ACCESS_DENIED`). */
+    data class AccessRefused(val email: String?, val message: String) : HostedSignInResult
 }
 
 /** Result of `POST /api/waitlist`. */

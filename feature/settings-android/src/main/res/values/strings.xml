@@ -302,6 +302,8 @@
     <string name="feature_settings_sync_err_network">Couldn\'t reach the sync server. Check your connection and server URL.</string>
     <string name="feature_settings_sync_err_setup_code">That setup code is not right. Check it and try again.</string>
     <string name="feature_settings_sync_working">Working…</string>
+    <string name="feature_settings_sync_err_awaiting_approval">Waiting for the owner of this cloud to approve this device. You\'ll be able to sync once approved; try again later.</string>
+    <string name="feature_settings_sync_err_access_refused">The owner of this cloud has not given this device access.</string>
     <string name="feature_settings_sync_err_setup_code_used">This cloud already has an owner. Pair this device from one of your other devices.</string>
     <string name="feature_settings_sync_err_pairing_code">That pairing code is invalid or expired.</string>
     <string name="feature_settings_sync_err_recovery_words">The recovery words are invalid. Check spelling and order.</string>
@@ -441,6 +443,13 @@
     <string name="feature_settings_hosted_signing_in">Signing in with Google…</string>
     <string name="feature_settings_hosted_not_configured">Google Sign-In is not configured in this build.</string>
     <string name="feature_settings_hosted_waitlist_title">Sign-ups are currently full</string>
+    <string name="feature_settings_hosted_pending_title">Waiting for approval</string>
+    <string name="feature_settings_hosted_pending_summary">Waiting for the owner to approve %1$s. You\'ll be able to sync once approved. Your notes stay on this device meanwhile.</string>
+    <string name="feature_settings_hosted_pending_this_account">this account</string>
+    <string name="feature_settings_hosted_pending_retry">Try again</string>
+    <string name="feature_settings_hosted_pending_retry_summary">Check whether the owner approved you</string>
+    <string name="feature_settings_hosted_pending_cancel">Cancel</string>
+    <string name="feature_settings_hosted_refused_title">Can\'t use this cloud</string>
     <string name="feature_settings_hosted_waitlist_summary">Position #%1$d on the waitlist (%2$d / %3$d accounts active). %4$s</string>
     <string name="feature_settings_hosted_needs_key_title">Unlock your encrypted vault</string>
     <string name="feature_settings_hosted_needs_key_summary">Signed in as %1$s. Your notes are end-to-end encrypted — enter your 24 recovery words or scan a pairing QR from another device.</string>

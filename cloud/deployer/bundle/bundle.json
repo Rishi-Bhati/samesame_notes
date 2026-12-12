@@ -1,6 +1,6 @@
 {
   "version": "0.2.0",
-  "build": "6db2ed14a834",
+  "build": "3b144d8bb406",
   "minClientVersion": "0.5.0",
   "compatibilityDate": "2025-09-01",
   "moduleName": "worker.mjs",
@@ -34,8 +34,8 @@
     }
   ],
   "esbuildVersion": "0.28.1",
-  "moduleSha256": "ceb478a2516948f0df7ffa26be0cdc582f2b12b371f99512534458c4db322db8",
-  "sourceHash": "6db2ed14a834ca0755c1c1ba751e606968d3b4877bd8c9a74058907e465223ec",
+  "moduleSha256": "c47cf0cba2428305b3bbe0cca8cead67567891a9975c15a520ffe130869bbe10",
+  "sourceHash": "3b144d8bb4063b9c8019e119426ffb1f6d5e5a290f9f61c11e18e448c3a8572e",
   "sources": [
     "cloud/deployer/tools/bundle.mjs",
     "cloud/worker/src/access/AccessPolicy.ts",

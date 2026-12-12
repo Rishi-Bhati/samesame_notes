@@ -154,6 +154,40 @@ class HostedAccountClientTest {
     }
 
     @Test
+    fun exchangeGoogleIdTokenPendingReturnsPendingApproval() = runBlocking {
+        tokenHandler = {
+            403 to """{"code":"ACCOUNT_PENDING","status":"pending","email":"friend@example.com","message":"Waiting"}"""
+        }
+        val res = client.exchangeGoogleIdToken(
+            serverUrl = baseUrl,
+            idToken = "fake.jwt.token",
+            nonce = null,
+            deviceName = "Pixel 9",
+            platform = SyncPlatform.ANDROID,
+        )
+        assertThat((res as HostedSignInResult.PendingApproval).email).isEqualTo("friend@example.com")
+    }
+
+    @Test
+    fun exchangeGoogleIdTokenBlockedOrDeniedReturnsAccessRefused() = runBlocking {
+        for (code in listOf("ACCOUNT_BLOCKED", "ACCESS_DENIED")) {
+            tokenHandler = {
+                403 to """{"code":"$code","status":"x","email":"x@example.com","message":"No access for you"}"""
+            }
+            val res = client.exchangeGoogleIdToken(
+                serverUrl = baseUrl,
+                idToken = "fake.jwt.token",
+                nonce = null,
+                deviceName = "Pixel 9",
+                platform = SyncPlatform.ANDROID,
+            )
+            val refused = res as HostedSignInResult.AccessRefused
+            assertThat(refused.email).isEqualTo("x@example.com")
+            assertThat(refused.message).isEqualTo("No access for you")
+        }
+    }
+
+    @Test
     fun exchangeGoogleIdTokenInvalidThrowsStructuredException() = runBlocking {
         tokenHandler = {
             401 to """{"code":"INVALID_ID_TOKEN","message":"ID token signature verification failed"}"""

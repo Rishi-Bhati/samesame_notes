@@ -251,8 +251,13 @@ describe("ACCESS-GATE hosted mode", () => {
 
     const ok = await googleSignIn(e, "sub-friend", "friend@example.com");
     expect(ok.status).toBe(201);
-    const session = (await ok.json()) as PairCompleteResponse & { isNewAccount: boolean };
+    const session = (await ok.json()) as PairCompleteResponse & { isNewAccount: boolean; firstRegistration?: boolean };
     expect(session.accountId).toBe(pending.accountId);
+    // The app creates the vault key on this first approved sign-in.
+    expect(session.isNewAccount).toBe(true);
+    expect(session.firstRegistration).toBeUndefined();
+    const second = (await (await googleSignIn(e, "sub-friend", "friend@example.com")).json()) as { isNewAccount: boolean };
+    expect(second.isNewAccount).toBe(false);
     const account = await call(e, "/api/account", { headers: { Authorization: `Bearer ${session.deviceToken}` } });
     expect(account.status).toBe(200);
   });

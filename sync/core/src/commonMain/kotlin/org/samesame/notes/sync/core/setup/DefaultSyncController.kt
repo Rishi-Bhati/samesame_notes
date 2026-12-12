@@ -581,6 +581,8 @@ class DefaultSyncController(
         val status = t.httpStatus
         val error = when {
             t.isTransient || status == null -> SyncSetupError.Network
+            t.errorCode == "ACCOUNT_PENDING" -> SyncSetupError.AwaitingApproval
+            t.errorCode == "ACCOUNT_BLOCKED" || t.errorCode == "ACCESS_DENIED" -> SyncSetupError.AccessRefused
             codeError == SyncSetupError.SetupCode && t.errorCode in SETUP_CODE_USED_ERRORS -> SyncSetupError.SetupCodeUsed
             t.errorCode in SETUP_CODE_ERRORS || t.errorCode in SETUP_CODE_USED_ERRORS || t.errorCode in PAIR_CODE_ERRORS -> codeError
             status == 401 || status == 409 || status == 410 -> codeError

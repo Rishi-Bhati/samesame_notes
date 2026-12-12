@@ -70,4 +70,28 @@ class WebPkceHelpersTest {
         assertEquals("access_denied", err.error)
         assertEquals("User cancelled", err.description)
     }
+
+    @Test
+    fun parseCallbackFragmentHandlesAccessGateOutcomes() {
+        val pending = assertIs<GoogleAuthCallbackResult.PendingApproval>(
+            WebPkceHelpers.parseGoogleAuthCallbackFragment(
+                "#error=account_pending&email=friend%40example.com&error_description=Waiting",
+            ),
+        )
+        assertEquals("friend@example.com", pending.email)
+
+        val blocked = assertIs<GoogleAuthCallbackResult.AccessRefused>(
+            WebPkceHelpers.parseGoogleAuthCallbackFragment(
+                "#error=account_blocked&email=x%40example.com&error_description=Blocked+by+owner",
+            ),
+        )
+        assertEquals("x@example.com", blocked.email)
+        assertEquals("Blocked by owner", blocked.message)
+
+        val notAllowed = assertIs<GoogleAuthCallbackResult.AccessRefused>(
+            WebPkceHelpers.parseGoogleAuthCallbackFragment("#error=account_not_allowed"),
+        )
+        assertEquals(null, notAllowed.email)
+        assertEquals(true, notAllowed.message.isNotBlank())
+    }
 }

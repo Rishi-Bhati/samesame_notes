@@ -33,6 +33,12 @@ sealed interface HostedAccountState {
         val message: String,
     ) : HostedAccountState
 
+    /** Signed in with Google, but the cloud's owner must approve [email] before it can sync. Local use continues. */
+    data class PendingApproval(val email: String) : HostedAccountState
+
+    /** The owner blocked this account (or it isn't on the cloud's list); [message] comes from the server. */
+    data class AccessRefused(val email: String?, val message: String) : HostedAccountState
+
     data class Error(val message: String) : HostedAccountState
 }
 
@@ -52,6 +58,10 @@ class HostedAccountStateMachine(initial: HostedAccountState = HostedAccountState
                 maxAccounts = result.maxAccounts,
                 message = result.message,
             )
+
+            is HostedSignInResult.PendingApproval -> HostedAccountState.PendingApproval(result.email)
+
+            is HostedSignInResult.AccessRefused -> HostedAccountState.AccessRefused(result.email, result.message)
 
             is HostedSignInResult.Success -> {
                 if (vaultReady) {
@@ -113,6 +123,14 @@ class HostedAccountStateMachine(initial: HostedAccountState = HostedAccountState
         )
     }
 
+    fun onPendingApproval(email: String) {
+        _state.value = HostedAccountState.PendingApproval(email)
+    }
+
+    fun onAccessRefused(email: String?, message: String) {
+        _state.value = HostedAccountState.AccessRefused(email, message)
+    }
+
     fun onSignedOut() {
         _state.value = HostedAccountState.SignedOut
     }
@@ -122,7 +140,8 @@ class HostedAccountStateMachine(initial: HostedAccountState = HostedAccountState
     }
 
     fun clearError() {
-        if (_state.value is HostedAccountState.Error) {
+        val current = _state.value
+        if (current is HostedAccountState.Error || current is HostedAccountState.AccessRefused) {
             _state.value = HostedAccountState.SignedOut
         }
     }

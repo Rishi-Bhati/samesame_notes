@@ -8,6 +8,12 @@ sealed interface GoogleAuthCallbackResult {
     data object None : GoogleAuthCallbackResult
     data class Code(val code: String) : GoogleAuthCallbackResult
     data class Waitlisted(val position: Int, val message: String) : GoogleAuthCallbackResult
+
+    /** ACCESS-GATE: signed in, but the cloud's owner must approve [email] first. */
+    data class PendingApproval(val email: String) : GoogleAuthCallbackResult
+
+    /** ACCESS-GATE: the owner blocked this account, or only listed emails may use this cloud. */
+    data class AccessRefused(val email: String?, val message: String) : GoogleAuthCallbackResult
     data class Error(val error: String, val description: String) : GoogleAuthCallbackResult
 }
 
@@ -63,6 +69,14 @@ object WebPkceHelpers {
             val msg = params["error_description"]?.takeIf { it.isNotBlank() }
                 ?: "Hosted sign-up cap reached; you have been added to the waitlist."
             return GoogleAuthCallbackResult.Waitlisted(position = pos, message = msg)
+        }
+        if (error == "account_pending") {
+            return GoogleAuthCallbackResult.PendingApproval(email = params["email"].orEmpty())
+        }
+        if (error == "account_blocked" || error == "account_not_allowed") {
+            val msg = params["error_description"]?.takeIf { it.isNotBlank() }
+                ?: "The owner of this cloud has not given this account access."
+            return GoogleAuthCallbackResult.AccessRefused(email = params["email"], message = msg)
         }
         val desc = params["error_description"]?.takeIf { it.isNotBlank() }
             ?: "Google sign-in was cancelled or failed ($error)."

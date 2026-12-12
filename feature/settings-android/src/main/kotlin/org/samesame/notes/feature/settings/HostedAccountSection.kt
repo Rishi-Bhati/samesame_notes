@@ -140,7 +140,10 @@ internal class HostedAccountViewModel @Inject constructor(
                     platform = SyncPlatform.ANDROID,
                 )
                 when (signInResult) {
-                    is HostedSignInResult.Waitlisted -> {
+                    is HostedSignInResult.Waitlisted,
+                    is HostedSignInResult.PendingApproval,
+                    is HostedSignInResult.AccessRefused,
+                    -> {
                         stateMachine.onSignInResult(signInResult, vaultReady = false)
                     }
 
@@ -368,6 +371,43 @@ internal fun HostedAccountSection(
                         st.maxAccounts,
                         st.message,
                     ),
+                    onClick = viewModel::resetToSignedOut,
+                )
+            }
+
+            is HostedAccountState.PendingApproval -> {
+                SettingsRow(
+                    title = stringResource(R.string.feature_settings_hosted_pending_title),
+                    summary = stringResource(
+                        R.string.feature_settings_hosted_pending_summary,
+                        st.email.ifBlank { stringResource(R.string.feature_settings_hosted_pending_this_account) },
+                    ),
+                )
+                RowDivider()
+                SettingsRow(
+                    title = stringResource(R.string.feature_settings_hosted_pending_retry),
+                    summary = stringResource(R.string.feature_settings_hosted_pending_retry_summary),
+                    enabled = !busy,
+                    onClick = {
+                        viewModel.signInWithGoogle(
+                            activityContext = context,
+                            onRecoveryKitReady = onRecoveryKitReady,
+                            onVaultReady = onAccountChanged,
+                        )
+                    },
+                )
+                RowDivider()
+                SettingsRow(
+                    title = stringResource(R.string.feature_settings_hosted_pending_cancel),
+                    enabled = !busy,
+                    onClick = viewModel::resetToSignedOut,
+                )
+            }
+
+            is HostedAccountState.AccessRefused -> {
+                SettingsRow(
+                    title = stringResource(R.string.feature_settings_hosted_refused_title),
+                    summary = st.message,
                     onClick = viewModel::resetToSignedOut,
                 )
             }

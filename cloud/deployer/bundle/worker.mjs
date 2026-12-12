@@ -830,14 +830,15 @@ async function signInAndRegisterDevice(env, registry, request, params) {
   if (!vaultRes.ok) {
     return { ok: false, response: vaultRes };
   }
-  const pairResp = await vaultRes.json();
+  const { firstRegistration, ...pairResp } = await vaultRes.json();
   return {
     ok: true,
     data: {
       ...pairResp,
       email: accountInfo.email,
       displayName: accountInfo.displayName,
-      isNewAccount: accountInfo.isNewAccount
+      // An account approved after waiting is "existing" in the registry but its vault is made now.
+      isNewAccount: accountInfo.isNewAccount || firstRegistration === true
     }
   };
 }
@@ -1007,8 +1008,9 @@ async function handleGoogleAuthCallback(request, env, fetcher = fetch) {
   });
   if (!signIn.ok) {
     if (signIn.refused) {
+      const fragmentError = signIn.refused.code === "ACCOUNT_PENDING" ? "account_pending" : signIn.refused.code === "ACCOUNT_BLOCKED" ? "account_blocked" : "account_not_allowed";
       return redirectWithFragment(stored.redirectUri, {
-        error: signIn.refused.code.toLowerCase(),
+        error: fragmentError,
         email: signIn.refused.email,
         error_description: signIn.refused.message
       });
@@ -5886,6 +5888,7 @@ var VaultDO = class extends DurableObject3 {
     const now = Date.now();
     const createdAt = typeof body.createdAt === "number" && body.createdAt > 0 ? body.createdAt : now;
     const vaultEpoch = this.getVaultEpoch();
+    const firstRegistration = this.getMeta("account_created_at") === null;
     this.ctx.storage.transactionSync(() => {
       this.setMeta("account_id", accountId);
       this.setMeta("email", email);
@@ -5922,7 +5925,7 @@ var VaultDO = class extends DurableObject3 {
       vaultEpoch,
       serverTime: now
     };
-    return jsonResponse(resp, 201);
+    return jsonResponse({ ...resp, firstRegistration }, 201);
   }
   async handleGetAccount(request, auth) {
     const blobBytes = await this.blobStore.getTotalBlobBytes(auth.accountId);
