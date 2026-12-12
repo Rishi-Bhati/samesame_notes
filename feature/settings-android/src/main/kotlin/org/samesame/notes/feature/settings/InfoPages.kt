@@ -13,32 +13,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import org.samesame.notes.core.designsystem.about.LicenceCatalog
 import org.samesame.notes.core.designsystem.theme.SameSameTheme
 import org.samesame.notes.core.designsystem.theme.cappedSp
-
-private data class Licence(val name: String, val licence: String)
-
-/** Libraries SameSame notes ships with. Everything here is Apache 2.0 unless stated otherwise. */
-private val Licences = listOf(
-    Licence("AndroidX (Activity, Core, Lifecycle, DataStore, Navigation 3, WorkManager, Hilt extensions)", "Apache License 2.0"),
-    Licence("AndroidX Compose (UI, Foundation, Material 3, Material Icons)", "Apache License 2.0"),
-    Licence("AndroidX Ink (brush, geometry, rendering, storage, strokes, authoring)", "Apache License 2.0"),
-    Licence("AndroidX Room and SQLite", "Apache License 2.0"),
-    Licence("AndroidX Biometric", "Apache License 2.0"),
-    Licence("AndroidX Graphics and Input Motion Prediction", "Apache License 2.0"),
-    Licence("Dagger and Hilt", "Apache License 2.0"),
-    Licence("Kotlin and kotlinx.coroutines", "Apache License 2.0"),
-    Licence("kotlinx.serialization", "Apache License 2.0"),
-    Licence("Coil", "Apache License 2.0"),
-)
 
 @Composable
 internal fun LicencesPage(onBack: () -> Unit) {
     SettingsScaffold(stringResource(R.string.feature_settings_licences), onBack) {
         InfoBody {
-            Licences.forEach { l ->
+            Text(
+                stringResource(R.string.feature_settings_licences_intro),
+                fontSize = cappedSp(15f), lineHeight = cappedSp(22f),
+                color = SameSameTheme.colors.textSecondary,
+            )
+            LicenceCatalog.entries.forEach { l ->
                 Text(l.name, fontSize = cappedSp(17f), color = SameSameTheme.colors.textPrimary, modifier = Modifier.padding(top = 16.dp))
                 Text(l.licence, fontSize = cappedSp(13f), color = SameSameTheme.colors.textTertiary, modifier = Modifier.padding(top = 2.dp))
+                l.detail?.let { detail ->
+                    Text(
+                        detail,
+                        fontSize = cappedSp(13f), lineHeight = cappedSp(19f),
+                        color = SameSameTheme.colors.textSecondary, modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
             }
         }
     }
