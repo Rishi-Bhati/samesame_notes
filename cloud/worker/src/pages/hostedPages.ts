@@ -89,6 +89,7 @@ export function renderPrivacyPolicyPage(): string {
     <p>There are no ads, no analytics, no tracking pixels and no data brokers. We do not sell personal data, and we do not share your email or encrypted data with third parties except the infrastructure processor above, or where the law requires it. The service is not directed at children.</p>
 
     <h2>5. Your choices and rights</h2>
+    <p>If you are in India, India's Digital Personal Data Protection Act, 2023 (DPDP Act) applies. If you are in the EU or the UK, the General Data Protection Regulation (GDPR) applies. Either way, you can:</p>
     <ul>
       <li><strong>Access and portability</strong>: <code>GET /api/account</code> shows the account metadata and quota the server holds. <code>GET /api/account/export</code> downloads a ZIP with everything stored for your account, including the encrypted vault content.</li>
       <li><strong>Deletion</strong>: <code>DELETE /api/account</code>, or Delete cloud account in the app, erases the vault, its note rooms, stored blobs and the account record (including any pending or waitlist entry linked to it). Local notes on your devices are not touched.</li>

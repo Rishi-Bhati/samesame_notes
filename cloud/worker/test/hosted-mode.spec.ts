@@ -852,13 +852,16 @@ describe("SameSame Cloud Hosted Mode (C5S)", () => {
     expect(newSignIn.status).toBe(201);
   });
 
-  it("serves DRAFT privacy, terms, and status pages in hosted mode and keeps selfhost mode isolated", async () => {
+  it("serves final privacy, terms, and status pages in hosted mode and keeps selfhost mode isolated", async () => {
     const hostedEnv = makeHostedEnv();
 
     const privacyRes = await callHosted(new Request("https://notes.rishibhati.in/privacy"), hostedEnv);
     expect(privacyRes.status).toBe(200);
     const privacyHtml = await privacyRes.text();
-    expect(privacyHtml).toContain("DRAFT");
+    expect(privacyHtml).not.toContain("DRAFT");
+    expect(privacyHtml).toContain("the SameSame project maintainers");
+    expect(privacyHtml).toContain("approved by the operator");
+    expect(privacyHtml).toContain("github.com/Rishi-Bhati/samesame_notes/issues");
     expect(privacyHtml).toContain("DPDP");
     expect(privacyHtml).toContain("GDPR");
     expect(privacyHtml).toContain("ciphertext");
@@ -866,7 +869,8 @@ describe("SameSame Cloud Hosted Mode (C5S)", () => {
     const termsRes = await callHosted(new Request("https://notes.rishibhati.in/terms"), hostedEnv);
     expect(termsRes.status).toBe(200);
     const termsHtml = await termsRes.text();
-    expect(termsHtml).toContain("DRAFT");
+    expect(termsHtml).not.toContain("DRAFT");
+    expect(termsHtml).toContain("the SameSame project maintainers");
     expect(termsHtml).toContain("end-to-end encrypted");
 
     const statusRes = await callHosted(new Request("https://notes.rishibhati.in/status"), hostedEnv);
